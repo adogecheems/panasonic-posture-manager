@@ -98,19 +98,27 @@ def parse_type(value: str) -> SampleType:
     )
 
 
+def _scan_layout(types: Sequence[SampleType]) -> tuple[list[int], int]:
+    offsets = []
+    end = 0
+    for kind in types:
+        # The kernel aligns each scan element to its storage width.
+        offset = end + (-end % kind.size)
+        offsets.append(offset)
+        end = offset + kind.size
+    largest = max((kind.size for kind in types), default=1)
+    return offsets, end + (-end % largest)
+
+
 def decode_sample(data: bytes, types: Sequence[SampleType]) -> tuple[int, ...]:
-    """Decode one buffer sample laid out in *types* order."""
-    expected = sum(kind.size for kind in types)
+    """Decode one kernel-aligned buffer sample laid out in *types* order."""
+    offsets, expected = _scan_layout(types)
     if len(data) != expected:
         raise ValueError(
             f"IIO sample is {len(data)} bytes, expected {expected}"
         )
-    values: list[int] = []
-    offset = 0
-    for kind in types:
-        values.append(kind.decode(data[offset : offset + kind.size]))
-        offset += kind.size
-    return tuple(values)
+    return tuple(kind.decode(data[offset : offset + kind.size])
+                 for offset, kind in zip(offsets, types, strict=True))
 
 
 def _read_text(path: Path) -> str:
@@ -435,7 +443,7 @@ class Accel:
     def __iter__(self) -> Iterator[tuple[float, ...]]:
         if self.fd is None:
             raise Unavailable("IIO buffer is not set up")
-        sample_size = sum(kind.size for kind in self.types)
+        _, sample_size = _scan_layout(self.types)
         last_sample = time.monotonic()
         try:
             while not self.stop.is_set():

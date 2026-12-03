@@ -295,6 +295,16 @@ class QuerySwitchTests(unittest.TestCase):
         self.assertIs(state, True)
         self.assertIs(status, HardwareStatus.OK)
 
+    def test_one_readable_switch_does_not_hide_a_failed_second_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for event in ("event0", "event1"):
+                make_input(tmp, event, event, capabilities=switch_capabilities())
+            result = self.query(tmp, {
+                "event0": {"name": "event0", "state": False},
+                "event1": {"name": "event1", "state_error": OSError(errno.EIO, "io error")},
+            })
+        self.assertEqual(result, (None, HardwareStatus.READ_ERROR))
+
     def test_missing_phys_attribute_is_not_a_read_error(self):
         # Intel HID switches has no `phys`; EVIOCGPHYS returns ENOENT.  This
         # must not be mistaken for "the /dev node is missing".

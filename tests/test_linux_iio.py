@@ -221,6 +221,23 @@ class MountMatrixTests(unittest.TestCase):
 
 
 class AccelSessionTests(unittest.TestCase):
+    def test_reads_aligned_mixed_width_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            make_device(tmp, scale="1", types={"x": "le:s16/16>>0", "y": "be:s32/32>>0",
+                                                "z": "le:s16/16>>0"})
+            reader, writer = os.pipe()
+            accel = iio.Accel(threading.Event(), root=tmp, open_device=lambda _path: reader)
+            try:
+                os.write(writer, b"\x01\0\xff\xff\0\0\0\x02\x03\0\xff\xff")
+                with accel:
+                    sample = iter(accel)
+                    try:
+                        self.assertEqual(next(sample), (1.0, 2.0, 3.0))
+                    finally:
+                        sample.close()
+            finally:
+                os.close(writer)
+
     def make_accel(self, tmp, *, stop=None, mount=None, **kwargs):
         device = make_device(tmp, **kwargs)
         return device, iio.Accel(

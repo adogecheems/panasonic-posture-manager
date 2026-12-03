@@ -750,7 +750,7 @@ class Engine:
             return
         prepared = self._prepared(lease, generation)
         needs_input_control = target.disable_internal_input
-        hardware_off = self._hardware_observation.effective is False
+        observation = self._hardware_observation
         if needs_input_control and self._controller.error_code == ErrorCode.NATIVE_RECOVERY:
             # A fast display acknowledgement cannot make a failed reset safe.
             self._ensure_release(generation, target)
@@ -758,7 +758,7 @@ class Engine:
         try:
             if self._follow_hardware(now, lease, generation, target, prepared):
                 return
-            if needs_input_control and hardware_off and prepared:
+            if needs_input_control and observation.raw is False and prepared:
                 self._flush_touch_wake()
                 self._actuator.keep(now)
                 self._following_hardware = False
@@ -777,19 +777,29 @@ class Engine:
                     self._controller.acknowledge(
                         generation, False, ErrorCode.RELAY_INPUT, state.error
                     )
+                else:
+                    self._controller.applied = None
             elif (
                 needs_input_control
-                and hardware_off
+                and observation.effective is False
                 and lease
                 and self.agent_error_code is None
                 and self._actuator.running
                 and self._actuator.state is not None
                 and not self._following_hardware
             ):
-                # Keep software ownership while switching between two software
-                # tablet orientations; a failed preparation still revokes it.
+                # Retain an existing bridge during limited switch-read or
+                # display-settle gaps, without confirming a new takeover.
                 self._actuator.keep(now)
                 self._last_release_key = None
+                state = self._actuator.state
+                if (observation.raw is False and self._controller.error_code == ErrorCode.RELAY_INPUT
+                        and state is not None and state.error is None and state.satisfies(target)
+                        and self._lease_active(self._monotonic())):
+                    # The session waits for the relay fault to clear before
+                    # preparing the display again. A fresh receipt is still
+                    # required before acknowledging the whole target.
+                    self._clear_relay_input_error(generation)
             else:
                 key = (generation, target)
                 self._ensure_release(generation, target)
@@ -940,7 +950,17 @@ class Engine:
                 self._actuator.error_code,
                 self._actuator.error_detail,
             )
+        else:
+            # A successful release also ends a temporary grab fault, so the
+            # next session can prepare its display before starting a new grab.
+            self._clear_relay_input_error(generation)
         self._start_retry()
+
+    def _clear_relay_input_error(self, generation: int) -> None:
+        if (generation == self._controller.generation
+                and self._controller.error_code == ErrorCode.RELAY_INPUT):
+            self._controller.error_code = None
+            self._controller.error_detail = None
 
     def _update_presentation(
         self, boot_now: float, reading: SensorReading, hardware: bool | None

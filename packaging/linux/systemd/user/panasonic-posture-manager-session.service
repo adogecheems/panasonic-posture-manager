@@ -15,6 +15,7 @@ ExecStart=/usr/bin/python3 -m panasonic_posture.linux.session.agent
 Restart=on-failure
 RestartSec=3
 Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONPATH=/usr/lib/panasonic-posture-manager/python
 NoNewPrivileges=yes
 PrivateTmp=yes
 RestrictAddressFamilies=AF_UNIX

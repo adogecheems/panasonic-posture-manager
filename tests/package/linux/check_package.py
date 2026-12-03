@@ -30,7 +30,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 PACKAGE_NAME = "panasonic-posture-manager"
 INTERFACE = "work.mmoe.panasonic.Posture"
 META_FILES = {".PKGINFO", ".BUILDINFO", ".MTREE", ".INSTALL"}
-SITE_PACKAGES = re.compile(r"^usr/lib/python3\.\d+/site-packages/")
+PYTHON_PAYLOAD = "usr/lib/panasonic-posture-manager/python"
 PYTHON_CACHE = re.compile(
     r"^(?P<module>.+)/__pycache__/(?P<stem>[^/]+)\.cpython-\d+"
     r"(?:\.opt-\d+)?\.pyc$"
@@ -302,12 +302,15 @@ class PackageAcceptance:
                 "package contains a /usr/local path",
             )
 
-            site_roots = sorted(
-                {match.group(0) for path in self.files if (match := SITE_PACKAGES.match(path))}
-            )
-            if not self.require(len(site_roots) == 1, "expected exactly one site-packages root"):
+            if not self.require(f"{PYTHON_PAYLOAD}/panasonic_posture/__init__.py" in self.files,
+                                "missing the private, version-independent Python payload"):
                 return
-            self.site_dir = site_roots[0].rstrip("/")
+            self.site_dir = PYTHON_PAYLOAD
+            self.require(
+                not any(re.match(r"^usr/lib/python3\.\d+/site-packages/", path)
+                        or path.endswith(".pyc") for path in self.files),
+                "the Arch payload depends on the build interpreter's minor version",
+            )
 
             expected_copies = self.expected_source_copies()
             for package_path, source_path in expected_copies.items():
@@ -352,7 +355,7 @@ class PackageAcceptance:
             }
             self.require(
                 packaged_modules == source_modules,
-                "site-packages module set differs from src/: "
+                "private Python module set differs from src/: "
                 f"missing={sorted(source_modules - packaged_modules)}, "
                 f"extra={sorted(packaged_modules - source_modules)}",
             )
@@ -539,6 +542,10 @@ class PackageAcceptance:
                     self.require(
                         entry.read_bytes().startswith(b"#!/usr/bin/python3\n"),
                         f"unexpected console-script interpreter: {path}",
+                    )
+                    self.require(
+                        f'sys.path.insert(0, "/{PYTHON_PAYLOAD}")' in entry.read_text(encoding="utf-8"),
+                        f"console script does not load the private Python payload: {path}",
                     )
 
             relay = self.files.get("usr/lib/panasonic-posture-manager/relay")

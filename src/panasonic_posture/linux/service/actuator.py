@@ -60,7 +60,7 @@ class RelayState:
                     and self.tablet and self.input_disabled)
         # Linux needs both the virtual tablet switch and the input grabs.
         # Neither a partial report nor a report carrying an error confirms it.
-        return (self.error is None and target.disable_internal_input
+        return (self.error is None and not self.hardware and target.disable_internal_input
                 and target.tablet is True and self.tablet and self.input_disabled)
 
     @classmethod

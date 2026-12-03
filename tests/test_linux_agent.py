@@ -5,6 +5,7 @@ clock; no real GNOME session, hardware or system bus is involved.
 """
 
 import copy
+import threading
 import unittest
 from concurrent.futures import Executor, Future
 from unittest import mock
@@ -21,6 +22,7 @@ from panasonic_posture.linux.contracts.protocol import ErrorCode
 from panasonic_posture.linux.session.agent import Agent
 from panasonic_posture.linux.session.client import SystemClient
 from panasonic_posture.linux.session.display import DisplayError
+from panasonic_posture.linux.session.notify import DesktopNotifier
 from panasonic_posture.session.failures import ServiceError, FailureKind
 from panasonic_posture.linux.session.dbus_errors import service_error
 from panasonic_posture.session.runtime import SessionRuntime
@@ -220,6 +222,46 @@ class Harness:
 
 
 class AdapterTickTests(unittest.TestCase):
+    def test_slow_desktop_calls_do_not_stop_session_heartbeats(self):
+        harness = Harness(make_state(pending_notification=7, pending_prompt="tent"))
+        started = threading.Event()
+        release = threading.Event()
+        shown = threading.Event()
+        sync = harness.notifier.sync
+
+        def record_prompt(*args):
+            sync(*args)
+            shown.set()
+
+        harness.notifier.sync = record_prompt
+
+        def query_lock():
+            started.set()
+            release.wait(5)
+            return False
+
+        notifier = DesktopNotifier(harness.notifier, query_lock, clock=harness.clock)
+        harness.agent.attach(harness.client, harness.display, notifier)
+        try:
+            harness.tick()
+            self.assertTrue(started.wait(2))
+            first = len(harness.client.updates)
+            for _ in range(7):
+                harness.clock.advance(0.6)
+                harness.tick()
+            self.assertEqual(len(harness.client.updates), first + 7)
+            self.assertTrue(all(update[1] for update in harness.client.updates))
+            self.assertEqual(harness.notifier.sync_calls, [])
+            harness.set_state(make_state(pending_notification=8, pending_prompt="stand"))
+            harness.tick()
+            release.set()
+            self.assertTrue(shown.wait(2))
+            self.assertEqual(harness.notifier.sync_calls, [(8, True)])
+            self.assertEqual(harness.notifier.last_prompt, "stand")
+        finally:
+            release.set()
+            harness.agent._cleanup()
+
     def test_laptop_suspend_resume_does_not_replay_an_old_tent_direction(self):
         from tests.test_linux_display import Harness as DisplayHarness
 

@@ -250,20 +250,23 @@ class Display(SoftwareDisplay):
                 if attempt == 0:
                     continue
                 raise DisplayError(ErrorCode.DISPLAY_TRANSFORM, describe_error(error)) from error
-            if self._wait_transform(transform):
+            if self._wait_transform(target_spec, transform):
                 return
             if attempt == 1:
                 raise DisplayError(ErrorCode.DISPLAY_TRANSFORM, "readback-mismatch")
 
-    def _wait_transform(self, transform: int) -> bool:
+    def _wait_transform(self, target_spec: tuple, transform: int) -> bool:
         for delay in (0.0, READBACK_DELAY_SECONDS):
             if delay:
                 self._sleep(delay)
             try:
-                if internal_monitor(self.state())[1] == transform:
-                    return True
+                spec, current = internal_monitor(self.state())
             except (DisplayError, GLib.Error, OSError):
                 return False
+            if spec != target_spec:
+                raise DisplayError(ErrorCode.DISPLAY_IDENTITY, "internal-monitor-identity-changed")
+            if current == transform:
+                return True
         return False
 
     # -- GSettings rotation lock -----------------------------------------

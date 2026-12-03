@@ -21,7 +21,6 @@ import sys
 import time
 from collections.abc import Callable
 from concurrent.futures import Executor
-from functools import partial
 
 from gi.repository import Gio, GLib
 
@@ -32,7 +31,7 @@ from .desktop import create_display
 from .errors import describe_error
 from .journal import default_path
 from .lockstate import query_locked
-from .notify import NOTIFY_DEST, NOTIFY_IFACE, NOTIFY_PATH, Notifier
+from .notify import DesktopNotifier, NOTIFY_DEST, NOTIFY_IFACE, NOTIFY_PATH, Notifier
 from ...session.runtime import SessionRuntime
 from .screen_context import desktop_context
 
@@ -102,7 +101,7 @@ class Agent:
 
         self.client: SystemClient | None = None
         self.display = None
-        self.notifier: Notifier | None = None
+        self.notifier: Notifier | DesktopNotifier | None = None
         self.runtime: SessionRuntime | None = None
 
         self.loop = None
@@ -126,6 +125,8 @@ class Agent:
     @property
     def locked(self) -> bool:
         """Last observed screen-lock state (test/read API)."""
+        if isinstance(self.notifier, DesktopNotifier):
+            return self.notifier.locked
         return bool(self.runtime and self.runtime.locked)
 
     @property
@@ -318,11 +319,7 @@ class Agent:
         self.client = client
         self.display = display
         self.notifier = notifier
-        screen_locked = self._screen_locked
-        if screen_locked is None:
-            screen_locked = partial(
-                query_locked, system_bus=self._system_bus, session_bus=self._session_bus
-            )
+        screen_locked = None if isinstance(notifier, DesktopNotifier) else self._query_lock
         self.runtime = SessionRuntime(
             client,
             display,
@@ -332,6 +329,11 @@ class Agent:
             executor=self._executor,
             schedule_completion=self._schedule_completion,
         )
+
+    def _query_lock(self) -> bool:
+        if self._screen_locked is not None:
+            return self._screen_locked()
+        return query_locked(system_bus=self._system_bus, session_bus=self._session_bus)
 
     def _build_components(self) -> None:
         if self._build is not None:
@@ -345,7 +347,7 @@ class Agent:
                 self._journal_path or default_path(),
                 self._,
             )
-            notifier = Notifier(self.session_bus, self._)
+            notifier = DesktopNotifier(Notifier(self.session_bus, self._), self._query_lock)
             self.attach(client, display, notifier)
             self._subscribe_actions()
         if any(item is None for item in (self.client, self.display, self.notifier)):
@@ -411,7 +413,10 @@ class Agent:
                 notification, action = parameters.unpack()
             except (TypeError, ValueError):
                 return
-            self.runtime.handle_action(notification, action)
+            if isinstance(self.notifier, DesktopNotifier):
+                self.notifier.dispatch_action(self.runtime.handle_action, notification, action)
+            else:
+                self.runtime.handle_action(notification, action)
         except Exception:
             log.exception("notification action failed")
 
@@ -424,6 +429,8 @@ class Agent:
 
     def _cleanup(self) -> None:
         self._stopping = True
+        if isinstance(self.notifier, DesktopNotifier):
+            self.notifier.close()
         for source in self._signal_sources:
             GLib.source_remove(source)
         self._signal_sources.clear()
@@ -447,6 +454,8 @@ class Agent:
             self._closed_subscription = None
         if self.runtime is not None:
             self.runtime.close()
+        if isinstance(self.notifier, DesktopNotifier):
+            self.notifier.shutdown()
         if self.owner is not None:
             try:
                 self._unown_name(self.owner)

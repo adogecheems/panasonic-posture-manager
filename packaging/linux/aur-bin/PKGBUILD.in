@@ -39,5 +39,9 @@ source=("${_archive}::https://github.com/adogecheems/panasonic-posture-manager/r
 sha256sums=('@SHA256@')
 
 package() {
-  bsdtar -xf "${srcdir}/${_archive}" -C "${pkgdir}" usr
+  bsdtar --no-same-owner -xf "${srcdir}/${_archive}" -C "${pkgdir}" usr
+  if [[ ! -f ${pkgdir}/usr/lib/panasonic-posture-manager/python/panasonic_posture/__init__.py ]]; then
+    echo 'error: release archive lacks the version-independent Python payload; rebuild it from source' >&2
+    return 1
+  fi
 }

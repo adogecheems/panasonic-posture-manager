@@ -341,6 +341,23 @@ class ApplyTransactionTests(unittest.TestCase):
         self.assertFalse(h.settings.value)
         self.assertIsNone(h.journal.document)
 
+    def test_readback_on_a_replacement_panel_cannot_confirm_rotation(self):
+        harness = Harness()
+        call_sync = harness.mutter.call_sync
+
+        def replace_after_write(*args):
+            reply = call_sync(*args)
+            if args[3] == "ApplyMonitorsConfig":
+                harness.mutter.monitor_spec = ("eDP-2", "AUO", "replacement", "2")
+            return reply
+
+        with patch.object(harness.mutter, "call_sync", replace_after_write):
+            with self.assertRaises(DisplayError) as caught:
+                harness.display.apply(Target(mode="tent"))
+        self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_IDENTITY)
+        self.assertEqual(harness.mutter.apply_calls, 1)
+        self.assertFalse(harness.settings.value)
+
     def test_read_failure_after_lock_rolls_back_without_confirming_rotation(self):
         h = Harness(transform=2, locked=False)
         read_state = h.display._read_state

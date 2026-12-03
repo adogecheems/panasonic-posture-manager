@@ -32,6 +32,7 @@ from panasonic_posture.linux.service.actuator import (
     ActuatorError,
     RelayState,
 )
+from panasonic_posture.model import Target
 
 FAKE_RELAY = r'''#!/usr/bin/python
 import json
@@ -231,6 +232,11 @@ class CommandTests(unittest.TestCase):
 
 
 class RelayStateTests(unittest.TestCase):
+    def test_hardware_fold_cannot_confirm_software_control(self):
+        folded = RelayState(tablet=True, input_disabled=True, hardware=True, physical=True)
+        self.assertFalse(folded.satisfies(Target(mode="tent", tablet=True, disable_internal_input=True)))
+        self.assertTrue(folded.satisfies(Target(mode="hardware", tablet=True)))
+
     def test_applied_message(self) -> None:
         state = RelayState.from_message(
             {

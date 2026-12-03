@@ -441,10 +441,10 @@ def _combine_switch_result(
     if len(matches) > 1:
         _LOG.warning("multiple tablet-mode switches found; refusing to guess")
         return None, HardwareStatus.AMBIGUOUS
-    if len(matches) == 1:
-        return matches[0][1], HardwareStatus.OK
     if errors:
         return None, HardwareStatus.READ_ERROR
+    if len(matches) == 1:
+        return matches[0][1], HardwareStatus.OK
     # Drivers such as intel-hid publish the switch only after the first event;
     # until then software tablet modes are still usable.
     return False, HardwareStatus.ABSENT
@@ -562,7 +562,7 @@ class SwitchReader:
         else:
             result = _combine_switch_result(matches, errors)
             self._candidate = (
-                candidates[0] if len(candidates) == 1 and len(matches) == 1 else None
+                candidates[0] if result[1] == HardwareStatus.OK else None
             )
         self._cached_result = result
         self._next_scan = current + self._rescan_seconds

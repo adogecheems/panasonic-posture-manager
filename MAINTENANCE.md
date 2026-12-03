@@ -66,6 +66,8 @@ gdbus call --system --dest work.mmoe.panasonic.Posture \
 
 查看同一快照的 `generation`、`target` 和 `applied`。若 `applied` 已匹配 `target`，检查界面的 `StateChanged` 信号和每秒一次的只读状态刷新。若 `applied` 仍为空，对齐系统服务和桌面会话日志，查看当前代次的显示回执与输入执行结果。
 
+若输入抓取曾失败，等当前目标的 Relay 回执恢复健康后，确认会话重新完成显示事务再发布 `applied`。桌面锁定查询和通知使用会话适配器的独立线程，排查续租间隔时可分别检查桌面请求和系统服务回执。
+
 排查挂起恢复时「先旋转再转回」：对齐系统服务的 `PrepareForSleep`、目标变化和用户会话的显示错误，检查 `${XDG_STATE_HOME:-$HOME/.local/state}/panasonic-posture-manager/display.json`。旧记录可能在笔记本方向为 0 时仍把帐篷或平板方向保存为 `original_transform`，导致挂起释放时先恢复旧方向，唤醒后再转回。成功完成并回读的笔记本显示事务会将方向恢复基准更新为 0，同时保留原有旋转锁偏好；事务或记录写入失败仍回滚至此前基准。不要手动改写恢复记录；排障时保留原文件和日志。
 
 KDE Plasma 6 Wayland 为实验性支持，尚未完成真实 Plasma 会话或真机验收；自动化测试通过不代表兼容性验收通过。Plasma 6 需要 `kscreenctl` 或 `kscreen-doctor`；两者都缺失时检查发行版的 KScreen 软件包。
@@ -179,6 +181,8 @@ bwrap --ro-bind / / --tmpfs /sys --dev /dev --proc /proc --bind /tmp /tmp \
 按改动选择目标测试、Windows 完整检查和跳过项记录方法，见 [AGENTS.md 第 6、10 节](AGENTS.md)。
 
 ### CI
+
+Arch 源码包和 AUR `-bin` 共用 `/usr/lib/panasonic-posture-manager/python` 中的纯 Python 负载，系统 PyGObject 仍由当前解释器加载。构建 `-bin` 时使用已更新布局的发布归档；带版本化 `site-packages` 的旧归档需先从源码重建。`make check-package` 核对包内路径、入口和依赖。
 
 每次 push、PR 和手动触发都会运行 Linux、Windows 工作流，不按修改路径过滤，因此文档、版本元数据和跨平台资源也会接受检查。
 

@@ -11,6 +11,7 @@ arrives or the caller explicitly resets the notifier with :meth:`Notifier.close`
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from typing import Callable
 
@@ -18,6 +19,7 @@ from gi.repository import Gio, GLib
 
 from ..contracts import protocol
 from ...product import APPLICATION_DISPLAY_NAME
+from ...tasks import thread_executor
 from . import errors
 from .errors import describe_error
 
@@ -32,6 +34,116 @@ RETRY_DELAYS = (1.0, 2.0, 4.0)
 RESUME_DELAY_SECONDS = 1.0
 DEFAULT_TIMEOUT_MS = 1200
 ICON_NAME = "work.mmoe.panasonic.PostureManager"
+
+
+class DesktopNotifier:
+    """Serialize desktop I/O independently of the session lease loop."""
+
+    def __init__(self, notifier: Notifier, query_locked: Callable[[], bool], *,
+                 clock: Callable[[], float] = time.monotonic):
+        self._notifier = notifier
+        self._query_locked = query_locked
+        self._clock = clock
+        self._executor = thread_executor("posture-desktop-notifications")
+        self._lock = threading.Lock()
+        self._pending: tuple[int | None, str, bool] | None = None
+        self._close_pending = False
+        self._scheduled = False
+        self._closed = False
+        self._revision = 0
+        self._next_lock_check = float("-inf")
+        self.locked = False
+
+    @property
+    def notification(self) -> int:
+        return self._notifier.notification
+
+    @property
+    def epoch(self) -> int | None:
+        return self._notifier.epoch
+
+    @property
+    def prompt(self) -> str | None:
+        return self._notifier.prompt
+
+    def sync(self, epoch: int | None, prompt: str = "tent", allow_retry: bool = True,
+             now: float | None = None) -> None:
+        with self._lock:
+            self._pending = (epoch, prompt, allow_retry)
+            self._schedule()
+
+    def close(self) -> None:
+        with self._lock:
+            self._revision += 1
+            self._pending = None
+            self._close_pending = True
+            self._schedule()
+
+    def _schedule(self) -> None:
+        # One running update and at most one queued update even if the desktop
+        # stalls. Each queued update uses the latest requested prompt.
+        if not self._scheduled and not self._closed:
+            self._scheduled = True
+            self._executor.submit(self._update)
+
+    def _update(self) -> None:
+        with self._lock:
+            self._scheduled = False
+            request, self._pending = self._pending, None
+            close, self._close_pending = self._close_pending, False
+            if self._closed:
+                return
+            revision = self._revision
+        try:
+            if close:
+                self._notifier.close()
+            if request is None:
+                return
+            now = self._clock()
+            if now >= self._next_lock_check:
+                self.locked = self._query_locked()
+                self._next_lock_check = self._clock() + protocol.SESSION_CHECK_SECONDS
+            with self._lock:
+                if self._closed or revision != self._revision:
+                    return
+                if self._pending is not None and self._pending != request:
+                    return
+            if self.locked:
+                self._notifier.close()
+            else:
+                epoch, prompt, allow_retry = request
+                self._notifier.sync(epoch, prompt, allow_retry, self._clock())
+        except (GLib.Error, OSError, ValueError, errors.SessionError) as error:
+            log.warning("cannot update the posture notification: %s", describe_error(error))
+
+    def _dispatch(self, callback: Callable, *args) -> None:
+        with self._lock:
+            if not self._closed:
+                self._executor.submit(self._run_if_current, self._revision, callback, args)
+
+    def _run_if_current(self, revision: int, callback: Callable, args: tuple) -> None:
+        with self._lock:
+            if self._closed or revision != self._revision:
+                return
+        try:
+            callback(*args)
+        except Exception:
+            log.exception("notification callback failed")
+
+    def dispatch_action(self, callback: Callable[[int, str], None], notification: int,
+                        action: str) -> None:
+        self._dispatch(callback, notification, action)
+
+    def notification_closed(self, identifier: int, reason: int) -> None:
+        self._dispatch(self._notifier.notification_closed, identifier, reason)
+
+    def shutdown(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._executor.submit(self._notifier.close)
+        self._executor.shutdown(wait=True)
 
 
 class Notifier:

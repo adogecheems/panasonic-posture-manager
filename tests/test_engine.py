@@ -17,7 +17,7 @@ from panasonic_posture.model import (
     SensorReading,
     Target,
 )
-from panasonic_posture.contracts import ErrorCode
+from panasonic_posture.contracts import ErrorCode, LEASE_SECONDS
 from panasonic_posture.service.engine import Engine, ServiceError, guard
 from panasonic_posture.tasks import InlineExecutor
 from panasonic_posture.model import SensorInfo, DeviceInfo
@@ -554,6 +554,18 @@ class StateSnapshotTests(EngineTestCase):
 
 
 class HardwareDebounceTests(EngineTestCase):
+    def test_uncertain_switch_cannot_authorize_a_new_input_takeover(self) -> None:
+        engine = self.make()
+        self.tick(engine, now=100.0)
+        self.controller.target = TENT
+        self.lease(engine)
+        self.hardware = None
+        self.hardware_status = HardwareStatus.READ_ERROR
+        self.actuator.keep_state = RelayState(True, True, False, True)
+        self.tick(engine, now=100.1)
+        self.assertNotIn("keep", self.actuator.calls)
+        self.assertIsNone(engine.state.applied)
+
     def test_transient_unknown_keeps_previous_value_then_releases(self) -> None:
         engine = self.make()
         self.hardware = True
@@ -843,9 +855,47 @@ class ActuatorTransactionTests(EngineTestCase):
         self.actuator.keep_state = RelayState(True, False, False, True, "input-grab-failed")
         self.tick(engine)
         self.assertEqual(engine.state.error_code, ErrorCode.RELAY_INPUT)
+        # The session restores its display and withdraws readiness on a backend fault.
+        self.lease(engine, ready=False)
         self.actuator.keep_state = RelayState(True, True, False, True, None)
         self.tick(engine)
         self.assertIsNone(engine.state.error_code)
+        self.assertIsNone(engine.state.applied)
+        self.lease(engine)
+        self.tick(engine)
+        self.assertEqual(engine.state.applied, TENT)
+
+    def test_unmatched_actuator_receipt_clears_previously_applied_target(self) -> None:
+        engine = self.make()
+        self.controller.target = TENT
+        self.lease(engine)
+        self.actuator.keep_state = RelayState(True, True, False, True)
+        self.tick(engine)
+        self.assertEqual(engine.state.applied, TENT)
+        self.actuator.keep_state = RelayState(True, False, False, True)
+        self.tick(engine)
+        self.assertIsNone(engine.state.applied)
+
+    def test_release_after_lease_loss_clears_transient_input_grab_error(self) -> None:
+        engine = self.make()
+        self.controller.target = TENT
+        self.lease(engine)
+        self.actuator.keep_state = RelayState(True, False, False, True, "input-grab-failed")
+        self.tick(engine)
+        self.assertEqual(engine.state.error_code, ErrorCode.RELAY_INPUT)
+        self.lease(engine, ready=False)
+
+        self.tick(engine, now=100.0 + LEASE_SECONDS)
+        self.assertFalse(self.actuator.running)
+        self.assertIsNone(engine.state.error_code)
+        self.assertIsNone(engine.state.applied)
+
+        self.actuator.keep_state = RelayState(True, True, False, True)
+        self.lease(engine, ready=False)
+        self.tick(engine)
+        self.assertFalse(self.actuator.running)
+        self.lease(engine)
+        self.tick(engine)
         self.assertEqual(engine.state.applied, TENT)
 
     def test_failed_keep_releases_asynchronously_and_publishes_error(self) -> None:
