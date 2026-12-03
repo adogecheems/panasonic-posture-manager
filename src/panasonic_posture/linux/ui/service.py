@@ -10,6 +10,7 @@ from ...frontend.ports import Preference
 from .errors import ServiceUnavailable, unknown_method
 
 LOG = logging.getLogger(__name__)
+STATE_POLL_MS = 1000
 
 
 def parse_state(text: str) -> dict:
@@ -31,7 +32,9 @@ class PostureService:
         self._owner = None
         self._creating = False
         self._retry_id = 0
-        self._refresh_pending = False
+        self._poll_id = 0
+        self._state_request: Gio.Cancellable | None = None
+        self._state_text: str | None = None
         self._closed = False
         self._on_state = None
         self._on_unavailable = None
@@ -51,43 +54,65 @@ class PostureService:
             self._retry_id = 0
         self._drop_proxy()
 
-    def _notify(self, callback, *args):
-        if callback:
-            try:
+    def _notify(self, callback, *args) -> bool:
+        try:
+            if callback:
                 callback(*args)
-            except Exception:
-                LOG.exception('UI callback failed')
+        except Exception:
+            LOG.exception('UI callback failed')
+            return False
+        return True
 
-    def _emit_state(self, text):
+    def _emit_state(self, text, *, from_signal=False):
         try:
             state = parse_state(text)
         except (ValueError, TypeError, KeyError):
             LOG.exception('Invalid service state')
             return
-        self._notify(self._on_state, state)
+        if from_signal:
+            # A queued reply can still carry the snapshot from before this signal.
+            self._cancel_state_request()
+        if self._notify(self._on_state, state):
+            self._state_text = text
 
     def refresh(self) -> None:
-        if self._closed or self._refresh_pending:
-            return
-        if self._proxy is None:
-            self._connect()
+        self._read_state()
+
+    def _poll(self) -> bool:
+        self._read_state(only_changed=True)
+        return GLib.SOURCE_CONTINUE
+
+    def _read_state(self, *, only_changed=False) -> None:
+        if self._closed:
             return
         proxy = self._proxy
-        self._refresh_pending = True
+        if proxy is None:
+            self._connect()
+            return
+        if only_changed and self._state_request is not None:
+            return
+        self._cancel_state_request()
+        request = self._state_request = Gio.Cancellable()
 
         def finished(source, result):
+            if request is not self._state_request:
+                return
+            self._state_request = None
             try:
                 reply = source.call_finish(result)
             except GLib.Error:
-                if proxy is self._proxy and not self._closed:
-                    self._failure()
+                self._failure()
                 return
-            if self._closed or proxy is not self._proxy:
-                return
-            self._refresh_pending = False
-            self._emit_state(reply.unpack()[0])
+            text = reply.unpack()[0]
+            if not only_changed or text != self._state_text:
+                self._emit_state(text)
 
-        proxy.call('GetState', None, Gio.DBusCallFlags.NONE, 5000, None, finished)
+        proxy.call('GetState', None, Gio.DBusCallFlags.NONE, 5000, request, finished)
+
+    def _cancel_state_request(self) -> None:
+        request, self._state_request = self._state_request, None
+        if request is not None:
+            request.cancel()
 
     def call(self, method: str, parameters: GLib.Variant | None = None,
              timeout_ms: int = 5000) -> Future:
@@ -193,23 +218,29 @@ class PostureService:
         if owner:
             self._notify(self._on_connected)
             self.refresh()
+            if proxy is self._proxy and not self._poll_id:
+                self._poll_id = GLib.timeout_add(STATE_POLL_MS, self._poll)
         else:
             self._failure()
 
     def _signal(self, proxy, sender, signal, parameters):
         if proxy is self._proxy and not self._closed and signal == 'StateChanged':
             try:
-                self._emit_state(parameters.unpack()[0])
+                self._emit_state(parameters.unpack()[0], from_signal=True)
             except (IndexError, TypeError, ValueError):
                 LOG.exception('Invalid service signal')
 
     def _drop_proxy(self):
         proxy, self._proxy = self._proxy, None
         self._owner = None
+        if self._poll_id:
+            GLib.source_remove(self._poll_id)
+            self._poll_id = 0
+        self._cancel_state_request()
+        self._state_text = None
         for handler in self._handlers:
             proxy.disconnect(handler)
         self._handlers = []
-        self._refresh_pending = False
 
     def _failure(self):
         self._notify(self._on_unavailable)

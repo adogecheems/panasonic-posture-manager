@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 import xml.etree.ElementTree as ET
+from unittest.mock import Mock
 
 from tests._test_support import require_linux
 
@@ -155,6 +156,25 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(len(states), 1)
         service.stop()
 
+    def test_late_refresh_cannot_replace_a_newer_signal(self):
+        service = PostureService()
+        self.addCleanup(service.stop)
+        proxy = Mock()
+        service._proxy = proxy
+        states = []
+        service._on_state = states.append
+        pending = state()
+        applied = state(applied=pending['target'])
+
+        service.refresh()
+        finish = proxy.call.call_args.args[-1]
+        service._signal(proxy, ':1.1', 'StateChanged',
+                        GLib.Variant('(s)', (json.dumps(applied),)))
+        proxy.call_finish.return_value = GLib.Variant('(s)', (json.dumps(pending),))
+        finish(proxy, None)
+
+        self.assertEqual([snapshot['applied'] for snapshot in states], [applied['applied']])
+
     def test_replaced_owner_invalidates_connection_and_pending_actions(self):
         class Proxy:
             def get_name_owner(self):
@@ -173,12 +193,17 @@ class ProtocolTests(unittest.TestCase):
 
     def test_malformed_signal_does_not_break_connection(self):
         service = PostureService()
-        proxy = object()
+        self.addCleanup(service.stop)
+        proxy = Mock()
         service._proxy = proxy
+        service.refresh()
+        request = service._state_request
         with self.assertLogs('panasonic_posture.linux.ui.service', level='ERROR'):
             service._signal(proxy, '', 'StateChanged', GLib.Variant('()', ()))
+            service._signal(proxy, '', 'StateChanged', GLib.Variant('(s)', ('[]',)))
+        self.assertIs(service._state_request, request)
+        self.assertFalse(request.is_cancelled())
         self.assertIs(service._proxy, proxy)
-        service.stop()
 
     def test_bad_state_and_render_error_do_not_drop_connection(self):
         service = PostureService()
@@ -511,7 +536,10 @@ def invoke(connection, sender, path, interface, method, parameters, invocation):
 registration = bus.register_object(PATH, Gio.DBusNodeInfo.new_for_xml(DBUS_XML).interfaces[0], invoke, None, None)
 client = PostureService(bus)
 states, unavailable = [], []
-client.start(states.append, lambda: unavailable.append(True))
+def on_state(snapshot):
+    states.append(snapshot)
+    page.update(snapshot)
+client.start(on_state, lambda: unavailable.append(True))
 def wait_until(predicate):
     loop = GLib.MainLoop()
     expired = []
@@ -538,16 +566,29 @@ wait_until(result.done)
 assert result.exception() is None
 assert methods[-1] == ('SetTentEnabled', (False,))
 import json
-bus.emit_signal(None, PATH, IFACE, 'StateChanged', GLib.Variant('(s)', (json.dumps(state(generation=2)),)))
-wait_until(lambda: len(states) == 2)
+s = state(generation=2)
+bus.emit_signal(None, PATH, IFACE, 'StateChanged', GLib.Variant('(s)', (json.dumps(s),)))
+wait_until(lambda: len(states) == 2 and states[-1]['generation'] == 2)
+wait_until(lambda: page._slow)
+assert 'longer than usual' in page.detail.get_label()
+# The service commits the display during the same generation. Simulate a lost
+# final signal and require the live client to read back the applied snapshot.
+s = dict(s, applied=s['target'])
+wait_until(lambda: len(states) == 3 and states[-1]['applied'] == s['target'])
+assert not page.detail.get_visible()
+reads = methods.count(('GetState', ()))
+wait_until(lambda: methods.count(('GetState', ())) > reads and client._state_request is None)
+assert len(states) == 3
 bus.call_sync('org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DBus',
               'ReleaseName', GLib.Variant('(s)', (NAME,)), None, flags, 1000, None)
 wait_until(lambda: bool(unavailable))
 assert client._proxy is None
+assert not client._poll_id
 bus.call_sync('org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DBus',
               'RequestName', GLib.Variant('(su)', (NAME, 0)), None, flags, 1000, None)
-wait_until(lambda: len(states) == 3)
+wait_until(lambda: len(states) == 4)
 client.stop()
+assert not client._poll_id
 bus.unregister_object(registration)
 page.close()
 ''')

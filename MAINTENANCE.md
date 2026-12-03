@@ -57,6 +57,15 @@ systemctl status panasonic-posture-manager.service
 journalctl -b -u panasonic-posture-manager.service
 ```
 
+姿态已切换但界面仍提示切换耗时较长时，读取服务当前快照：
+
+```sh
+gdbus call --system --dest work.mmoe.panasonic.Posture \
+  --object-path /work/mmoe/panasonic/Posture --method work.mmoe.panasonic.Posture.GetState
+```
+
+查看同一快照的 `generation`、`target` 和 `applied`。若 `applied` 已匹配 `target`，检查界面的 `StateChanged` 信号和每秒一次的只读状态刷新。若 `applied` 仍为空，对齐系统服务和桌面会话日志，查看当前代次的显示回执与输入执行结果。
+
 排查挂起恢复时「先旋转再转回」：对齐系统服务的 `PrepareForSleep`、目标变化和用户会话的显示错误，检查 `${XDG_STATE_HOME:-$HOME/.local/state}/panasonic-posture-manager/display.json`。旧记录可能在笔记本方向为 0 时仍把帐篷或平板方向保存为 `original_transform`，导致挂起释放时先恢复旧方向，唤醒后再转回。成功完成并回读的笔记本显示事务会将方向恢复基准更新为 0，同时保留原有旋转锁偏好；事务或记录写入失败仍回滚至此前基准。不要手动改写恢复记录；排障时保留原文件和日志。
 
 KDE Plasma 6 Wayland 为实验性支持，尚未完成真实 Plasma 会话或真机验收；自动化测试通过不代表兼容性验收通过。Plasma 6 需要 `kscreenctl` 或 `kscreen-doctor`；两者都缺失时检查发行版的 KScreen 软件包。
