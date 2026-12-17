@@ -97,6 +97,7 @@ class Actuator:
         self,
         profile: Any = None,
         *,
+        touch_only: bool = False,
         executable: str | os.PathLike[str] | None = None,
         environ: Mapping[str, str] | None = None,
         monotonic: Callable[[], float] = time.monotonic,
@@ -119,7 +120,8 @@ class Actuator:
         self.last_sent: float | None = None
         self.last_report: float | None = None
         self._buffer = b""
-        self._command = b"1"
+        self._touch_only = touch_only
+        self._command = b"0" if touch_only else b"1"
         self._request = 0
         self.touch_activity: TouchActivity | None = None
         self._touch_serial = 0
@@ -149,6 +151,8 @@ class Actuator:
 
     def command(self, recover: bool = False) -> list[str]:
         """Return the argv used to start (or recover) the relay."""
+        if self._touch_only:
+            return [str(self.executable), "--touch-only"]
         arguments = [str(self.executable)]
         arguments.extend(_profile_executable_args(self.profile))
         if recover:
@@ -164,7 +168,7 @@ class Actuator:
 
     def keep(self, now: float) -> None:
         """Ensure a healthy relay process and refresh its software lease."""
-        self._keep_mode(now, b"1")
+        self._keep_mode(now, b"0" if self._touch_only else b"1")
 
     def follow_hardware(self, now: float) -> None:
         self._keep_mode(now, b"0")
@@ -234,6 +238,8 @@ class Actuator:
             killed = True
         finally:
             self._close_streams(process)
+        if self._touch_only:
+            return
         if returncode not in (None, 0):
             self._log.warning(
                 "relay cleanup exited with status %s; recovering", returncode
@@ -246,6 +252,8 @@ class Actuator:
 
     def recover(self) -> bool:
         """Run ``relay --recover`` so native switches never stay overridden."""
+        if self._touch_only:
+            return True
         try:
             completed = self._run(
                 self.command(recover=True),
@@ -364,12 +372,14 @@ class Actuator:
             if (type(serial) is int and 0 < serial <= 0xffffffff
                     and (serial > self._touch_serial
                          or self._touch_serial == 0xffffffff and serial == 1)
-                    and self._command == b"1"
-                    and self.state.input_disabled and not self.state.hardware
-                    and self.state.error is None):
+                    and self._accepts_touch()
+                    and (not self._touch_only or all(payload.get(field) is False for field in
+                         ("tablet", "input_disabled", "hardware", "physical")))):
                 self._touch_serial = serial
-                self._touch_token = self._touch_token % (2**64 - 1) + 1
-                self.touch_activity = TouchActivity(self._touch_token, now)
+                # Keep tokens distinct when switching between relay processes.
+                self._touch_token = self._touch_token % (2**63 - 1) + 1
+                token = self._touch_token | (1 << 63) if self._touch_only else self._touch_token
+                self.touch_activity = TouchActivity(token, now)
         elif kind == "physical":
             self.physical = bool(payload.get("present"))
         elif kind == "ready":
@@ -382,6 +392,14 @@ class Actuator:
             self._log.debug("ignoring relay report kind %r", kind)
             return
         self.last_report = now
+
+    def _accepts_touch(self) -> bool:
+        state = self.state
+        if state is None or state.hardware or state.error:
+            return False
+        if self._touch_only:
+            return not (state.input_disabled or state.tablet or state.physical)
+        return self._command == b"1" and state.input_disabled
 
     def _check_report_timeout(self, now: float) -> None:
         if self.last_report is None or now - self.last_report > RELAY_REPORT_TIMEOUT_SECONDS:
@@ -400,7 +418,7 @@ class Actuator:
         pending, self._wake_pending = self._wake_pending, None
         event = self.touch_activity
         if (pending is not None and event is not None and pending == event.serial
-                and pending != self._wake_consumed and self._command == b"1"
+                and pending != self._wake_consumed and self._accepts_touch()
                 and 0 <= now - event.observed_at <= TOUCH_WAKE_SECONDS):
             self._wake_consumed = pending
             try:
@@ -439,7 +457,7 @@ class Actuator:
         # cleanup (which repairs the native switch state) did not run.  A
         # normal non-zero exit comes from relay's own cleanup path and needs no
         # extra --recover.
-        self._needs_recovery = code is None or (isinstance(code, int) and code < 0)
+        self._needs_recovery = not self._touch_only and (code is None or code < 0)
         self._fail(ErrorCode.RELAY_EXITED, f"relay exited with status {code}")
         self._log.error("relay exited unexpectedly with status %s", code)
 

@@ -102,6 +102,7 @@ class Engine:
         controller: Any,
         sensor: SensorBackend,
         actuator: InputActuator,
+        touch_observer: InputActuator | None = None,
         presentation: Any,
         settings: SettingsBackend | None,
         device: DeviceInfo,
@@ -119,6 +120,10 @@ class Engine:
         self._controller = controller
         self._sensor = sensor
         self._actuator = actuator
+        self._touch_observer = touch_observer
+        self._observer_key: tuple[int, SessionOwner | None, Target] | None = None
+        self._observer_cleanup: Future[Any] | None = None
+        self._observer_retry_at = 0.0
         self._presentation = presentation
         self._settings = settings
         self._device = device
@@ -219,6 +224,7 @@ class Engine:
     def shutdown(self) -> None:
         """Release software control on shutdown (bounded by the actuator)."""
         self._retry_requested = False
+        self._stop_observer(wait=True)
         self._wait_for_release()
         try:
             self._actuator.release()
@@ -554,6 +560,7 @@ class Engine:
         self._pending_wake = None
         self._retry_requested = False
         self._log.info("PrepareForSleep: suspended=%s", self.suspended)
+        self._stop_observer(wait=True)
         self._wait_for_release()
         try:
             self._actuator.release()
@@ -561,12 +568,63 @@ class Engine:
             self._log.exception("cannot release relay on suspend/resume")
         self.reset_after_session_context_loss()
 
+    def _stop_observer(self, *, wait: bool = False) -> None:
+        if self._observer_key is not None and self._touch_observer is not None:
+            self._observer_key = None
+            self._pending_wake = None
+            self._observer_cleanup = self._executor.submit(self._touch_observer.retry)
+        cleanup = self._observer_cleanup
+        if cleanup is not None and (wait or cleanup.done()):
+            self._observer_cleanup = None
+            try:
+                cleanup.result()
+            except Exception:
+                self._log.exception("touch observer cleanup failed")
+
+    def _drive_observer(self, now: float) -> None:
+        observer = self._touch_observer
+        if observer is None:
+            return
+        generation = self._controller.generation
+        key = (generation, self.session_owner, self._target)
+        observation = self._hardware_observation
+        if (self._target.mode not in ("laptop", "hardware")
+                or not self._manage_actuator or self._release_task is not None
+                or not self._prepared(self._lease_active(self._monotonic()), generation)
+                or self._effective_error()[0] or self._controller.applied != self._target
+                or observation.status != HardwareStatus.OK
+                or observation.raw is not self._target.tablet
+                or not self._controller.sensor_fresh or self._sensor.info.error):
+            self._stop_observer()
+            return
+        if self._observer_key != key:
+            self._stop_observer()
+            if self._observer_cleanup is not None or now < self._observer_retry_at:
+                return
+            self._observer_key = key
+        try:
+            self._flush_touch_wake()
+            observer.keep(now)
+            if not observer.error_code:
+                return
+        except ActuatorError as error:
+            self._log.warning("touch observer unavailable: %s", error)
+        # Optional wake support must never revoke an applied native posture.
+        self._observer_retry_at = now + 3.0
+        self._stop_observer()
+
+    def _wake_source(self) -> InputActuator | None:
+        if self._target.disable_internal_input:
+            return self._actuator
+        if self._observer_key == (self._controller.generation, self.session_owner, self._target):
+            return self._touch_observer
+        return None
+
     def _touch_wake(self, lease: bool) -> int | None:
-        event = getattr(self._actuator, "touch_activity", None)
+        event = getattr(self._wake_source(), "touch_activity", None)
         if (event is None or not lease or self._release_task is not None
                 or not self._manage_actuator or self._effective_error()[0]
                 or not self._prepared(lease, self._controller.generation)
-                or not self._target.disable_internal_input
                 or self._controller.applied != self._target):
             return None
         age = self._monotonic() - event.observed_at
@@ -588,7 +646,9 @@ class Engine:
         # before the tick. Do not forward that queued request to the relay.
         if (owner == self.session_owner and generation == self._controller.generation
                 and self._touch_wake(self._lease_active(self._monotonic())) == serial):
-            self._actuator.request_wake(serial)
+            source = self._wake_source()
+            if source is not None:
+                source.request_wake(serial)
 
     def _bump_generation(self) -> None:
         self._controller.generation += 1
@@ -611,6 +671,7 @@ class Engine:
             self._run_tick(self._monotonic() if now is None else now)
         except Exception:  # noqa: BLE001 - top-level protection of the 100 ms loop
             self._log.exception("service tick failed")
+            self._stop_observer()
             self._tick_error_code = ErrorCode.INTERNAL
             self._tick_error_detail = "tick-failed"
             # Even a transient fault requires a new display acknowledgement.
@@ -659,6 +720,7 @@ class Engine:
         self._drive_actuator(now, lease, generation, target)
         self._pose = self._update_presentation(boot_now, reading, hardware)
         self._target = target
+        self._drive_observer(now)
         self._publish_state()
 
     def _read_sensor(self) -> SensorReading:

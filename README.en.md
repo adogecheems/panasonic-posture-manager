@@ -44,6 +44,7 @@ In tent and stand modes, Linux disables the built-in keyboard and touchpad. Wind
 
 - **Choose a mode.** Under **Settings → Mode selection**, choose Automatic, Laptop, Tent or Stand. To use the device as a tablet, fold the screen all the way back.
 - **Confirm a switch.** By default, the app asks before switching from laptop to tent. Let the device settle, then click the notification or confirm on the home page. You can change the tent and stand prompts separately under **Settings → Automatic mode**.
+- **Tap to wake on Linux.** If only the display is off, try tapping the touchscreen in laptop, tent, stand or folded tablet mode. This depends on the touchscreen and desktop environment. A locked session stays locked. Use the power button after suspend or hibernation.
 - **Linux posture alerts.** Tent and stand prompts use the highest notification priority and may appear even with Do Not Disturb enabled. Use the notification button if available, or dismiss the alert and confirm later on the home page. The app withdraws the alert when the posture no longer qualifies.
 - **Windows posture alerts.** The app requests high-priority notifications. Windows controls how long the banner stays visible. On some devices, an alert may turn on the screen during connected standby.
 - **Quit on Windows.** Closing the window leaves the app in the system tray. Choose **Quit** from the tray menu and wait for the app to hand control back to Windows.

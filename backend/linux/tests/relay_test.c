@@ -67,6 +67,7 @@ static void test_option_parsing(void) {
         "--recover",
     };
     char *unknown[] = {"relay", "--no-such-option"};
+    char *touch[] = {"relay", "--touch-only", "--recover"};
     char *missing[] = {"relay", "--switch-name"};
 
     CHECK(parse_options(8, valid, &options) == 0);
@@ -74,6 +75,8 @@ static void test_option_parsing(void) {
     CHECK(strcmp(options.keyboard_name, "AT Translated Set 2 keyboard") == 0);
     CHECK(strcmp(options.touchpad_name, "Synaptics TM3562-001") == 0);
     CHECK(options.recover == 1);
+    CHECK(parse_options(2, touch, &options) == 0 && options.touch_only);
+    CHECK(parse_options(3, touch, &options) < 0);
     CHECK(parse_options(2, unknown, &options) < 0);
     CHECK(parse_options(2, missing, &options) < 0);
 }
@@ -281,6 +284,12 @@ static void test_monitor_commands_and_input_release(void) {
         CHECK(relay.lease == lease);
         CHECK(relay.request == request);
     }
+    relay.options.touch_only = 1;
+    CHECK(write(commands[1], "0", 1) == 1);
+    CHECK(handle_stdin(&relay, POLLIN) == RELAY_EXIT_OK);
+    CHECK(write(commands[1], "1", 1) == 1);
+    CHECK(handle_stdin(&relay, POLLIN) == RELAY_EXIT_PROTOCOL);
+    CHECK(!relay.software);
     close(commands[1]);
     CHECK(handle_stdin(&relay, POLLIN) == RELAY_EXIT_OK);
     CHECK(relay.release_requested == 1);
@@ -356,6 +365,16 @@ static void test_contact_backed_wake(void) {
     relay.hardware_state = 0;
     relay.software = 0;
     CHECK(!relay_can_wake(&relay, 11.0));
+    relay.options.touch_only = 1;
+    relay.inputs.fds[0] = relay.inputs.fds[1] = -1;
+    CHECK(!relay_can_wake(&relay, 11.0));
+    relay.command = '0';
+    CHECK(relay_can_wake(&relay, 11.0));
+    CHECK(!relay_can_wake(&relay, 12.01));
+    CHECK(!relay_tablet_state(&relay));
+    CHECK(!relay_input_disabled(&relay));
+    relay.options.touch_only = 0;
+    relay.inputs.fds[0] = 0;
     relay.software = 1;
     relay.inputs.fds[1] = -1;
     CHECK(!relay_can_wake(&relay, 11.0));

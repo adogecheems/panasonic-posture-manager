@@ -583,7 +583,8 @@ class SessionRuntime:
         if (not fresh_touch or self._wake_task is not None or not self.ready
                 or self.failure_active or state.generation != self.generation
                 or not state.session_connected or state.error_code
-                or state.applied != state.target or not state.target.disable_internal_input):
+                or state.applied != state.target
+                or state.target.mode not in ("tent", "stand", "laptop", "hardware")):
             return
         try:
             self._wake_task = self._wake_executor.submit(

@@ -11,6 +11,8 @@
  *              the existing 3 s lease. Newlines are ignored. EOF, lease expiry
  *              or an invalid byte releases. 'w' requests one contact-backed
  *              wake without refreshing the lease or changing the command.
+ * --touch-only accepts only '0' heartbeats and 'w' requests. It never
+ * opens a switch for control or grabs internal input.
  * stdout (v4): one JSON object per line, see common.h.
  */
 #include "common.h"
@@ -64,6 +66,7 @@ struct options {
     const char *keyboard_name;
     const char *touchpad_name;
     int recover;
+    int touch_only;
 };
 
 static int parse_options(int argc, char **argv, struct options *options) {
@@ -73,6 +76,8 @@ static int parse_options(int argc, char **argv, struct options *options) {
     for (index = 1; index < argc; index++) {
         if (strcmp(argv[index], "--recover") == 0) {
             options->recover = 1;
+        } else if (strcmp(argv[index], "--touch-only") == 0) {
+            options->touch_only = 1;
         } else if (strcmp(argv[index], "--switch-name") == 0 && index + 1 < argc) {
             options->switch_name = argv[++index];
         } else if (strcmp(argv[index], "--keyboard-name") == 0 && index + 1 < argc) {
@@ -84,6 +89,9 @@ static int parse_options(int argc, char **argv, struct options *options) {
             return -1;
         }
     }
+    if (options->touch_only && (options->recover || options->switch_name ||
+                                options->keyboard_name || options->touchpad_name))
+        return -1;
     return 0;
 }
 
@@ -453,10 +461,16 @@ static void close_touch(struct relay_state *relay) {
     relay->last_touch = 0.0;
 }
 
+static int touch_enabled(const struct relay_state *relay) {
+    if (relay->options.touch_only)
+        return relay->command == '0';
+    return relay->software && !relay->hardware_state && relay_input_disabled(relay);
+}
+
 static void maintain_touch(struct relay_state *relay, double now) {
     int previous;
 
-    if (!relay->software || relay->hardware_state || !relay_input_disabled(relay)) {
+    if (!touch_enabled(relay)) {
         close_touch(relay);
         relay->next_touch_scan = 0.0;
         return;
@@ -480,9 +494,9 @@ static void maintain_touch(struct relay_state *relay, double now) {
 }
 
 static int relay_can_wake(const struct relay_state *relay, double now) {
-    return relay->software && !relay->hardware_state &&
+    return touch_enabled(relay) &&
            !relay->release_requested && now < relay->lease &&
-           relay_input_disabled(relay) && relay->touch_fd >= 0 && relay->wake_fd >= 0 &&
+           relay->touch_fd >= 0 && relay->wake_fd >= 0 &&
            relay->touch_serial != relay->touch_consumed &&
            now >= relay->last_touch && now - relay->last_touch <= RELAY_TOUCH_SECONDS;
 }
@@ -546,6 +560,8 @@ static int handle_stdin(struct relay_state *relay, short revents) {
         for (index = 0; index < length; index++) {
             unsigned char byte = (unsigned char)buffer[index];
 
+            if (relay->options.touch_only && byte == '1')
+                return RELAY_EXIT_PROTOCOL;
             if (byte == '1' || byte == '0') {
                 if (byte != relay->command) {
                     relay->request++;
@@ -745,6 +761,32 @@ static int run_recover(const struct options *options) {
     return result;
 }
 
+/* Native postures must never grab the switch, even briefly at startup.
+ * A separate loop also keeps switch recovery out of every exit path. */
+static int run_touch_only(const struct options *options) {
+    struct relay_state relay;
+    int result = RELAY_EXIT_OK;
+
+    relay_init(&relay, options);
+    if (install_signal_handlers() < 0)
+        return RELAY_EXIT_USAGE;
+    relay.lease = monotonic_now() + RELAY_LEASE_SECONDS;
+    emit_ready(0);
+    while (!stopping && !relay.release_requested) {
+        double now = monotonic_now();
+        if (now >= relay.lease)
+            break;
+        maintain_touch(&relay, now);
+        emit_if_changed(&relay, now);
+        result = poll_events(&relay);
+        if (result != RELAY_EXIT_OK)
+            break;
+    }
+    close_touch(&relay);
+    emit_released(result);
+    return result;
+}
+
 static int run_relay(const struct options *options) {
     struct relay_state relay;
     struct switch_hardware hardware;
@@ -879,6 +921,8 @@ int main(int argc, char **argv) {
     if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0)
         relay_log_errno("prctl(PR_SET_PDEATHSIG)");
 
+    if (options.touch_only)
+        return run_touch_only(&options);
     if (options.recover)
         return run_recover(&options);
     return run_relay(&options);

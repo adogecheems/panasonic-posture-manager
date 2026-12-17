@@ -93,6 +93,7 @@ class ServiceApplication:
             controller=resolved_controller,
             sensor=resolved_sensor,
             actuator=resolved_actuator,
+            touch_observer=Actuator(touch_only=True) if actuator is None else None,
             presentation=resolved_presentation,
             settings=resolved_settings,
             device=DeviceInfo(

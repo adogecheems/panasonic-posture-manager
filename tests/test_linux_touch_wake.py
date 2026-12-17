@@ -90,6 +90,26 @@ class TouchActuatorTests(unittest.TestCase):
         actuator._heartbeat(self.clock())
         self.assertNotIn(b"w", actuator.process.stdin.getvalue())
 
+    def test_touch_only_relay_never_recovers_switch_or_accepts_grabs(self):
+        runner = mock.Mock()
+        actuator = Actuator(touch_only=True, runner=runner)
+        self.assertEqual(actuator.command()[1:], ["--touch-only"])
+        actuator._request = 1
+        actuator.process = mock.Mock(stdin=io.BytesIO())
+        actuator.process.wait.return_value = -9
+        self.clock = session_fixtures.Ticker(10.0)
+        self.report(actuator)
+        self.assertIsNone(actuator.touch_activity)
+        actuator._accept_report(json.dumps(dict(
+            protocol=4, kind="applied", request=1, tablet=False,
+            input_disabled=False, hardware=False, physical=False, touch_serial=1,
+        )).encode(), self.clock())
+        actuator.request_wake(actuator.touch_activity.serial)
+        actuator._heartbeat(self.clock())
+        self.assertIn(b"w\n", actuator.process.stdin.getvalue())
+        actuator.release()
+        runner.assert_not_called()
+
     def test_out_of_order_receipts_do_not_refresh_contact(self):
         actuator = self.make_actuator()
         self.report(actuator, serial=2)
@@ -111,6 +131,70 @@ class TouchEngineTests(engine_fixtures.EngineTestCase):
         self.actuator.touch_activity = TouchActivity(9, self.mono())
         self.actuator.request_wake = mock.Mock()
         return engine
+
+    def test_native_postures_wake_without_starting_input_control(self):
+        for target in (engine_fixtures.LAPTOP, engine_fixtures.HARDWARE):
+            with self.subTest(mode=target.mode):
+                self.setUp()
+                observer = mock.Mock(touch_activity=None, error_code=None)
+                engine = self.make(touch_observer=observer)
+                self.controller.policy.fresh = True
+                self.controller.target = target
+                self.hardware = target.tablet
+                self.lease(engine)
+                self.tick(engine)
+                observer.keep.assert_called_once()
+                observer.touch_activity = TouchActivity(12, self.mono())
+                self.tick(engine)
+                self.assertEqual(engine.state.touch_wake, 12)
+                engine.session_wake(self.controller.generation, 12, engine.session_owner)
+                self.tick(engine)
+                observer.request_wake.assert_called_once_with(12)
+                self.assertEqual(self.actuator.calls, ["release"])
+                self.assertEqual(engine.state.applied, target)
+                self.tick(engine, now=self.mono() + 4)
+                observer.retry.assert_called_once()
+                self.assertIsNone(engine.state.touch_wake)
+
+    def test_native_contact_does_not_cross_loss_of_eligibility(self):
+        for case in ("sensor", "sleep", "switch", "unready", "generation"):
+            with self.subTest(case=case):
+                self.setUp()
+                observer = mock.Mock(error_code=None, touch_activity=None)
+                engine = self.make(touch_observer=observer)
+                self.controller.policy.fresh = True
+                self.controller.target = engine_fixtures.LAPTOP
+                self.lease(engine)
+                self.tick(engine)
+                observer.touch_activity = TouchActivity(17, self.mono())
+                self.tick(engine)
+                self.assertEqual(engine.state.touch_wake, 17)
+                engine.session_wake(self.controller.generation, 17, engine.session_owner)
+                if case == "sensor":
+                    self.controller.policy.fresh = False
+                elif case == "sleep":
+                    engine.sleep_event(True)
+                elif case == "switch":
+                    self.hardware = None
+                elif case == "unready":
+                    self.lease(engine, ready=False)
+                else:
+                    self.controller.generation += 1
+                self.tick(engine)
+                observer.request_wake.assert_not_called()
+                observer.retry.assert_called_once()
+                self.assertIsNone(engine.state.touch_wake)
+
+    def test_native_observer_failure_does_not_revoke_posture(self):
+        observer = mock.Mock(error_code="relay-exited", touch_activity=None)
+        engine = self.make(touch_observer=observer)
+        self.controller.policy.fresh = True
+        self.controller.target = engine_fixtures.LAPTOP
+        self.lease(engine)
+        self.tick(engine)
+        self.assertEqual(engine.state.applied, engine_fixtures.LAPTOP)
+        self.assertIsNone(engine.state.touch_wake)
+        observer.retry.assert_called_once()
 
     def test_only_current_owner_ready_generation_and_recent_touch_can_request_wake(self):
         engine = self.prepare()
@@ -195,6 +279,22 @@ class TouchSessionTests(unittest.TestCase):
         self.display = session_fixtures.FakeDisplay()
         self.runtime = SessionRuntime(self.client, self.display, None, executor=InlineExecutor())
         self.runtime.tick(0)
+
+    def test_locked_native_postures_forward_only_new_contacts(self):
+        for target in (engine_fixtures.LAPTOP, engine_fixtures.HARDWARE):
+            with self.subTest(mode=target.mode):
+                state = session_fixtures.make_state(target=target)
+                state.applied = target
+                client = session_fixtures.FakeClient(state)
+                client.wake_screen = mock.Mock()
+                runtime = SessionRuntime(client, session_fixtures.FakeDisplay(), None,
+                                         executor=InlineExecutor())
+                runtime.tick(0)
+                runtime.locked = True
+                state.touch_wake = 15
+                runtime.tick(0.1)
+                runtime.tick(0.2)
+                client.wake_screen.assert_called_once_with(1, 15)
 
     def test_touch_wakes_locked_session_without_changing_posture_or_readiness(self):
         self.prepare()
