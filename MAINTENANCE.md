@@ -244,6 +244,8 @@ wix extension add -g WixToolset.Util.wixext/5.0.2
 
 Windows MSI 在 `HKLM\Software\Classes\AppUserModelId\work.mmoe.panasonic.PostureManager` 注册通知标题区的 `DisplayName` 和 `IconUri`；后者指向主安装目录的 `data\assets\icons\work.mmoe.panasonic.PostureManager-square.png`。这是预制的矩形 logo，托盘和通知大图标仍使用共用的原版圆角 PNG。注册值由 MSI 安装、修复和卸载管理，修改后需安装新 MSI 才会生效；源码运行不能据此声明已验证通知标题区外观。
 
+Windows 姿态提示由常驻界面按需加载 PyWinRT，以现有 AppUserModelID 发送普通 Toast，使用 `ToastNotificationPriority.High`。此设置影响连接待机时的投递，部分设备可能亮屏，不保证延长横幅显示时间。原生接口不可用或发送失败时回退到 Qt 托盘消息。排查时检查 UI 依赖目录中的 `winrt/_winrt*.pyd`、通知和 XML DOM 绑定，以及已安装的开始菜单快捷方式。点击回调必须在 Qt 线程核对当前通知和姿态快照。
+
 Linux D-Bus 集成脚本位于 `tests/integration/linux/`，包验收脚本位于 `tests/package/linux/`；常用 Make 入口保持不变。手工验收脚本位于 `tests/manual/{linux,windows}/`，必须取得目标机验收授权后才运行；路径回归测试只解析路径表达式，不导入或执行这些脚本。
 
 #### Arch 包验证

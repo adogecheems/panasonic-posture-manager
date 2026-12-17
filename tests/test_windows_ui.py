@@ -509,7 +509,9 @@ network_checker.shutdown()
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QLabel, QSystemTrayIcon
-from panasonic_posture.windows.ui.resident import ResidentTray
+from functools import partial
+from panasonic_posture.windows.ui.resident import ResidentTray as NativeResident
+ResidentTray = partial(NativeResident, toast_factory=None)
 class FakeTray(QObject):
     available = True
     activated = pyqtSignal(object)
@@ -627,6 +629,59 @@ QTest.qWait(450)
 assert not window.isVisible()
 assert client.state['manual'] == 'tent'
 assert window.home.heading.text() == 'Tent'
+resident.quit()
+QTest.qWait(50)
+''')
+
+    def test_high_toasts_bind_clicks_and_fallback_to_the_exact_delivery(self):
+        self.run_resident('''
+banners = []
+class Banner:
+    def __init__(self, click, fail):
+        self.click, self.fail = click, fail
+        self.closed = False
+        banners.append(self)
+    def show(self, title, body):
+        self.text = title, body
+        return True
+    def close(self):
+        self.closed = True
+
+resident = NativeResident(window, tray_factory=FakeTray, toast_factory=Banner)
+window.hide()
+client.scenario('prompt')
+first, = banners
+assert not resident.tray.messages
+assert first.text == ('Tent mode is available', 'Tap to enable the current posture.')
+client.state['pending_notification'] += 1
+client.refresh()
+second = banners[-1]
+assert first.closed and second is not first
+first.fail(first)
+first.click(first)
+QTest.qWait(50)
+assert window.isVisible() and not resident.tray.messages
+assert client.state['manual'] == 'auto'
+window.hide()
+second.fail(second)
+QTest.qWait(50)
+assert second.closed and len(resident.tray.messages) == 1
+assert resident.tray.messages[0][:2] == first.text
+resident.quit()
+QTest.qWait(50)
+''')
+
+    def test_high_toast_click_uses_existing_confirmation_without_opening(self):
+        self.run_resident('''
+from unittest.mock import Mock
+banner = Mock()
+resident = NativeResident(window, tray_factory=FakeTray, toast_factory=lambda *_: banner)
+window.hide()
+client.scenario('prompt')
+resident._toast_clicked.emit(banner)
+QTest.qWait(450)
+assert client.state['manual'] == 'tent' and not window.isVisible()
+banner.close.assert_called_once()
 resident.quit()
 QTest.qWait(50)
 ''')

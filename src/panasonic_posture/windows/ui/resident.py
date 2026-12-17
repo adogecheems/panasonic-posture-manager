@@ -14,7 +14,8 @@ from PyQt6.QtWidgets import QApplication, QLabel, QMenu, QMessageBox, QSystemTra
 from ...contracts import TICK_SECONDS
 from ...frontend.state import notice_confirmable, notice_token
 from .labels import mode_label
-from ..app.resources import application_name, asset_path, data_root, translator
+from ..app.resources import application_name, asset_path, translator
+from .toast import HighToast, ICON
 from .wake import WakeWatch
 
 log = logging.getLogger(__name__)
@@ -26,18 +27,18 @@ def resident_icon():
     The MSI binds the prepared rectangular logo to the notification identity
     separately; that artwork must not replace these rounded surfaces.
     """
-    return QIcon(str(
-        asset_path('icons/work.mmoe.panasonic.PostureManager.png')
-    ))
+    return QIcon(str(asset_path(ICON)))
 
 
 class ResidentTray(QObject):
     confirmation_failed = pyqtSignal()
+    _toast_clicked = pyqtSignal(object)
+    _toast_failed = pyqtSignal(object)
 
     def __init__(self, window=None, *,
                  window_factory: Callable[[], object] | None = None,
                  client=None, activation=None, tray_factory=QSystemTrayIcon,
-                 language=None):
+                 language=None, toast_factory=HighToast):
         super().__init__(window)
         if window is None and (window_factory is None or client is None):
             raise ValueError('a lazy resident needs a window factory and client')
@@ -54,6 +55,11 @@ class ResidentTray(QObject):
         self._stop_future = None
         self._stop_deadline = None
         self.sent = set()
+        self._toast_factory = toast_factory
+        self._toast = None
+        # WinRT callbacks may run off the Qt thread or arrive after replacement.
+        self._toast_clicked.connect(self._native_click, Qt.ConnectionType.QueuedConnection)
+        self._toast_failed.connect(self._native_failure, Qt.ConnectionType.QueuedConnection)
         self.notice = None
         self._pending_notice = None
         self._notice_click_until = 0.0
@@ -80,7 +86,7 @@ class ResidentTray(QObject):
         self.tray.setContextMenu(self.menu)
         self.tray.setToolTip(self._title)
         self.tray.activated.connect(self.activated)
-        self.tray.messageClicked.connect(self.open_notice)
+        self.tray.messageClicked.connect(self._tray_click)
         if window is not None:
             window.state_changed.connect(self.update_state)
             window.connection_lost.connect(self.unavailable)
@@ -192,6 +198,43 @@ class ResidentTray(QObject):
         self.window.activateWindow()
         self.window.refresh_startup()
 
+    def _close_toast(self):
+        toast, self._toast = self._toast, None
+        if toast is not None:
+            toast.close()
+
+    def _tray_click(self):
+        if self._toast is None:
+            self.open_notice()
+        elif not self.quitting:
+            self.show_window()
+
+    def _native_click(self, toast):
+        if self.quitting:
+            return
+        if toast is self._toast:
+            self.open_notice()
+        elif not self._notice_click_consumed():
+            self.show_window()
+
+    def _native_failure(self, toast):
+        if self.quitting or toast is not self._toast:
+            return
+        self._close_toast()
+        if notice_confirmable(self._latest_state, self.notice):
+            self._send_notice(self.notice[2], native=False)
+
+    def _send_notice(self, prompt, *, native=True):
+        _ = self._
+        title = _('Tent mode is available') if prompt == 'tent' else _('Stand mode is available')
+        body = _('Tap to enable the current posture.')
+        if native and self._toast_factory is not None:
+            self._toast = self._toast_factory(self._toast_clicked.emit, self._toast_failed.emit)
+            if self._toast.show(title, body):
+                return
+            self._close_toast()
+        self.tray.showMessage(title, body, self.icon, 15000)
+
     def open_notice(self):
         """Confirm only when the clicked notice still describes the current state."""
         self._tray_activation.stop()
@@ -202,6 +245,7 @@ class ResidentTray(QObject):
             self.show_window()
             return
         notice = self.notice
+        self._close_toast()
         self.notice = None
         if self._lazy and self.window is None:
             self._pending_notice = notice
@@ -263,6 +307,7 @@ class ResidentTray(QObject):
             self._tooltip = tooltip
             self.tray.setToolTip(tooltip)
         if state['instance'] != self.instance:
+            self._close_toast()
             self.instance = state['instance']
             self.sent.clear()
         epoch, prompt = state['pending_notification'], state['pending_prompt']
@@ -283,15 +328,15 @@ class ResidentTray(QObject):
             # temporarily hidden/unconfirmable prompts must not pop up again.
             self.sent = {old for old in self.sent if old[1] != prompt}
             self.sent.add(key)
-            title = _('Tent mode is available') if prompt == 'tent' else _('Stand mode is available')
+            self._close_toast()
             self._notice_click_until = 0.0
             self.notice = notice_token(state)
-            self.tray.showMessage(title, _('Tap to enable the current posture.'),
-                                  self.icon, 15000)
+            self._send_notice(prompt)
         if self._lazy and self.window is not None:
             self.window.update_state(state)
 
     def unavailable(self):
+        self._close_toast()
         self._latest_state = None
         self.notice = None
         self._notice_click_until = 0.0
@@ -307,14 +352,15 @@ class ResidentTray(QObject):
         self.timer.stop()
         self.activation_timer.stop()
         self._tray_activation.stop()
-        self._close_wake()
+        self._close_observers()
         self.tray.hide()
         if self.window is not None:
             self.window.shutdown()
         else:
             self.client.stop()
 
-    def _close_wake(self):
+    def _close_observers(self):
+        self._close_toast()
         if self._wake is not None:
             self._wake.close()
             self._wake = None
@@ -370,7 +416,7 @@ class ResidentTray(QObject):
             self.timer.stop()
             self.activation_timer.stop()
             self._tray_activation.stop()
-            self._close_wake()
+            self._close_observers()
             self.tray.hide()
             self.client.stop()
         self.app.quit()

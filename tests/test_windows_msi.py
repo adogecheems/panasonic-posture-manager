@@ -143,6 +143,9 @@ class MsiPayloadTests(unittest.TestCase):
                      'Qt-1.dist-info/licenses'):
             (self.dependencies / name).mkdir(parents=True)
         for name in (
+            'winrt/_winrt.cp313-win_amd64.pyd',
+            'winrt/windows/ui/notifications/_table.pywinrt',
+            'winrt/windows/data/xml/dom/_table.pywinrt',
             'win32/win32api.pyd',
             'win32/win32gui.pyd',
             'win32/win32print.pyd',

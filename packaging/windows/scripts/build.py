@@ -22,6 +22,10 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
 PYQT6_LICENSE = ROOT / 'packaging/windows/dependencies/PyQt6-LICENSE'
+WINRT_REQUIRED_FILES = (
+    'winrt/windows/ui/notifications/_table.pywinrt',
+    'winrt/windows/data/xml/dom/_table.pywinrt',
+)
 PYWIN32_REQUIRED_FILES = (
     'win32/win32api.pyd',
     'win32/win32gui.pyd',
@@ -110,6 +114,9 @@ def application_files(runtime: Path, dependencies: Path) -> dict[str, Path | byt
     for name in ('PyQt6', 'qfluentwidgets', 'qframelesswindow'):
         if not (dependencies / name).is_dir():
             raise ValueError(f'UI dependency is missing {name}')
+    if (not all((dependencies / name).is_file() for name in WINRT_REQUIRED_FILES)
+            or not any((dependencies / 'winrt').glob('_winrt*.pyd'))):
+        raise ValueError('Windows UI dependency is missing WinRT notification bindings')
     if sys.platform == 'win32':
         missing_pywin32 = _missing_pywin32_files(dependencies)
         if missing_pywin32:
@@ -165,7 +172,7 @@ def application_files(runtime: Path, dependencies: Path) -> dict[str, Path | byt
         'app/panasonic_posture',
         excluded_top_level=frozenset({'linux'}),
     )
-    for package in ('darkdetect', 'qfluentwidgets', 'qframelesswindow'):
+    for package in ('darkdetect', 'qfluentwidgets', 'qframelesswindow', 'winrt'):
         source = dependencies / package
         if source.is_dir():
             _add_bytecode_tree(files, source, f'runtime/Lib/site-packages/{package}')

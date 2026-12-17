@@ -44,9 +44,20 @@ class WindowsPackagingTests(unittest.TestCase):
             'PyQt6==6.8.1',
             'PyQt6-Qt6==6.8.2',
             'PyQt6-Fluent-Widgets==1.11.3',
+            'winrt-runtime==4.2.1',
+            'winrt-Windows.UI.Notifications==4!10.0.28000.3231',
+            'winrt-Windows.Data.Xml.Dom==4!10.0.28000.3231',
         ):
             with self.subTest(requirement=requirement):
                 self.assertIn(requirement, requirements)
+
+    @staticmethod
+    def _stage_winrt(dependencies):
+        for relative in builder.WINRT_REQUIRED_FILES:
+            path = dependencies / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'')
+        (dependencies / 'winrt/_winrt.cp313-win_amd64.pyd').write_bytes(b'runtime')
 
     def test_payload_contains_resources_licenses_and_isolated_runtimes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -59,6 +70,7 @@ class WindowsPackagingTests(unittest.TestCase):
                 path.write_text('synthetic runtime', encoding='utf-8')
             for name in ('PyQt6', 'qfluentwidgets', 'qframelesswindow', 'Qt-1.dist-info/licenses'):
                 (dependencies / name).mkdir(parents=True)
+            self._stage_winrt(dependencies)
             for relative in builder.PYWIN32_REQUIRED_FILES:
                 path = dependencies / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -87,6 +99,9 @@ class WindowsPackagingTests(unittest.TestCase):
                 path.parent.mkdir(parents=True)
                 path.write_bytes(b'not part of the application')
             files = builder.application_files(runtime, dependencies)
+            (dependencies / 'winrt/windows/ui/notifications/_table.pywinrt').unlink()
+            with self.assertRaisesRegex(ValueError, 'WinRT'):
+                builder.application_files(runtime, dependencies)
             for name in ('postures/laptop.svg', 'branding/lets-note-window-icon.png',
                          'icons/work.mmoe.panasonic.PostureManager.png'):
                 self.assertEqual(files['data/assets/' + name], ROOT / 'data/assets/common' / name)
@@ -96,6 +111,10 @@ class WindowsPackagingTests(unittest.TestCase):
                          'app/panasonic_posture/windows/ipc/client.py',
                          'app/panasonic_posture/windows/app/update_check.py',
                          'app/panasonic_posture/windows/ui/update_check.py',
+                         'app/panasonic_posture/windows/ui/posture.xml',
+                         'runtime/Lib/site-packages/winrt/windows/ui/notifications/_table.pywinrt',
+                         'runtime/Lib/site-packages/winrt/windows/data/xml/dom/_table.pywinrt',
+                         'runtime/Lib/site-packages/winrt/_winrt.cp313-win_amd64.pyd',
                          'data/assets/branding/lets-note-window-icon.png',
                          'data/assets/icons/work.mmoe.panasonic.PostureManager.ico',
                          'data/assets/icons/work.mmoe.panasonic.PostureManager-square.png',
@@ -214,6 +233,7 @@ class WindowsPackagingTests(unittest.TestCase):
                 path.write_text('synthetic runtime', encoding='utf-8')
             for name in ('PyQt6', 'qfluentwidgets', 'qframelesswindow', 'Qt-1.dist-info'):
                 (dependencies / name).mkdir(parents=True)
+            self._stage_winrt(dependencies)
             for relative in builder.PYWIN32_REQUIRED_FILES:
                 path = dependencies / relative
                 path.parent.mkdir(parents=True, exist_ok=True)

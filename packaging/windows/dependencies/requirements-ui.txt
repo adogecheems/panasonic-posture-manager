@@ -4,3 +4,7 @@
 PyQt6==6.8.1
 PyQt6-Qt6==6.8.2
 PyQt6-Fluent-Widgets==1.11.3
+# Native posture banners, loaded only by the Windows user interface.
+winrt-runtime==4.2.1
+winrt-Windows.UI.Notifications==4!10.0.28000.3231
+winrt-Windows.Data.Xml.Dom==4!10.0.28000.3231
