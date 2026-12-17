@@ -875,6 +875,20 @@ class NotificationActionTests(unittest.TestCase):
         self.assertEqual(self.harness.client.confirmations, [])
         self.assertEqual(self.harness.notifier.close_calls, 1)
 
+    def test_stand_button_confirms_stand_only(self):
+        self.harness.notifier.prompt = "stand"
+        self.action(42, "stand")
+        self.assertEqual(self.harness.client.stand_confirmations, [7])
+        self.assertEqual(self.harness.client.confirmations, [])
+        self.assertEqual(self.harness.notifier.close_calls, 1)
+
+    def test_mismatched_button_does_not_confirm_or_close(self):
+        self.harness.notifier.prompt = "stand"
+        self.action(42, "tent")
+        self.assertEqual(self.harness.client.stand_confirmations, [])
+        self.assertEqual(self.harness.client.confirmations, [])
+        self.assertEqual(self.harness.notifier.close_calls, 0)
+
     def test_old_notification_is_ignored(self):
         self.action(41, "tent")
         self.assertEqual(self.harness.client.confirmations, [])

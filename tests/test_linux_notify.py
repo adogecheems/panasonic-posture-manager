@@ -250,30 +250,38 @@ class NotifierTests(unittest.TestCase):
         (app_name, replaces, icon, summary, body, actions, hints, timeout) = parameters.unpack()
         self.assertEqual(replaces, 0)
         self.assertEqual(icon, "work.mmoe.panasonic.PostureManager")
-        self.assertEqual(actions, ["default", "Enable tent mode"])
+        self.assertEqual(actions, ["default", "Enable tent mode", "tent", "Enable tent mode"])
         self.assertIn("desktop-entry", hints)
-        self.assertEqual(timeout, -1)
+        self.assertEqual(hints["urgency"], 2)
+        urgency = parameters.get_child_value(6).lookup_value("urgency", None)
+        self.assertEqual(urgency.get_type_string(), "y")
+        self.assertEqual(timeout, 0)
         self.assertTrue(app_name)
-        self.assertTrue(summary)
-        self.assertTrue(body)
+        self.assertEqual(summary, "Tent mode is available")
+        self.assertEqual(body, "Tap to enable tent mode")
 
     def test_capabilities_without_actions_skip_the_button(self):
         self.bus.capabilities = ["body"]
         self.notifier.sync(3, now=self.clock())
         _method, parameters = self.bus.calls[-1]
         self.assertEqual(parameters.unpack()[5], [])
+        self.assertEqual(parameters.unpack()[4], "Confirm on the app’s home page.")
+        self.assertEqual(parameters.unpack()[7], 0)
+        self.assertEqual(parameters.unpack()[6]["urgency"], 2)
 
     def test_notification_payload_carries_stand_action(self):
         self.notifier.sync(7, prompt="stand", now=self.clock())
         method, parameters = self.bus.calls[-1]
         self.assertEqual(method, "Notify")
-        (_app_name, _replaces, _icon, summary, body, actions, _hints, _timeout) = (
+        (_app_name, _replaces, _icon, summary, body, actions, hints, timeout) = (
             parameters.unpack()
         )
         self.assertEqual(self.notifier.prompt, "stand")
-        self.assertEqual(summary, "Stand mode")
+        self.assertEqual(summary, "Stand mode is available")
         self.assertEqual(body, "Tap to enable stand mode")
-        self.assertEqual(actions, ["default", "Enable stand mode"])
+        self.assertEqual(actions, ["default", "Enable stand mode", "stand", "Enable stand mode"])
+        self.assertEqual(hints["urgency"], 2)
+        self.assertEqual(timeout, 0)
 
     def test_prompt_kind_change_replaces_notification_at_same_epoch(self):
         self.notifier.sync(7, prompt="tent", now=self.clock())

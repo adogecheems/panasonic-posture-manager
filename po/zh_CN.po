@@ -166,6 +166,9 @@ msgstr "访问仓库"
 msgid "Let's note is a trademark of Panasonic Corporation. The author does not claim any rights to the trademark and is not associated with it."
 msgstr "Let's note 是松下电器株式会社（Panasonic Corporation）的商标；本项目作者不主张该商标的任何权利，亦与该商标无关联。"
 
+msgid "Confirm on the app’s home page."
+msgstr "请在应用主页确认切换。"
+
 msgid "Tap to enable tent mode"
 msgstr "轻触以启用帐篷模式"
 
@@ -246,12 +249,6 @@ msgstr "操作失败，请重试。"
 
 msgid "Laptop"
 msgstr "笔记本"
-
-msgid "Tent mode"
-msgstr "帐篷模式"
-
-msgid "Stand mode"
-msgstr "支架模式"
 
 msgid "Appearance"
 msgstr "外观"

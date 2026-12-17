@@ -946,7 +946,9 @@ class SessionRuntime:
         epoch = notifier.epoch
         if epoch is None:
             return
-        prompt = getattr(notifier, "prompt", None)
+        prompt = getattr(notifier, "prompt", None) or "tent"
+        if action != "default" and action != prompt:
+            return
         try:
             if prompt == "stand":
                 self.client.confirm_stand(epoch)

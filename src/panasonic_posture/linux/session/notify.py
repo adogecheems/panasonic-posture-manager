@@ -318,16 +318,22 @@ class Notifier:
         capabilities = self._get_capabilities()
         if prompt == "stand":
             action_label = self._("Enable stand mode")
-            summary = self._("Stand mode")
+            summary = self._("Stand mode is available")
             body = self._("Tap to enable stand mode")
         else:
             action_label = self._("Enable tent mode")
-            summary = self._("Tent mode")
+            summary = self._("Tent mode is available")
             body = self._("Tap to enable tent mode")
-        actions = (
-            ["default", action_label] if "actions" in capabilities else []
-        )
-        hints = {"desktop-entry": GLib.Variant("s", self.desktop_entry)}
+        if "actions" in capabilities:
+            # The default action handles body clicks but may have no visible button.
+            actions = ["default", action_label, prompt, action_label]
+        else:
+            actions = []
+            body = self._("Confirm on the app’s home page.")
+        hints = {
+            "desktop-entry": GLib.Variant("s", self.desktop_entry),
+            "urgency": GLib.Variant("y", 2),  # Freedesktop critical
+        }
         parameters = GLib.Variant(
             "(susssasa{sv}i)",
             (
@@ -338,7 +344,7 @@ class Notifier:
                 body,
                 actions,
                 hints,
-                -1,
+                0,  # Withdraw when the posture stops being confirmable.
             ),
         )
         reply = self._call("Notify", parameters)
