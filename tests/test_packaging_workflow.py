@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import os
 import re
 import shutil
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -135,6 +137,33 @@ done
                          ROOT / 'data/profiles/cfqv8.json')
         self.assertFalse(any('/assets/windows/' in str(path) for path in copies.values()))
         self.assertFalse(any('/assets/linux/' in name for name in copies))
+
+    def test_arch_payload_requires_only_the_linux_xml_resources(self):
+        spec = importlib.util.spec_from_file_location(
+            'check_arch_payload', ROOT / 'tests/package/linux/check_package.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        prefix = f'{module.PYTHON_PAYLOAD}/panasonic_posture/'
+        source = ROOT / 'src/panasonic_posture'
+        dbus = 'linux/contracts/resources/dbus.xml'
+        toast = 'windows/ui/posture.xml'
+        for name, resources, error in (
+            ('Linux resource only', {dbus: source / dbus}, None),
+            ('Missing D-Bus resource', {}, dbus),
+            ('Unexpected Windows toast', {dbus: source / dbus, toast: source / toast}, toast),
+            ('Altered D-Bus resource', {dbus: source / toast}, 'differs from source'),
+        ):
+            with self.subTest(name=name):
+                checker = module.PackageAcceptance(
+                    ROOT / 'unused.pkg.tar.zst', source_root=ROOT, previous=None, install=False)
+                checker.files = {prefix + path: resource for path, resource in resources.items()}
+                with redirect_stderr(io.StringIO()):
+                    checker.check_xml_resources(prefix)
+                if error is None:
+                    self.assertEqual(checker.errors, [])
+                else:
+                    self.assertEqual(len(checker.errors), 1)
+                    self.assertIn(error, checker.errors[0])
 
     def test_package_scripts_are_executable_and_parse(self) -> None:
         if sys.platform == "win32":

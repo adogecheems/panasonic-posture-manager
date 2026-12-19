@@ -368,33 +368,7 @@ class PackageAcceptance:
                         f"packaged module differs from source: {module}",
                     )
 
-            source_xml = {
-                path.relative_to(self.source_root / "src/panasonic_posture").as_posix()
-                for path in (self.source_root / "src/panasonic_posture").rglob("*.xml")
-            }
-            packaged_xml = {
-                path[len(module_prefix) :]
-                for path in self.files
-                if path.startswith(module_prefix) and path.endswith(".xml")
-            }
-            self.require(
-                packaged_xml == source_xml,
-                "packaged XML resource set differs from src/: "
-                f"missing={sorted(source_xml - packaged_xml)}, "
-                f"extra={sorted(packaged_xml - source_xml)}",
-            )
-            for resource in sorted(source_xml):
-                packaged = self.files.get(module_prefix + resource)
-                source = (
-                    self.source_root
-                    / "src/panasonic_posture"
-                    / resource
-                )
-                if packaged is not None:
-                    self.require(
-                        packaged.read_bytes() == source.read_bytes(),
-                        f"packaged XML resource differs from source: {resource}",
-                    )
+            self.check_xml_resources(module_prefix)
 
             dist_info = (
                 f"{self.site_dir}/panasonic_posture_manager-{self.version}.dist-info"
@@ -472,6 +446,33 @@ class PackageAcceptance:
                 self.require(
                     locale.read_bytes().startswith(b"\xde\x12\x04\x95"),
                     "Chinese gettext catalog has an invalid MO signature",
+                )
+
+    def check_xml_resources(self, module_prefix: str) -> None:
+        package_source = self.source_root / "src/panasonic_posture"
+        linux_resources = package_source / "linux/contracts/resources"
+        source_xml = {
+            path.relative_to(package_source).as_posix()
+            for path in linux_resources.glob("*.xml")
+        }
+        packaged_xml = {
+            path[len(module_prefix) :]
+            for path in self.files
+            if path.startswith(module_prefix) and path.endswith(".xml")
+        }
+        self.require(
+            packaged_xml == source_xml,
+            "packaged XML resource set differs from the Linux resources: "
+            f"missing={sorted(source_xml - packaged_xml)}, "
+            f"extra={sorted(packaged_xml - source_xml)}",
+        )
+        for resource in sorted(source_xml):
+            packaged = self.files.get(module_prefix + resource)
+            source = package_source / resource
+            if packaged is not None:
+                self.require(
+                    packaged.read_bytes() == source.read_bytes(),
+                    f"packaged XML resource differs from source: {resource}",
                 )
 
     def expected_source_copies(self) -> dict[str, Path]:
