@@ -4,13 +4,13 @@
 
 # Panasonic 2-in-1 Tablet Posture Management Tool
 
-[简体中文](README.md) · English · [日本語](README.ja.md)
+[简体中文](README.md) - English - [日本語](README.ja.md)
 
 This cross-platform tool detects the posture of Let's note convertible laptops such as the Let's note QV and Let's note RZ, and automatically adjusts the built-in screen orientation on **Windows and Linux**.
 
 Like the Lenovo YOGA Book, these 2-in-1 laptops can be propped up in tent or stand posture. Their built-in hardware and software don't handle those postures correctly out of the box, so I developed this app. In tent posture, the screen automatically rotates 180°. In stand posture, tapping a text field can bring up the system’s on-screen keyboard when you need to type.
 
-**Current version: 3.2.0** · [Download an installer](https://github.com/adogecheems/panasonic-posture-manager/releases)
+**Current version: 3.2.0** - [Download an installer](https://github.com/adogecheems/panasonic-posture-manager/releases)
 
 ## Screenshots
 
@@ -59,4 +59,4 @@ In tent and stand modes, Linux disables the built-in keyboard and touchpad. Wind
 | The device doesn't enter tablet posture when fully folded | Unfold the screen, then fold it all the way back again. |
 | The built-in keyboard cannot wake Windows after the screen turns off in tablet posture | Briefly press the power button to wake the device. The built-in keyboard may be unable to wake it when fully folded back. If it still cannot wake the device after you unfold it into laptop posture while the screen is off, further investigation is needed. |
 
-[Installation, removal and maintenance guide (Chinese)](MAINTENANCE.md) · [License (AGPL-3.0-or-later)](LICENSE)
+[Installation, removal and maintenance guide (Chinese)](MAINTENANCE.md) - [License (AGPL-3.0-or-later)](LICENSE)
