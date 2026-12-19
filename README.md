@@ -10,7 +10,7 @@
 
 这些二合一电脑可以像联想 YOGA Book 那样在物理上立成帐篷与支架形态，原有的软硬件却无法正确响应这两种用法。因此我开发了这款应用，它通过精心设计的算法核心与外部适配器提供这种体验：电脑立成帐篷时，画面能自动翻转 180°；而用作支架时，轻点输入框，系统就能在需要打字时弹出屏幕键盘。
 
-**当前版本：3.2.0** - [下载安装包](https://github.com/adogecheems/panasonic-posture-manager/releases)
+**当前版本：3.2.1** - [下载安装包](https://github.com/adogecheems/panasonic-posture-manager/releases)
 
 ## 界面截图
 
