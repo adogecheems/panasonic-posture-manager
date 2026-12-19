@@ -4,7 +4,7 @@
 
 # 松下二合一平板电脑姿态管理工具
 
-简体中文 - [English](README.en.md)
+简体中文 · [English](README.en.md) · [日本語](README.ja.md)
 
 这款跨平台工具可以在 **Windows 和 Linux** 上识别 Let's note 家族翻转本（如 Let's note QV、Let's note RZ）的摆放姿态，并自动调整内屏方向。
 

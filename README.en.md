@@ -4,11 +4,11 @@
 
 # Panasonic 2-in-1 Tablet Posture Management Tool
 
-[简体中文](README.md) · English
+[简体中文](README.md) · English · [日本語](README.ja.md)
 
-This cross-platform tool recognizes how you position your convertible laptop and automatically rotates the built-in screen on **Windows and Linux**.
+This cross-platform tool detects the posture of Let's note convertible laptops such as the Let's note QV and Let's note RZ, and automatically adjusts the built-in screen orientation on **Windows and Linux**.
 
-You can prop a Panasonic Let's note QV convertible up like a tent or rest it keyboard-side down as a stand, but its built-in hardware and software don't respond correctly to either setup. We built this app with two everyday uses in mind. In tent mode, the picture should rotate 180° so it appears upright. In stand mode, tapping a text field should bring up the system’s on-screen keyboard when you need to type.
+Like the Lenovo YOGA Book, these 2-in-1 laptops can be propped up in tent or stand posture. Their built-in hardware and software don't handle those postures correctly out of the box, so I developed this app. In tent posture, the screen automatically rotates 180°. In stand posture, tapping a text field can bring up the system’s on-screen keyboard when you need to type.
 
 **Current version: 3.2.0** · [Download an installer](https://github.com/adogecheems/panasonic-posture-manager/releases)
 
@@ -24,10 +24,10 @@ The tool has been verified on the Panasonic Let's note QV8, QV9 and QV1 series. 
 
 | System | How to install |
 | --- | --- |
-| Windows 10 or 11 (64-bit) | Download the English or Simplified Chinese installer and follow the prompts. Restart if prompted. |
-| Linux (64-bit Intel or AMD, GNOME desktop) | Install the package for Arch Linux, Ubuntu, Debian or Fedora, then sign out and back in. |
+| Windows 10 or 11 (64-bit) | Download the Simplified Chinese or English installer, double-click it and follow the prompts. Restart if prompted. |
+| Linux (64-bit Intel or AMD, GNOME desktop) | Download and install the package for Arch Linux, Ubuntu, Debian or Fedora. Arch Linux users can also build the package from the AUR. Sign out and back in after installation. |
 
-KDE Plasma 6 support is experimental and has yet to be verified on hardware.
+Linux users can also try KDE Plasma 6. Support is experimental and has yet to be verified on hardware.
 
 ## Everyday use
 
@@ -36,28 +36,27 @@ The app starts at sign-in by default. Once the device is steady, the built-in sc
 | How you position the laptop | What the screen does |
 | --- | --- |
 | Laptop, keyboard facing up | Stays in normal landscape orientation |
-| Tent, propped up in an inverted V | Rotates 180° |
-| Stand, keyboard facing down | When you tap a text field, your system’s touch input settings determine whether the on-screen keyboard appears. The screen stays in landscape. |
+| Tent, propped up in an inverted V | Rotates 180°, and the system makes tablet-mode settings available |
+| Stand, keyboard facing down | Stays in landscape, and the system makes tablet-mode settings available |
 | Tablet, screen folded all the way back | The operating system takes over automatic rotation |
 
 In tent and stand modes, Linux disables the built-in keyboard and touchpad. Windows keeps both available. When the screen is folded all the way back, the device and operating system handle input.
 
 - **Choose a mode.** Under **Settings → Mode selection**, choose Automatic, Laptop, Tent or Stand. To use the device as a tablet, fold the screen all the way back.
 - **Confirm a switch.** By default, the app asks before switching from laptop to tent. Let the device settle, then click the notification or confirm on the home page. You can change the tent and stand prompts separately under **Settings → Automatic mode**.
-- **Tap to wake on Linux.** If only the display is off, try tapping the touchscreen in laptop, tent, stand or folded tablet mode. This depends on the touchscreen and desktop environment. A locked session stays locked. Use the power button after suspend or hibernation.
-- **Linux posture alerts.** Tent and stand prompts use the highest notification priority and may appear even with Do Not Disturb enabled. Use the notification button if available, or dismiss the alert and confirm later on the home page. The app withdraws the alert when the posture no longer qualifies.
-- **Windows posture alerts.** The app requests high-priority notifications. Windows controls how long the banner stays visible. On some devices, an alert may turn on the screen during connected standby.
-- **Quit on Windows.** Closing the window leaves the app in the system tray. Choose **Quit** from the tray menu and wait for the app to hand control back to Windows.
+- **Tap to wake on Linux.** When the display turns off, try tapping the touchscreen to wake it in laptop, tent, stand or fully folded tablet posture.
+- **Linux posture alerts.** Click the notification banner to confirm the switch, or dismiss it and confirm later on the home page. The app withdraws the alert when the device moves out of the posture that triggered it.
+- **Windows posture alerts.** Confirm or dismiss alerts as on Linux. The app leaves existing Windows notifications in place when the device changes posture.
 
 ## Troubleshooting
 
 | Symptom | What to try |
 | --- | --- |
-| The app reports that the background service is unavailable | Reopen the app. If you just installed it on Linux, sign out and back in first. On Windows, if it still can't connect, run the installer, choose Repair and restart. |
+| The app shows that it is disconnected | Reopen the app. If you just installed it on Linux, sign out and back in first. On Windows, if it still can't connect, run the installer, choose Repair and restart. |
 | The app detects the wrong posture | Open the device as a laptop and place the base on a level desk. Leave it still for about two seconds, then choose **Calibrate** under **Settings → Sensor**. |
 | The screen doesn't rotate | Click **Retry**. If an external display is connected, check display mirroring and arrangement. |
 | The keyboard or touchpad stays disabled | Return the device to laptop posture and choose **Automatic** under **Settings → Mode selection**. |
 | The device doesn't enter tablet posture when fully folded | Unfold the screen, then fold it all the way back again. |
-| The built-in keyboard cannot wake Windows after the screen turns off in tablet posture | Briefly press the power button to wake it. The built-in keyboard may not wake the device when fully folded back. If it still cannot wake the device after unfolding into laptop posture while the screen is off, further investigation is needed; note whether typing works after waking with the power button. |
+| The built-in keyboard cannot wake Windows after the screen turns off in tablet posture | Briefly press the power button to wake the device. The built-in keyboard may be unable to wake it when fully folded back. If it still cannot wake the device after you unfold it into laptop posture while the screen is off, further investigation is needed. |
 
 [Installation, removal and maintenance guide (Chinese)](MAINTENANCE.md) · [License (AGPL-3.0-or-later)](LICENSE)
