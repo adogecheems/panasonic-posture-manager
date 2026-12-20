@@ -18,12 +18,12 @@ Get-FileHash -Algorithm SHA256 -Path .\*.msi | Format-List Path, Hash
 
 | 平台 | 安装命令 |
 | --- | --- |
-| Arch Linux | `sudo pacman -U ./panasonic-posture-manager-3.2.1-1-x86_64.pkg.tar.zst` |
-| Ubuntu / Debian | `sudo apt install ./panasonic-posture-manager_3.2.1-1_amd64.deb` |
-| Fedora | `sudo dnf install ./panasonic-posture-manager-3.2.1-1.x86_64.rpm` |
-| Windows（简体中文） | 双击 `panasonic-posture-manager-3.2.1-zh-CN-windows-x64.msi`，按提示重启 |
-| Windows（英文） | 双击 `panasonic-posture-manager-3.2.1-en-US-windows-x64.msi`，按提示重启 |
-| Windows（日语） | 选择下载页提供的 `*-ja-JP-windows-x64.msi`，双击并按提示重启 |
+| Arch Linux | `sudo pacman -U ./panasonic-posture-manager-3.2.2-1-x86_64.pkg.tar.zst` |
+| Ubuntu / Debian | `sudo apt install ./panasonic-posture-manager_3.2.2-1_amd64.deb` |
+| Fedora | `sudo dnf install ./panasonic-posture-manager-3.2.2-1.x86_64.rpm` |
+| Windows（简体中文） | 双击 `panasonic-posture-manager-3.2.2-zh-CN-windows-x64.msi`，按提示重启 |
+| Windows（英文） | 双击 `panasonic-posture-manager-3.2.2-en-US-windows-x64.msi`，按提示重启 |
+| Windows（日语） | 双击 `panasonic-posture-manager-3.2.2-ja-JP-windows-x64.msi`，按提示重启 |
 
 文件名以实际发布版本为准。Ubuntu/Debian 需要 GTK 4.12+ 和 libadwaita 1.4+，依赖由包管理器安装。
 
@@ -191,7 +191,7 @@ Arch 源码包和 AUR `-bin` 共用 `/usr/lib/panasonic-posture-manager/python` 
 
 Linux 分为两类作业：Python 3.11/3.13 矩阵运行指定的兼容性测试，Make 步骤显式使用矩阵解释器；Ubuntu 24.04 系统 Python 作业安装发行版 PyGObject、GTK 和 libadwaita，执行完整 `make WERROR=1 PYTHON=/usr/bin/python3 check`，包括全量单测、私有 Broadway 界面测试和临时会话总线上的 D-Bus 集成检查。桌面测试前先检查 GI 和 Broadway 依赖，避免依赖缺失导致界面测试被跳过。
 
-Windows 使用 Python 3.13 x64，运行 Windows、共享界面、会话刷新和翻译检查，构建中英文 MSI，执行管理解包及内置运行时的 UI 导入检查，并上传安装包。此流程不包含实际安装、服务运行或真机姿态验收。
+Windows 使用 Python 3.13 x64，运行 Windows、共享界面、会话刷新和翻译检查，构建简体中文、英文和日语 MSI，执行管理解包及内置运行时的 UI 导入检查，并上传安装包。此流程不包含实际安装、服务运行或真机姿态验收。
 
 发布工作流在自身源码提交上复用 Linux 工作流；Linux 检查和四路打包全部成功后才允许上传 Release 附件，随后更新 AUR。手动重建仍检查所选源码提交，不借用其他提交或此前运行的检查结果。自动化检查不代替真实桌面会话和真机验收。
 
@@ -263,7 +263,7 @@ make check-package PACKAGE=/path/to/package.pkg.tar.zst PACKAGE_NO_INSTALL=1
 
 ## 发布
 
-1. 同步版本号、中英日文 README、AUR 配方和翻译文件头。运行 `python packaging/common/release_version.py --tag v3.2.1`，标签换成本次版本。
+1. 同步版本号、中英日文 README、AUR 配方和翻译文件头。运行 `python packaging/common/release_version.py --tag v3.2.2`，标签换成本次版本。
 2. 复制[简短双语模板](docs/releases/TEMPLATE.md)为 `docs/releases/v<版本>.md`，按下方规则整理自上个发布版本以来的变化，再翻译成英文并核对事实一致。
 3. 审核双语正文，通过完整检查并取得发布授权后推送版本标签。工作流用该文件创建 Release，附上 Arch、Deb、RPM、三种语言的 Windows MSI 和 `SHA256SUMS`，随后更新两个 AUR 包。
 4. 重建已有版本时，从所选源码提交手动运行发布工作流并指定原标签。同名附件会被替换，已有发布正文会保留。若重建影响用户，须同步更新线上中英文说明并注明实际构建提交。

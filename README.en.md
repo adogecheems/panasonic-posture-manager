@@ -10,7 +10,7 @@ This cross-platform tool detects the posture of Let's note convertible laptops s
 
 Like the Lenovo YOGA Book, these 2-in-1 laptops can be propped up in tent or stand posture. Their built-in hardware and software don't handle those postures correctly out of the box, so I developed this app. In tent posture, the screen automatically rotates 180°. In stand posture, tapping a text field can bring up the system’s on-screen keyboard when you need to type.
 
-**Current version: 3.2.1** - [Download an installer](https://github.com/adogecheems/panasonic-posture-manager/releases)
+**Current version: 3.2.2** - [Download an installer](https://github.com/adogecheems/panasonic-posture-manager/releases)
 
 ## Screenshots
 

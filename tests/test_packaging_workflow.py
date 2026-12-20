@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
+from textwrap import dedent
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_VERSION = ROOT / "packaging/common/release_version.py"
@@ -458,8 +459,34 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("--culture all", windows)
         self.assertIn("name: windows-package", windows)
         self.assertIn("dist/windows/*.msi", windows)
-        self.assertIn("files=(*.deb *.rpm *.pkg.tar.zst *.msi)", self.workflow)
-        self.assertIn("expected five package files", self.workflow)
+
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("sha256sum"),
+                         "Bash and sha256sum are required for release checksums")
+    def test_release_checksums_require_all_six_installers(self) -> None:
+        step = self.workflow.split("      - name: Create checksums\n", 1)[1]
+        step = step.split("      - name:", 1)[0]
+        script = dedent(step.split("        run: |\n", 1)[1])
+        installers = ("arch.pkg.tar.zst", "debian.deb", "fedora.rpm",
+                      "windows-en-US.msi", "windows-zh-CN.msi", "windows-ja-JP.msi")
+        for locale_present in (True, False):
+            with self.subTest(japanese_installer=locale_present), tempfile.TemporaryDirectory() as directory:
+                assets = Path(directory) / "release-assets"
+                assets.mkdir()
+                names = installers if locale_present else installers[:-1]
+                for name in names:
+                    (assets / name).write_bytes(name.encode())
+                result = subprocess.run(["bash", "-c", script], cwd=directory,
+                                        capture_output=True, text=True, timeout=10)
+                sums = assets / "SHA256SUMS"
+                if locale_present:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertCountEqual(
+                        sums.read_text(encoding="utf-8").splitlines(),
+                        [f"{hashlib.sha256(name.encode()).hexdigest()}  {name}" for name in names],
+                    )
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(sums.exists())
 
     def test_windows_ci_does_not_treat_portable_zip_as_contract(self) -> None:
         windows = read(".github/workflows/windows.yml")

@@ -375,8 +375,8 @@ jobs:
           cd release-assets
           shopt -s nullglob
           files=(*.deb *.rpm *.pkg.tar.zst *.msi)
-          if [ "${#files[@]}" -ne 5 ]; then
-            echo "error: expected five package files, found ${#files[@]}" >&2
+          if [ "${#files[@]}" -ne 6 ]; then
+            echo "error: expected six package files, found ${#files[@]}" >&2
             printf '%s\n' "${files[@]}" >&2
             exit 1
           fi

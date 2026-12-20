@@ -10,7 +10,7 @@ Let's note QV や Let's note RZ など、画面を裏側まで折り返せる Le
 
 これらの 2-in-1 パソコンは Lenovo YOGA Book と同じように、テント型に立てたり、キーボードを下にしてスタンド型に置いたりできます。標準のハードウェアとソフトウェアではこうした置き方にうまく対応できなかったため、このアプリを開発しました。テント型に立てると画面の表示が自動で 180° 回転します。スタンド型では、文字を入力したいときに入力欄をタップすると、システムのスクリーンキーボードを表示できます。
 
-**現在のバージョン：3.2.1** - [インストールパッケージをダウンロード](https://github.com/adogecheems/panasonic-posture-manager/releases)
+**現在のバージョン：3.2.2** - [インストールパッケージをダウンロード](https://github.com/adogecheems/panasonic-posture-manager/releases)
 
 ## スクリーンショット
 
