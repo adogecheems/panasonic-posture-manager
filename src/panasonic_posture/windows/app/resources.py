@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ..common.layout import distribution_root
 from ...localization import (
-    SIMPLIFIED_CHINESE_CATALOG,
+    TRANSLATED_CATALOGS,
     catalog_language,
     catalog_languages,
     environment_languages,
@@ -48,8 +48,7 @@ def _windows_language() -> str | None:
         return None
     if langid <= 0:
         return None
-    # Use the Windows UI language rather than process LANG=C.UTF-8. Traditional
-    # Chinese intentionally falls back to English because only zh_CN ships.
+    # Read the Windows display language independently of process LANG.
     return windows_catalog_language(langid)
 
 
@@ -67,12 +66,13 @@ def translator(language: str | None = None):
     languages = catalog_languages((language,))
     compiled = gettext.translation('panasonic-posture-manager', localedir=root / 'locale',
                                    languages=languages, fallback=True)
-    if catalog_language(language) != SIMPLIFIED_CHINESE_CATALOG:
+    selected = catalog_language(language)
+    if selected not in TRANSLATED_CATALOGS:
         return compiled.gettext
     # Windows source runs do not require the GNU msgfmt executable.
     # The project catalog contains singular entries only. Installed builds can
     # use the compiled catalog above; no second translation dictionary is kept.
-    catalog = root / 'po' / 'zh_CN.po'
+    catalog = root / 'po' / f'{selected}.po'
     if not catalog.is_file():
         return compiled.gettext
     messages = {}

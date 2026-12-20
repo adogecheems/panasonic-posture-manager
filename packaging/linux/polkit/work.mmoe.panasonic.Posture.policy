@@ -8,8 +8,10 @@
  <action id="work.mmoe.panasonic.Posture.configure">
   <description>Configure convertible posture management</description>
   <description xml:lang="zh_CN">配置二合一计算机姿态管理</description>
+  <description xml:lang="ja">2-in-1 パソコンの姿勢管理を設定する</description>
   <message>An active local session is required.</message>
   <message xml:lang="zh_CN">需要使用活动的本地会话。</message>
+  <message xml:lang="ja">使用中のローカルセッションから操作してください。</message>
   <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults>
  </action>
 </policyconfig>

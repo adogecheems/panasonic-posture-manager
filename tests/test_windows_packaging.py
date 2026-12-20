@@ -125,7 +125,7 @@ class WindowsPackagingTests(unittest.TestCase):
                          'data/profiles/cfqv8.json',
                          'data/profiles/cfqv9.json',
                          'data/profiles/cfqv1.json',
-                         'po/zh_CN.po', 'LICENSE',
+                         'po/zh_CN.po', 'po/ja.po', 'LICENSE',
                          'runtime/Lib/site-packages/Qt-1.dist-info/licenses/LICENSE',
                          'runtime/Lib/site-packages/PyQt6-6.8.1.dist-info/LICENSE',
                          'runtime/Lib/site-packages/win32/win32api.pyd',

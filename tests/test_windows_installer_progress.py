@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class InstallerProgressLayoutTests(unittest.TestCase):
     def test_status_text_has_room_above_the_progress_bar(self):
-        for culture in ('en-US', 'zh-CN'):
+        for culture in ('en-US', 'zh-CN', 'ja-JP'):
             with self.subTest(culture=culture):
                 root = ET.parse(
                     ROOT

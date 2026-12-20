@@ -27,14 +27,18 @@ class Block:
 sys.meta_path.insert(0, Block())
 app = QApplication([])
 original = QFont(app.font())
-for available, fallback in (({'Microsoft YaHei UI'}, 'Microsoft YaHei UI'),
-                            ({'Microsoft YaHei'}, 'Microsoft YaHei'),
-                            (set(), None)):
+for language, available, fallback in (
+    ('zh_CN', {'Microsoft YaHei UI', 'Yu Gothic UI'}, 'Microsoft YaHei UI'),
+    ('zh_CN', {'Microsoft YaHei'}, 'Microsoft YaHei'),
+    ('zh_CN', set(), None),
+    ('ja', {'Microsoft YaHei UI', 'Yu Gothic UI'}, 'Yu Gothic UI'),
+    ('ja', {'Meiryo UI'}, 'Meiryo UI'),
+):
     app.setFont(original)
     with patch('PyQt6.QtGui.QFontDatabase.families', return_value=list(available)):
-        _configure_application(app, 'zh_CN')
+        _configure_application(app, language)
         first = app.font()
-        _configure_application(app, 'zh_CN')
+        _configure_application(app, language)
         assert app.font() == first, 'Repeated configuration must be idempotent'
     expected = list(original.families())
     if fallback and fallback not in expected:

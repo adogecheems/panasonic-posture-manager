@@ -84,6 +84,7 @@ fi
 /usr/share/dbus-1/system.d/work.mmoe.panasonic.Posture.conf
 /usr/share/icons/hicolor/512x512/apps/work.mmoe.panasonic.PostureManager.png
 /usr/share/locale/zh_CN/LC_MESSAGES/panasonic-posture-manager.mo
+/usr/share/locale/ja/LC_MESSAGES/panasonic-posture-manager.mo
 /usr/share/panasonic-posture-manager
 /usr/share/polkit-1/actions/work.mmoe.panasonic.Posture.policy
 %{python3_sitelib}/panasonic_posture

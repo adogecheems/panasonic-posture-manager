@@ -20,11 +20,11 @@ Like the Lenovo YOGA Book, these 2-in-1 laptops can be propped up in tent or sta
 
 ## Supported devices and installation
 
-The tool has been verified on the Panasonic Let's note QV8, QV9 and QV1 series. On other 360° convertibles, available features depend on the hardware. The app is available in English and Simplified Chinese.
+The tool has been verified on the Panasonic Let's note QV8, QV9 and QV1 series. On other 360° convertibles, available features depend on the hardware. The app uses the system display language to select English, Simplified Chinese or Japanese.
 
 | System | How to install |
 | --- | --- |
-| Windows 10 or 11 (64-bit) | Download the Simplified Chinese or English installer, double-click it and follow the prompts. Restart if prompted. |
+| Windows 10 or 11 (64-bit) | Choose an installer language on the downloads page, double-click the installer and follow the prompts. Restart if prompted. |
 | Linux (64-bit Intel or AMD, GNOME desktop) | Download and install the package for Arch Linux, Ubuntu, Debian or Fedora. Arch Linux users can also build the package from the AUR. Sign out and back in after installation. |
 
 Linux users can also try KDE Plasma 6. Support is experimental and has yet to be verified on hardware.

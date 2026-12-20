@@ -13,19 +13,28 @@ $InstallFolder = [IO.Path]::GetFullPath(
 )
 $RuntimeFolder = Join-Path (Split-Path -Parent $PSCommandPath) 'runtime'
 $simplifiedChinese = $LanguageId -in @(0x0004, 0x0804, 0x1004)
+$japanese = $LanguageId -in @(0x0011, 0x0411)
+$englishName = 'Panasonic 2-in-1 Tablet Posture Management Tool'
+$chineseName = '松下二合一平板电脑姿态管理工具'
+$japaneseName = 'パナソニック 2-in-1 タブレット姿勢管理ツール'
 $displayName = if ($simplifiedChinese) {
-    '松下二合一平板电脑姿态管理工具'
+    $chineseName
+} elseif ($japanese) {
+    $japaneseName
 } else {
-    'Panasonic 2-in-1 Tablet Posture Management Tool'
+    $englishName
 }
 $shortcutDescription = if ($simplifiedChinese) {
     "打开 $displayName"
+} elseif ($japanese) {
+    "$displayName を開く"
 } else {
     "Open $displayName"
 }
 $knownNames = @(
-    'Panasonic 2-in-1 Tablet Posture Management Tool',
-    '松下二合一平板电脑姿态管理工具',
+    $englishName,
+    $chineseName,
+    $japaneseName,
     'Panasonic Posture Manager'
 )
 $programs = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'

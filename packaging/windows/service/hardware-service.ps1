@@ -6,14 +6,20 @@
 
 $ErrorActionPreference = 'Stop'
 $ServiceName = 'PanasonicPostureManagerHardware'
-$simplifiedChinese = [Globalization.CultureInfo]::CurrentUICulture.Name -match '^zh-(CN|SG|Hans)(-|$)'
+$uiCulture = [Globalization.CultureInfo]::CurrentUICulture.Name
+$simplifiedChinese = $uiCulture -match '^zh-(CN|SG|Hans)(-|$)'
+$japanese = $uiCulture -match '^ja(-|$)'
 $DisplayName = if ($simplifiedChinese) {
     '松下二合一平板电脑姿态管理工具 硬件服务'
+} elseif ($japanese) {
+    'パナソニック 2-in-1 タブレット姿勢管理ツール ハードウェアサービス'
 } else {
     'Panasonic 2-in-1 Tablet Posture Management Tool Hardware Service'
 }
 $Description = if ($simplifiedChinese) {
     '为松下二合一平板电脑姿态管理工具提供经过身份验证的 LocalSystem 硬件端点。'
+} elseif ($japanese) {
+    'パナソニック 2-in-1 タブレット姿勢管理ツールの認証付きハードウェアインターフェイスを LocalSystem で提供します。'
 } else {
     'Provides the authenticated LocalSystem hardware endpoint for Panasonic 2-in-1 Tablet Posture Management Tool.'
 }

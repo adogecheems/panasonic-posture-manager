@@ -23,6 +23,7 @@ Get-FileHash -Algorithm SHA256 -Path .\*.msi | Format-List Path, Hash
 | Fedora | `sudo dnf install ./panasonic-posture-manager-3.2.1-1.x86_64.rpm` |
 | Windows（简体中文） | 双击 `panasonic-posture-manager-3.2.1-zh-CN-windows-x64.msi`，按提示重启 |
 | Windows（英文） | 双击 `panasonic-posture-manager-3.2.1-en-US-windows-x64.msi`，按提示重启 |
+| Windows（日语） | 选择下载页提供的 `*-ja-JP-windows-x64.msi`，双击并按提示重启 |
 
 文件名以实际发布版本为准。Ubuntu/Debian 需要 GTK 4.12+ 和 libadwaita 1.4+，依赖由包管理器安装。
 
@@ -161,7 +162,7 @@ py -3 -m venv .venv-windows
 packaging\windows\dev\run.cmd --language zh_CN
 ```
 
-界面支持 `--language en|zh_CN`，Windows 另支持 `--background`。
+Linux 默认根据会话语言选择界面，开发时可用 `LANGUAGE=ja` 覆盖。Windows 默认使用系统显示语言，也支持 `--language en|zh_CN|ja` 和 `--background`。
 
 ## 构建与验证
 
@@ -215,10 +216,10 @@ Windows 打包文件按职责放在 `packaging/windows/` 的以下子目录：
 | Arch | `(cd packaging/linux/aur && makepkg --cleanbuild)` | 当前目录 |
 | Debian / Ubuntu | `make package-deb` | `dist/packages/` |
 | Fedora | `make package-rpm` | `dist/packages/` |
-| Windows MSI（正式） | `python packaging\windows\scripts\build_msi.py --dependencies build\windows-dependencies --culture all` | `dist/windows/` 下两个带 culture 的文件名 |
+| Windows MSI（正式） | `python packaging\windows\scripts\build_msi.py --dependencies build\windows-dependencies --culture all` | `dist/windows/` 下三个带 culture 的文件名 |
 | Windows MSI（安装测试） | 运行 `python packaging\windows\scripts\build_msi.py --dependencies build\windows-dependencies --test-build` | `dist/windows/` 下带 `build<N>` 的文件名 |
 
-Windows 正式发布提供简体中文和英文 MSI。每次安装测试使用新的 `--test-build` 编号（也可指定，如 `--test-build 7`）。自动编号依据同版本已有构建，请保留输出目录。测试版高于相同基础版本的正式包，安装该正式包前需先卸载测试版。
+Windows 正式构建生成 `zh-CN`、`en-US` 和 `ja-JP` MSI，每份均包含三种应用界面语言。每次安装测试使用新的 `--test-build` 编号（也可指定，如 `--test-build 7`）。自动编号依据同版本已有构建，请保留输出目录。测试版高于相同基础版本的正式包，安装该正式包前需先卸载测试版。
 
 MSI 完整交互界面在检测旧版本前显示 WiX 的非模态准备页，并在注册表搜索、安装空间计算期间保持可见，随后进入欢迎或维护页面。不要仅为消除快速机器上的短暂准备页而移除它，否则初始化较慢时会出现无窗口等待。此页面只覆盖 MSI 界面序列；Windows Installer 启动界面序列前的系统准备耗时不在其控制范围内。静默安装保持无界面。
 
@@ -226,7 +227,7 @@ MSI 完整交互界面在检测旧版本前显示 WiX 的非模态准备页，�
 
 #### Windows 构建依赖
 
-使用 Windows x64 CPython 3.11+ 完整安装；Windows CI 只使用与 MSI 内置运行时一致的 Python 3.13，执行完整测试、双语言 MSI 构建和解包验证；其他 Python 版本的源码兼容性按需检查。先确认 `python --version` 能输出版本；若 `Get-Command python` 指向 `WindowsApps` 且无法运行，请使用已安装解释器的绝对路径。建议建立仓库专用虚拟环境，避免修改宿主 Python：
+使用 Windows x64 CPython 3.11+ 完整安装。Windows CI 使用与 MSI 内置运行时一致的 Python 3.13，执行完整测试以及三种语言的 MSI 构建和解包验证。其他 Python 版本的源码兼容性按需检查。先确认 `python --version` 能输出版本。若 `Get-Command python` 指向 `WindowsApps` 且无法运行，请使用已安装解释器的绝对路径。可以建立项目专用虚拟环境来隔离构建依赖。
 
 ```powershell
 # python 应为可运行的 x64 CPython；也可替换为其绝对路径。
@@ -264,7 +265,7 @@ make check-package PACKAGE=/path/to/package.pkg.tar.zst PACKAGE_NO_INSTALL=1
 
 1. 同步版本号、中英日文 README、AUR 配方和翻译文件头。运行 `python packaging/common/release_version.py --tag v3.2.1`，标签换成本次版本。
 2. 复制[简短双语模板](docs/releases/TEMPLATE.md)为 `docs/releases/v<版本>.md`，按下方规则整理自上个发布版本以来的变化，再翻译成英文并核对事实一致。
-3. 审核双语正文，通过完整检查并取得发布授权后推送版本标签。工作流用该文件创建 Release，附上 Arch、Deb、RPM、两种语言的 Windows MSI 和 `SHA256SUMS`，随后更新两个 AUR 包。
+3. 审核双语正文，通过完整检查并取得发布授权后推送版本标签。工作流用该文件创建 Release，附上 Arch、Deb、RPM、三种语言的 Windows MSI 和 `SHA256SUMS`，随后更新两个 AUR 包。
 4. 重建已有版本时，从所选源码提交手动运行发布工作流并指定原标签。同名附件会被替换，已有发布正文会保留。若重建影响用户，须同步更新线上中英文说明并注明实际构建提交。
 
 ### 发布说明写法

@@ -1,4 +1,4 @@
-"""Shared language selection for the two supported application languages."""
+"""Shared language selection for the application."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ import os
 from collections.abc import Mapping, Sequence
 
 SIMPLIFIED_CHINESE_CATALOG = "zh_CN"
+JAPANESE_CATALOG = "ja"
+TRANSLATED_CATALOGS = (SIMPLIFIED_CHINESE_CATALOG, JAPANESE_CATALOG)
 _TRADITIONAL_CHINESE_REGIONS = frozenset({"hk", "mo", "tw"})
 
 
@@ -25,7 +27,10 @@ def catalog_language(tag: str | None) -> str | None:
     if not normalized:
         return None
     parts = normalized.split("-")
-    if parts[0].casefold() != "zh":
+    primary = parts[0].casefold()
+    if primary == "ja":
+        return JAPANESE_CATALOG
+    if primary != "zh":
         return cleaned
 
     script = next((part.casefold() for part in parts[1:]
@@ -91,7 +96,9 @@ def catalog_languages(tags: Sequence[str]) -> tuple[str, ...]:
 
 
 __all__ = [
+    "JAPANESE_CATALOG",
     "SIMPLIFIED_CHINESE_CATALOG",
+    "TRANSLATED_CATALOGS",
     "catalog_language",
     "catalog_languages",
     "environment_languages",

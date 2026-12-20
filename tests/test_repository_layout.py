@@ -66,7 +66,8 @@ class RepositoryLayoutTests(unittest.TestCase):
                         'configure-slate-device.cmd'},
             'dev': {'run.cmd', 'launch-hardware.py', 'build-driver.py'},
             'msi': {'Package.wxs', 'main-path-actions.js', 'repair-start-menu-shortcut.ps1',
-                    'LICENSE.rtf', 'LICENSE.zh-CN.rtf', 'Setup.en-US.wxl', 'Setup.zh-CN.wxl'},
+                    'LICENSE.rtf', 'LICENSE.zh-CN.rtf', 'LICENSE.ja-JP.rtf',
+                    'Setup.en-US.wxl', 'Setup.zh-CN.wxl', 'Setup.ja-JP.wxl'},
         }
         self.assertEqual(payload_directories(windows), set(roles))
         self.assertFalse([path for path in windows.iterdir() if path.is_file()])

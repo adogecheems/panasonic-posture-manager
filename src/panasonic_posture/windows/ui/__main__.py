@@ -2,11 +2,13 @@
 import argparse
 import sys
 
+from ...localization import TRANSLATED_CATALOGS
+
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description='Windows Fluent UI with the hardware service by default.')
     parser.add_argument('--background', action='store_true', help='start the default hardware UI in the system tray')
-    parser.add_argument('--language', choices=('en', 'zh_CN'), help='interface language')
+    parser.add_argument('--language', choices=('en', *TRANSLATED_CATALOGS), help='interface language')
     options = parser.parse_args(argv)
     if options.background and sys.platform != 'win32':
         parser.error('--background requires Windows')

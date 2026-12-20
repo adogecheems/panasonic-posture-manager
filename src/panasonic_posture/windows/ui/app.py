@@ -26,12 +26,12 @@ from .widgets import (
 )
 
 
-def configure_application_font():
+def configure_application_font(language=None):
     """Give Fluent controls the same font families as the startup shell."""
     app = QApplication.instance()
     if app is None:
         return
-    configure_native_font()
+    configure_native_font(language)
     families = app.font().families()
     if families:
         setFontFamilies(families)
@@ -67,7 +67,7 @@ class Window(FluentWidget):
                  appearance_store=None):
         if type(start_client) is not bool:
             raise ValueError('client startup ownership must be explicit')
-        configure_application_font()
+        configure_application_font(language)
         super().__init__()
         _ = translator(language)
         self._ = _

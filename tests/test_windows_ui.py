@@ -204,12 +204,18 @@ from panasonic_posture.windows.ui.app import configure_application
 from panasonic_posture.windows.ui.app import Window
 from panasonic_posture.windows.ui.unavailable import UnavailableClient
 from panasonic_posture.product import APPLICATION_DISPLAY_NAME
-assert configure_application('zh_CN') == '松下二合一平板电脑姿态管理工具'
-assert app.applicationName() == '松下二合一平板电脑姿态管理工具'
-assert app.applicationDisplayName() == '松下二合一平板电脑姿态管理工具'
 window.close()
-window = Window(client=UnavailableClient(), language='zh_CN')
-assert window.windowTitle() == app.applicationDisplayName()
+for language, title, retry in (
+    ('zh_CN', '松下二合一平板电脑姿态管理工具', '重试'),
+    ('ja', 'パナソニック 2-in-1 タブレット姿勢管理ツール', '再試行'),
+):
+    assert configure_application(language) == title
+    assert app.applicationName() == title
+    assert app.applicationDisplayName() == title
+    window = Window(client=UnavailableClient(), language=language)
+    assert window.windowTitle() == title
+    assert window.home.retry_button.text() == retry
+    window.close()
 assert configure_application('en') == APPLICATION_DISPLAY_NAME
 assert app.applicationName() == APPLICATION_DISPLAY_NAME
 assert app.applicationDisplayName() == APPLICATION_DISPLAY_NAME

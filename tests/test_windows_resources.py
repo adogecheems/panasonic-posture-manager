@@ -84,11 +84,13 @@ try {
             root = Path(directory)
             (root / 'po').mkdir()
             (root / 'po/zh_CN.po').write_text('msgid "Laptop"\nmsgstr "笔记本"\n', encoding='utf-8')
+            (root / 'po/ja.po').write_text('msgid "Laptop"\nmsgstr "ノートパソコン"\n', encoding='utf-8')
             with patch.dict(os.environ, PANASONIC_POSTURE_DATA_DIR=str(root / 'data')):
                 self.assertEqual(translator('zh_CN')('Laptop'), '笔记本')
                 self.assertEqual(translator('zh-Hans')('Laptop'), '笔记本')
                 self.assertEqual(translator('zh_TW')('Laptop'), 'Laptop')
                 self.assertEqual(translator('en')('Laptop'), 'Laptop')
+                self.assertEqual(translator('ja-JP')('Laptop'), 'ノートパソコン')
 
     def test_application_display_name_matches_the_window_title_source(self):
         from panasonic_posture.windows.app.resources import application_name
@@ -97,6 +99,7 @@ try {
         self.assertEqual(
             application_name('zh_CN'), '松下二合一平板电脑姿态管理工具'
         )
+        self.assertEqual(application_name('ja'), 'パナソニック 2-in-1 タブレット姿勢管理ツール')
 
     def test_windows_ui_language_wins_over_process_lang(self):
         from unittest.mock import patch

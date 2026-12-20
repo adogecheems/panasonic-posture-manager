@@ -307,8 +307,8 @@ jobs:
           python packaging/windows/scripts/build_msi.py --dependencies build/windows-dependencies --version $version --culture all
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $packages = @(Get-ChildItem dist/windows/*.msi)
-          if ($packages.Count -ne 2) {
-            throw "Expected two localized MSI packages, found $($packages.Count)."
+          if ($packages.Count -ne 3) {
+            throw "Expected three localized MSI packages, found $($packages.Count)."
           }
           foreach ($package in $packages) {
             $target = Join-Path $env:RUNNER_TEMP "posture-msi-admin-$($package.BaseName)"
@@ -322,9 +322,11 @@ jobs:
               Select-Object -First 1
             $manifest = Get-ChildItem $target -Recurse -File -Filter MANIFEST.json |
               Select-Object -First 1
-            $catalog = Get-ChildItem $target -Recurse -File -Filter zh_CN.po |
+            $chinese = Get-ChildItem $target -Recurse -File -Filter zh_CN.po |
               Select-Object -First 1
-            if ($null -eq $service -or $null -eq $runtime -or $null -eq $manifest -or $null -eq $catalog) {
+            $japanese = Get-ChildItem $target -Recurse -File -Filter ja.po |
+              Select-Object -First 1
+            if ($null -eq $service -or $null -eq $runtime -or $null -eq $manifest -or $null -eq $chinese -or $null -eq $japanese) {
               throw "MSI administrative payload is incomplete: $($package.Name)"
             }
             $uiPython = Join-Path $runtime.Directory.FullName 'python.exe'

@@ -22,6 +22,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
 PYQT6_LICENSE = ROOT / 'packaging/windows/dependencies/PyQt6-LICENSE'
+APPLICATION_CATALOGS = ('po/zh_CN.po', 'po/ja.po')
 WINRT_REQUIRED_FILES = (
     'winrt/windows/ui/notifications/_table.pywinrt',
     'winrt/windows/data/xml/dom/_table.pywinrt',
@@ -181,7 +182,8 @@ def application_files(runtime: Path, dependencies: Path) -> dict[str, Path | byt
         add_tree(ROOT / 'data/assets/common' / category, f'data/assets/{category}')
         add_tree(ROOT / 'data/assets/windows' / category, f'data/assets/{category}')
     add_tree(ROOT / 'data/profiles', 'data/profiles')
-    files['po/zh_CN.po'] = ROOT / 'po/zh_CN.po'
+    for catalog in APPLICATION_CATALOGS:
+        files[catalog] = ROOT / catalog
     for name in ('LICENSE', 'README.md', 'MAINTENANCE.md'):
         files[name] = ROOT / name
     # UI interpreters need bundled Qt; the separately named hardware

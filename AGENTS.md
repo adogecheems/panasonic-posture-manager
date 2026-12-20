@@ -4,7 +4,7 @@
 
 | 当前任务 | 先读 |
 | --- | --- |
-| 写给普通用户 | 同步更新[中文自述](README.md)和[英文自述](README.en.md)，保留语言切换入口。两版均说明跨平台支持、编写初衷、安装、日常操作和用户可自行处理的问题。 |
+| 写给普通用户 | 同步更新[中文自述](README.md)、[英文自述](README.en.md)和[日文自述](README.ja.md)，保留语言切换入口。三版均说明跨平台支持、编写初衷、安装、日常操作和用户可自行处理的问题。 |
 | 安装、排障、构建或发布 | [维护指南](MAINTENANCE.md)。面向维护者写可执行步骤。发布说明使用[简短双语模板](docs/releases/TEMPLATE.md)，每种语言一句概述、通常 3～5 条用户可见变化及必要的升级提醒；两种语言事实一致，标明受影响平台。支持范围未变时链接对应语言 README，内部实现和验证记录留在维护文档或提交正文。 |
 | 修改代码 | 按第 2 节检查工作树，再从第 6 节选择模块和目标测试。共享约束见第 3、8 节，平台约束见第 4、5 节。 |
 | 涉及接口、权限或宿主操作 | 开始前核对第 7、9 节。遇到第 13 节所列情形时停下询问。 |
@@ -201,10 +201,11 @@ Windows 托盘和通知大图标使用共用的原版圆角 PNG；通知左上�
 
 - 英文：`Panasonic 2-in-1 Tablet Posture Management Tool`
 - 中文：`松下二合一平板电脑姿态管理工具`
+- 日文：`パナソニック 2-in-1 タブレット姿勢管理ツール`
 
-`panasonic-posture-manager`、`PanasonicPostureManager`、AUMID、Run 键和管道名是内部标识，不随显示名称变化。UI 文案同步英文 msgid、`po/zh_CN.po` 和契约测试。发布版本同步 `pyproject.toml`、`__version__`、README、AUR、翻译文件头和其他发布元数据。
+`panasonic-posture-manager`、`PanasonicPostureManager`、AUMID、Run 键和管道名是内部标识，不随显示名称变化。UI 文案同步英文 msgid、`po/zh_CN.po`、`po/ja.po` 和契约测试。发布版本同步 `pyproject.toml`、`__version__`、README、AUR、翻译文件头和其他发布元数据。
 
-运行期只支持英文和简体中文；`zh_CN`、`zh_Hans`、`zh_SG` 使用同一份目录，繁体中文及其他语言回退英文。Windows 正式发布同时提供 `zh-CN` 和 `en-US` MSI，二者同一版本共享 ProductCode，产物文件名必须包含 culture。测试安装的同一 build 跨 culture 共享 ProductCode，不同 build 使用不同 ProductCode；所有安装包始终共享 UpgradeCode，以便通过 major upgrade 替换新负载。
+运行期支持英文、简体中文和日语。`zh_CN`、`zh_Hans`、`zh_SG` 使用简体中文目录，`ja` 和 `ja_JP` 使用日语目录，繁体中文及其他语言回退英文。Windows 正式发布提供 `zh-CN`、`en-US` 和 `ja-JP` MSI，同一版本共享 ProductCode，产物文件名包含 culture。测试安装的同一 build 跨 culture 共享 ProductCode，不同 build 使用不同 ProductCode。所有安装包共享 UpgradeCode，major upgrade 跨 culture 匹配已安装版本。
 
 每次安装测试必须使用独立的 `build<N>` 编号，用户可见版本为 `<版本>-build<N>`，例如 `2.5.0-build1`；MSI 内部四段版本为 `2.5.0.1`。测试构建通过 `packaging/windows/scripts/build_msi.py --test-build` 自动取下一个编号或显式指定编号，不得伪装成正式版本；正式发布包不得带 `build` 后缀。
 

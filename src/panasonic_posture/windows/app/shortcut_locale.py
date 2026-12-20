@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import stat
 
+from panasonic_posture.localization import TRANSLATED_CATALOGS
 from panasonic_posture.windows.app.resources import application_name
 from panasonic_posture.windows.app.localization import windows_catalog_language
 from panasonic_posture.product import APPLICATION_DISPLAY_NAME
@@ -40,7 +41,7 @@ def _display_name(language_id: int) -> str:
 def _known_names() -> tuple[str, ...]:
     names = (
         application_name('en'),
-        application_name('zh_CN'),
+        *(application_name(language) for language in TRANSLATED_CATALOGS),
         LEGACY_FOLDER,
     )
     return tuple(dict.fromkeys(names))

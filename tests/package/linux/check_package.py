@@ -438,15 +438,16 @@ class PackageAcceptance:
                 except (OSError, ValueError) as error:
                     self.fail(f"invalid profile JSON {name}: {error}")
 
-            locale = self.files.get(
-                "usr/share/locale/zh_CN/LC_MESSAGES/panasonic-posture-manager.mo"
-            )
-            if self.require(locale is not None, "Chinese gettext catalog is missing"):
-                assert locale is not None
-                self.require(
-                    locale.read_bytes().startswith(b"\xde\x12\x04\x95"),
-                    "Chinese gettext catalog has an invalid MO signature",
+            for language in ("zh_CN", "ja"):
+                locale = self.files.get(
+                    f"usr/share/locale/{language}/LC_MESSAGES/panasonic-posture-manager.mo"
                 )
+                if self.require(locale is not None, f"gettext catalog {language} is missing"):
+                    assert locale is not None
+                    self.require(
+                        locale.read_bytes().startswith(b"\xde\x12\x04\x95"),
+                        f"gettext catalog {language} has an invalid MO signature",
+                    )
 
     def check_xml_resources(self, module_prefix: str) -> None:
         package_source = self.source_root / "src/panasonic_posture"

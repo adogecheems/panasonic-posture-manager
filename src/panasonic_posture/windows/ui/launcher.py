@@ -29,7 +29,7 @@ def _configure_application(app, language) -> None:
 
     name = application_name(language)
     app.setStyle('Fusion')
-    configure_application_font()
+    configure_application_font(language)
     app.setApplicationName(name)
     app.setApplicationDisplayName(name)
 

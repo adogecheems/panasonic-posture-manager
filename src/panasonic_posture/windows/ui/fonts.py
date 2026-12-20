@@ -2,8 +2,11 @@
 from PyQt6.QtGui import QFont, QFontDatabase
 from PyQt6.QtWidgets import QApplication
 
+from ...localization import JAPANESE_CATALOG, catalog_language
+from ..app.resources import default_language
 
-def configure_application_font():
+
+def configure_application_font(language=None):
     """Keep system typography with smooth scalable CJK fallback glyphs."""
     app = QApplication.instance()
     if app is None:
@@ -13,7 +16,10 @@ def configure_application_font():
     installed = set(QFontDatabase.families())
     # A Latin system font needs an explicit CJK UI fallback. Leaving this to
     # platform font linking can select legacy glyphs at small text sizes.
-    for family in ('Microsoft YaHei UI', 'Microsoft YaHei'):
+    fallbacks = ('Microsoft YaHei UI', 'Microsoft YaHei')
+    if catalog_language(language or default_language()) == JAPANESE_CATALOG:
+        fallbacks = ('Yu Gothic UI', 'Meiryo UI', 'Meiryo', *fallbacks)
+    for family in fallbacks:
         if family in installed:
             if family not in families:
                 families.append(family)

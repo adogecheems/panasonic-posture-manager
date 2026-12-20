@@ -9,9 +9,8 @@ them.
 The translation catalog is resolved at import time.  Installed systems have
 ``/usr/share/locale/<lang>/LC_MESSAGES/panasonic-posture-manager.mo``; a
 source checkout falls back to ``<repo>/locale`` (the directory ``make``
-builds).  The only shipped runtime catalog is Simplified Chinese.  Chinese
-locale variants are normalized centrally, and Traditional Chinese falls back
-to the English source text.
+builds).  Japanese and Simplified Chinese locale variants are normalized
+centrally. Traditional Chinese falls back to the English source text.
 """
 
 from __future__ import annotations

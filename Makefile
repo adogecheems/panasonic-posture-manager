@@ -1,7 +1,7 @@
 # Build, test and package helpers for panasonic-posture-manager.
 #
 # The Python package lives under src/ and is built into a wheel by
-# pyproject.toml.  The C relay and the gettext catalog are built here; the
+# pyproject.toml.  The C relay and the gettext catalogs are built here; the
 # AUR PKGBUILD calls `make` and then builds the wheel.
 
 PYTHON ?= /usr/bin/python3
@@ -28,7 +28,8 @@ endif
 
 RELAY_SOURCES := $(wildcard backend/linux/*.c)
 RELAY_HEADERS := $(wildcard backend/linux/*.h)
-MO := locale/zh_CN/LC_MESSAGES/panasonic-posture-manager.mo
+CATALOGS := zh_CN ja
+MO := $(addsuffix /LC_MESSAGES/panasonic-posture-manager.mo,$(addprefix locale/,$(CATALOGS)))
 
 .PHONY: all check check-c check-compile check-unit check-dbus check-i18n check-package \
 	package-deb package-rpm clean
@@ -38,7 +39,7 @@ all: backend/linux/relay $(MO)
 backend/linux/relay: $(RELAY_SOURCES) $(RELAY_HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(RELAY_SOURCES) $(LDFLAGS) -o $@
 
-$(MO): po/zh_CN.po
+$(MO): locale/%/LC_MESSAGES/panasonic-posture-manager.mo: po/%.po
 	mkdir -p $(@D)
 	$(MSG_FMT) --check $< -o $@
 

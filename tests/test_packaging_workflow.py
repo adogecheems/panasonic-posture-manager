@@ -89,6 +89,7 @@ class DistributionPackagingTests(unittest.TestCase):
             shutil.copytree(ROOT / 'data', root / 'data')
             shutil.copytree(ROOT / 'packaging/linux', root / 'packaging/linux', dirs_exist_ok=True)
             for name in ('backend/linux/relay', 'locale/zh_CN/LC_MESSAGES/panasonic-posture-manager.mo',
+                         'locale/ja/LC_MESSAGES/panasonic-posture-manager.mo',
                          'fixture.whl', 'LICENSE'):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -112,6 +113,12 @@ done
             result = subprocess.run([bash, '-c', command], cwd=root, text=True,
                                     capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for language in ('zh_CN', 'ja'):
+                catalog = Path(language) / 'LC_MESSAGES/panasonic-posture-manager.mo'
+                self.assertEqual(
+                    (root / 'stage/usr/share/locale' / catalog).read_bytes(),
+                    (root / 'locale' / catalog).read_bytes(),
+                )
             assets = root / 'stage/usr/share/panasonic-posture-manager/assets'
             sources = ROOT / 'data/assets/common'
             expected = {path.relative_to(sources) for path in sources.rglob('*') if path.is_file()}

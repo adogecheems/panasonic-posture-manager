@@ -11,8 +11,8 @@ from tests import check_i18n
 
 
 class I18nCheckTests(unittest.TestCase):
-    def test_installer_launch_label_is_required_in_both_cultures(self):
-        for culture in ('en-US', 'zh-CN'):
+    def test_installer_launch_label_is_required_in_all_cultures(self):
+        for culture in ('en-US', 'zh-CN', 'ja-JP'):
             with self.subTest(culture=culture), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 target = root / check_i18n.MSI_LOCALIZATION_DIR
@@ -31,6 +31,27 @@ class I18nCheckTests(unittest.TestCase):
                     f'MSI localization {culture} misses strings' in error
                     and 'LaunchFrontendText' in error for error in errors
                 ), errors)
+
+    def test_linux_metadata_requires_japanese_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for relative in (check_i18n.DESKTOP_ENTRY, check_i18n.POLKIT_POLICY):
+                source = (check_i18n.REPO_ROOT / relative).read_text(encoding='utf-8')
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(
+                    '\n'.join(line for line in source.splitlines()
+                              if not line.startswith('Name[ja]=')
+                              and '<description xml:lang="ja">' not in line),
+                    encoding='utf-8',
+                )
+            errors = []
+            with patch.object(check_i18n, 'REPO_ROOT', root):
+                check_i18n._check_desktop_metadata(errors)
+                check_i18n._check_polkit_metadata(errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertIn('Name[ja]', errors[0])
+            self.assertIn('ja description', errors[1])
 
     def test_source_scan_uses_python_syntax_and_handles_adjacent_literals(self):
         with tempfile.TemporaryDirectory() as directory:

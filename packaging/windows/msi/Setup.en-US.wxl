@@ -1,5 +1,6 @@
 <WixLocalization Culture="en-US" Codepage="1252"
     xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="PostureInstallerFont" Value="Microsoft YaHei UI" />
   <String Id="ProductName" Value="Panasonic 2-in-1 Tablet Posture Management Tool" />
   <String Id="FeatureTitle" Value="Panasonic 2-in-1 Tablet Posture Management Tool" />
   <String Id="ArpComments" Value="Panasonic 2-in-1 tablet posture, direction and hardware service." />

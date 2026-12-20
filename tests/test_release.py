@@ -105,11 +105,14 @@ class ReleaseMetadataTests(unittest.TestCase):
     def test_packaging_metadata_matches_the_release(self) -> None:
         self.assertIn(f"当前版本：{self.project_version}", self.readme)
         self.assertIn(f"**Current version: {self.project_version}**", read("README.en.md"))
-        self.assertIn(
-            f'"Project-Id-Version: panasonic-posture-manager '
-            f'{self.project_version}\\n"',
-            read("po/zh_CN.po"),
-        )
+        self.assertIn(f"現在のバージョン：{self.project_version}", read("README.ja.md"))
+        for catalog in ("po/zh_CN.po", "po/ja.po"):
+            with self.subTest(catalog=catalog):
+                self.assertIn(
+                    f'"Project-Id-Version: panasonic-posture-manager '
+                    f'{self.project_version}\\n"',
+                    read(catalog),
+                )
         usage = read("MAINTENANCE.md")
         self.assertIn("panasonic-posture-manager", usage)
         self.assertIn("panasonic-posture-manager-bin", usage)
@@ -164,6 +167,7 @@ class ReleaseMetadataTests(unittest.TestCase):
             "packaging/windows/msi/main-path-actions.js",
             "packaging/windows/msi/Setup.zh-CN.wxl",
             "packaging/windows/msi/Setup.en-US.wxl",
+            "packaging/windows/msi/Setup.ja-JP.wxl",
             "src/panasonic_posture/linux/contracts/resources/dbus.xml",
             "MAINTENANCE.md",
         ):

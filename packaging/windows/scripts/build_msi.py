@@ -38,6 +38,10 @@ CULTURE_FILES = {
         ROOT / 'packaging/windows/msi/Setup.zh-CN.wxl',
         ROOT / 'packaging/windows/msi/LICENSE.zh-CN.rtf',
     ),
+    'ja-JP': (
+        ROOT / 'packaging/windows/msi/Setup.ja-JP.wxl',
+        ROOT / 'packaging/windows/msi/LICENSE.ja-JP.rtf',
+    ),
 }
 
 # The MSI owns service and CSM setup. Keeping the explicit helper commands out
@@ -142,7 +146,7 @@ def artifact_name(
     culture: str,
     test_build: int | None = None,
 ) -> str:
-    """Return a culture-specific MSI name so both installers can coexist."""
+    """Return a culture-specific MSI name."""
 
     culture_files(culture)
     label = version if test_build is None else test_build_label(version, test_build)
@@ -152,9 +156,10 @@ def artifact_name(
 def next_test_build(output: Path, version: str) -> int:
     """Return the next unused installation-test build number for a release."""
 
+    culture_pattern = '|'.join(re.escape(culture) for culture in CULTURE_FILES)
     pattern = re.compile(
         rf'^panasonic-posture-manager-{re.escape(version)}-build([1-9][0-9]*)-'
-        r'(?:zh-CN|en-US)-windows-x64\.msi$'
+        rf'(?:{culture_pattern})-windows-x64\.msi$'
     )
     builds = []
     if output.is_dir():
@@ -211,7 +216,9 @@ def payload_files(
     dependencies: Path,
 ) -> dict[str, dict[str, Path | bytes]]:
     """Split the selectable UI from the fixed, protected service runtime."""
-    application = _bundle_builder().application_files(runtime, dependencies)
+    bundle = _bundle_builder()
+    application = bundle.application_files(runtime, dependencies)
+    catalogs = bundle.APPLICATION_CATALOGS
     application['configure-slate-device.ps1'] = (
         ROOT / 'packaging/windows/service/configure-slate-device.ps1'
     )
@@ -231,20 +238,21 @@ def payload_files(
         if name.startswith('app/')
         or name == 'launch.py'
         or name.startswith('data/assets/')
-        or name == 'po/zh_CN.po'
+        or name in catalogs
         or name in {'LICENSE', 'README.md', 'MAINTENANCE.md'}
     }
     service = {
         name: value for name, value in selected.items()
         if name.startswith(('runtime/', 'app/'))
         or name.startswith('data/profiles/')
-        or name == 'po/zh_CN.po'
+        or name in catalogs
         or name in FIXED_SERVICE_SCRIPTS
     }
     required = {
         'main': {
             'app/panasonic_posture/windows/ipc/client.py',
             'launch.py',
+            *catalogs,
         },
         'service': {
             'app/panasonic_posture/windows/service/daemon.py',
@@ -254,7 +262,7 @@ def payload_files(
             'data/profiles/cfqv8.json',
             'data/profiles/cfqv9.json',
             'data/profiles/cfqv1.json',
-            'po/zh_CN.po',
+            *catalogs,
             'runtime/python-hardware.exe',
             'runtime/pythonw.exe',
         },
@@ -463,7 +471,7 @@ def build_many(
     dependencies: Path,
     *,
     version: str | None = None,
-    cultures: tuple[str, ...] = ('zh-CN', 'en-US'),
+    cultures: tuple[str, ...] = tuple(CULTURE_FILES),
     test_build: int | None = None,
     wix: str = 'wix',
     runner=subprocess.run,

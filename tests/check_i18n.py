@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify that every translatable string is covered by the gettext catalog.
+"""Verify that every translatable string is covered by the gettext catalogs.
 
 The check is part of ``make check`` and uses only the Python standard library.
 
@@ -14,8 +14,8 @@ What is checked
   (``--allow-stale`` demotes this to a warning);
 * parity: the Linux session and Windows UI error mappings cover the same protocol error
   codes and source msgids;
-* desktop, WiX and polkit metadata have an English source and a non-empty
-  ``zh_CN`` value where the format supports localized labels;
+* desktop, WiX and polkit metadata have English, Simplified Chinese and
+  Japanese labels where the format supports localization;
 * ``po/POTFILES.in`` lists exactly the files that contain translatable
   strings.
 
@@ -39,7 +39,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_ROOT = Path("src/panasonic_posture")
 SOURCE_SUFFIXES = {".py"}
 POTFILES = Path("po/POTFILES.in")
-CATALOGS = (Path("po/zh_CN.po"),)
+CATALOGS = (Path("po/zh_CN.po"), Path("po/ja.po"))
 PROTOCOL = Path("src/panasonic_posture/contracts.py")
 PY_ERRORS = Path("src/panasonic_posture/linux/session/errors.py")
 WINDOWS_UI_ERRORS = Path("src/panasonic_posture/windows/ui/pages.py")
@@ -55,9 +55,15 @@ REQUIRED_INSTALLER_STRINGS = frozenset({
     "ServiceDisplayName",
     "ShortcutDescription",
     "LaunchFrontendText",
+    "PostureInstallerFont",
 })
 _XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
-_CJK_RE = re.compile(r"[\u3400-\u9fff]")
+_LOCALIZED_COPY = {
+    "zh_CN": re.compile(r"[\u3400-\u9fff]"),
+    "ja": re.compile(r"[\u3041-\u3096\u30a1-\u30fa\u3400-\u9fff]"),
+}
+_INSTALLER_LOCALES = {"zh-CN": "zh_CN", "ja-JP": "ja"}
+_INSTALLER_NON_COPY_STRINGS = frozenset({"PostureInstallerFont"})
 
 #: Entries that are intentionally kept although currently unreferenced.
 STALE_WHITELIST: frozenset[str] = frozenset()
@@ -253,13 +259,14 @@ def _check_desktop_metadata(errors: list[str]) -> None:
     if not parser.has_section(section):
         errors.append(f"{DESKTOP_ENTRY}: missing [{section}]")
         return
-    for key in ("Name", "Name[zh_CN]", "Comment", "Comment[zh_CN]",
-                "Keywords", "Keywords[zh_CN]"):
-        value = parser.get(section, key, fallback="").strip()
-        if not value:
+    for key in ("Name", "Comment", "Keywords"):
+        if not parser.get(section, key, fallback="").strip():
             errors.append(f"{DESKTOP_ENTRY}: missing {key}")
-        elif key.endswith("[zh_CN]") and not _CJK_RE.search(value):
-            errors.append(f"{DESKTOP_ENTRY}: {key} is not Chinese copy")
+        for locale, pattern in _LOCALIZED_COPY.items():
+            localized_key = f"{key}[{locale}]"
+            value = parser.get(section, localized_key, fallback="")
+            if not pattern.search(value):
+                errors.append(f"{DESKTOP_ENTRY}: missing localized copy for {localized_key}")
 
 
 def _check_installer_metadata(errors: list[str]) -> None:
@@ -286,7 +293,7 @@ def _check_installer_metadata(errors: list[str]) -> None:
             continue
         cultures[culture] = strings
 
-    required_cultures = {"en-US", "zh-CN"}
+    required_cultures = {"en-US", *_INSTALLER_LOCALES}
     missing_cultures = sorted(required_cultures - set(cultures))
     if missing_cultures:
         errors.append(f"MSI localizations missing cultures: {missing_cultures}")
@@ -307,14 +314,15 @@ def _check_installer_metadata(errors: list[str]) -> None:
         for key, value in strings.items():
             if not value.strip():
                 errors.append(f"MSI localization {culture} has empty {key}")
-        if culture == "zh-CN":
+        if culture in _INSTALLER_LOCALES:
+            pattern = _LOCALIZED_COPY[_INSTALLER_LOCALES[culture]]
             untranslated = sorted(
                 key for key, value in strings.items()
-                if value and not _CJK_RE.search(value)
+                if key not in _INSTALLER_NON_COPY_STRINGS and value and not pattern.search(value)
             )
             if untranslated:
                 errors.append(
-                    f"MSI localization zh-CN has no Chinese copy for: {untranslated}"
+                    f"MSI localization {culture} has no localized copy for: {untranslated}"
                 )
 
 
@@ -334,15 +342,14 @@ def _check_polkit_metadata(errors: list[str]) -> None:
             (element for element in elements if _XML_LANG not in element.attrib),
             None,
         )
-        chinese = next(
-            (element for element in elements
-             if element.get(_XML_LANG) == "zh_CN"),
-            None,
-        )
         if source is None or not "".join(source.itertext()).strip():
             errors.append(f"{POLKIT_POLICY}: missing English {name}")
-        if chinese is None or not _CJK_RE.search("".join(chinese.itertext())):
-            errors.append(f"{POLKIT_POLICY}: missing Chinese {name}")
+        for locale, pattern in _LOCALIZED_COPY.items():
+            if not any(
+                element.get(_XML_LANG) == locale and pattern.search("".join(element.itertext()))
+                for element in elements
+            ):
+                errors.append(f"{POLKIT_POLICY}: missing {locale} {name}")
 
 
 # ---------------------------------------------------------------------------

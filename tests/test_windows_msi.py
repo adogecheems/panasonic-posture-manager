@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 
 from panasonic_posture.windows.app.shortcut_locale import (
     START_MENU_RELATIVE_PATH,
+    localize_start_menu,
     remove_start_menu_entries,
 )
 
@@ -192,7 +193,9 @@ class MsiPayloadTests(unittest.TestCase):
         self.assertIn('data/profiles/cfqv8.json', service)
         self.assertIn('data/profiles/cfqv9.json', service)
         self.assertIn('data/profiles/cfqv1.json', service)
-        self.assertIn('po/zh_CN.po', service)
+        for role in (main, service):
+            self.assertIn('po/zh_CN.po', role)
+            self.assertIn('po/ja.po', role)
         self.assertNotIn('data/profiles/cfqv8.json', main)
         self.assertNotIn('Install Hardware Service.cmd', service)
         self.assertNotIn('Configure Slate Device.cmd', service)
@@ -223,10 +226,14 @@ class MsiPayloadTests(unittest.TestCase):
             os.environ,
             {'PANASONIC_POSTURE_DATA_DIR': str(payload / 'service/data')},
         ):
+            japanese = localize_start_menu(program_data, 0x0411)
+            self.assertEqual(japanese.name, 'パナソニック 2-in-1 タブレット姿勢管理ツール.lnk')
+            self.assertEqual(japanese.read_bytes(), b'shortcut')
             remove_start_menu_entries(program_data)
 
         self.assertFalse(shortcut.exists())
         self.assertFalse(localized.exists())
+        self.assertFalse(japanese.exists())
 
     def test_generated_components_are_deterministic_and_register_the_service(self):
         groups = msi.payload_files(self.runtime, self.dependencies)
@@ -320,6 +327,7 @@ class MsiPayloadTests(unittest.TestCase):
             'ProductCode="$(var.ProductCode)"',
             'UpgradeCode="7C0319E4-768D-4C48-A41C-25F0D677EA89"',
             '<MajorUpgrade',
+            'IgnoreLanguage="yes"',
             'Name="!(loc.ProductName)"',
             'Id="Complete" Title="!(loc.FeatureTitle)"',
             'Scope="perMachine"',
@@ -400,6 +408,16 @@ class MsiPayloadTests(unittest.TestCase):
                 '[ProductName] 硬件服务',
                 '为 [ProductName] 提供经过身份验证的 LocalSystem 硬件端点。',
             ),
+            'ja-JP': (
+                'パナソニック 2-in-1 タブレット姿勢管理ツール',
+                '[ProductName] のセットアップ',
+                'Windows の再起動が必要な場合があります',
+                'インストール',
+                '通常は既定の場所を使用します。別の場所にインストールするには「変更」をクリックしてください。',
+                '[ProductName] を開く',
+                '[ProductName] ハードウェアサービス',
+                '[ProductName] の認証付きハードウェアインターフェイスを LocalSystem で提供します。',
+            ),
         }
         for culture, (
             product_name,
@@ -422,6 +440,11 @@ class MsiPayloadTests(unittest.TestCase):
                     if element.tag.endswith('String')
                 }
                 self.assertEqual(strings['ProductName'], product_name)
+                if culture == 'ja-JP':
+                    self.assertEqual(root.get('Codepage'), '932')
+                    self.assertEqual(strings['PostureInstallerFont'], 'Meiryo UI')
+                    for message in strings.values():
+                        self.assertEqual(message.encode('cp932').decode('cp932'), message)
                 self.assertEqual(strings['FeatureTitle'], product_name)
                 self.assertEqual(
                     strings['ShortcutDescription'],
@@ -619,7 +642,7 @@ class MsiPayloadTests(unittest.TestCase):
                 'UpdateTitle',
             ),
         }
-        for culture in ('en-US', 'zh-CN'):
+        for culture in ('en-US', 'zh-CN', 'ja-JP'):
             localization, _ = msi.culture_files(culture)
             root = ET.parse(localization).getroot()
             overrides = {
@@ -751,7 +774,7 @@ class MsiPayloadTests(unittest.TestCase):
             if element.tag.endswith('TextStyle')
         }
         for element in styles.values():
-            self.assertEqual(element.get('FaceName'), 'Microsoft YaHei UI')
+            self.assertEqual(element.get('FaceName'), '!(loc.PostureInstallerFont)')
         self.assertGreaterEqual(int(styles['WixUI_Font_Normal'].get('Size')), 9)
         self.assertEqual(
             styles['WixUI_Font_Title'].get('Bold'),
@@ -859,6 +882,10 @@ class MsiPayloadTests(unittest.TestCase):
         self.assertNotIn('$destinationFolder', source)
         self.assertNotIn('New-Item -ItemType Directory', source)
         self.assertIn('$folder = Join-Path $programs $name', source)
+        self.assertTrue(source.startswith('\ufeff'))
+        self.assertIn('$japanese = $LanguageId -in @(0x0011, 0x0411)', source)
+        self.assertIn("$japaneseName = 'パナソニック 2-in-1 タブレット姿勢管理ツール'", source)
+        self.assertIn('    "$displayName を開く"', source)
 
     @unittest.skipUnless(sys.platform == 'win32', 'MSI build runs on Windows')
     def test_failed_msi_build_preserves_the_existing_artifact(self):
@@ -943,11 +970,12 @@ class MsiPayloadTests(unittest.TestCase):
         for name in (
             msi.artifact_name('2.4.0', 'zh-CN', test_build=2),
             msi.artifact_name('2.4.0', 'en-US', test_build=5),
+            msi.artifact_name('2.4.0', 'ja-JP', test_build=7),
             msi.artifact_name('2.4.0', 'zh-CN'),
             msi.artifact_name('2.4.1', 'zh-CN', test_build=20),
         ):
             (output / name).write_bytes(b'msi')
-        self.assertEqual(msi.next_test_build(output, '2.4.0'), 6)
+        self.assertEqual(msi.next_test_build(output, '2.4.0'), 8)
 
     def test_test_build_injects_label_and_numeric_product_version(self):
         version = msi.project_version()
@@ -995,7 +1023,7 @@ class MsiPayloadTests(unittest.TestCase):
             compile_command,
         )
 
-    def test_both_cultures_build_with_distinct_names_and_one_product_identity(self):
+    def test_all_cultures_build_with_distinct_names_and_one_product_identity(self):
         version = msi.project_version()
         output = self.root / 'localized-output'
         commands = []
@@ -1018,7 +1046,7 @@ class MsiPayloadTests(unittest.TestCase):
                 wix='wix-fixture',
                 runner=build_with_fixture,
             )
-            for culture in ('zh-CN', 'en-US')
+            for culture in ('zh-CN', 'en-US', 'ja-JP')
         ]
         self.assertEqual(
             [package.name for package in packages],
@@ -1027,19 +1055,21 @@ class MsiPayloadTests(unittest.TestCase):
                 'zh-CN-windows-x64.msi',
                 f'panasonic-posture-manager-{version}-build7-'
                 'en-US-windows-x64.msi',
+                f'panasonic-posture-manager-{version}-build7-'
+                'ja-JP-windows-x64.msi',
             ],
         )
         build_commands = [command for command in commands if 'build' in command]
-        self.assertEqual(len(build_commands), 2)
+        self.assertEqual(len(build_commands), 3)
         for command in build_commands:
             self.assertIn(
                 f'ProductCode={msi.product_code(version, test_build=7)}',
                 command,
             )
             self.assertIn(f'ProductVersion={version}.7', command)
-        self.assertNotEqual(
-            build_commands[0][build_commands[0].index('-culture') + 1],
-            build_commands[1][build_commands[1].index('-culture') + 1],
+        self.assertEqual(
+            {command[command.index('-culture') + 1] for command in build_commands},
+            {'zh-CN', 'en-US', 'ja-JP'},
         )
 
     def test_localized_build_prepares_payload_once_and_validates_each_msi(self):
@@ -1127,7 +1157,7 @@ class MsiPayloadTests(unittest.TestCase):
                                       '--culture', 'all', '--test-build']), 0)
         number.assert_called_once()
         self.assertEqual(build.call_args.kwargs['test_build'], 8)
-        self.assertEqual(set(build.call_args.kwargs['cultures']), {'zh-CN', 'en-US'})
+        self.assertEqual(set(build.call_args.kwargs['cultures']), {'zh-CN', 'en-US', 'ja-JP'})
         with patch.object(msi, 'check_environment'), \
                 patch.object(msi, 'payload_files') as payload, \
                 patch.object(msi, 'build_many') as build:

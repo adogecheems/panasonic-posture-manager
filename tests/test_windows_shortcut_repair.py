@@ -162,21 +162,22 @@ class ShortcutRepairTests(unittest.TestCase):
         return target, arguments, description
 
     def test_repair_writes_a_launchable_localized_shortcut(self):
-        result = self.run_repair()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        shortcut = self.programs / '松下二合一平板电脑姿态管理工具.lnk'
-        self.assertTrue(shortcut.is_file())
+        for language_id, name, expected_description in (
+            (0x0804, '松下二合一平板电脑姿态管理工具', '打开 松下二合一平板电脑姿态管理工具'),
+            (0x0411, 'パナソニック 2-in-1 タブレット姿勢管理ツール',
+             'パナソニック 2-in-1 タブレット姿勢管理ツール を開く'),
+        ):
+            with self.subTest(language_id=language_id):
+                result = self.run_repair(language_id)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                shortcut = self.programs / f'{name}.lnk'
+                self.assertEqual(list(self.programs.glob('*.lnk')), [shortcut])
 
-        target, arguments, description = self.inspect_shortcut(shortcut)
-        self.assertTrue(
-            os.path.samefile(target, self.runtime / 'pythonw.exe')
-        )
-        self.assertTrue(arguments.startswith('-B -I "'))
-        self.assertTrue(arguments.endswith('\\launch.py"'))
-        self.assertEqual(
-            description,
-            '打开 松下二合一平板电脑姿态管理工具',
-        )
+                target, arguments, description = self.inspect_shortcut(shortcut)
+                self.assertTrue(os.path.samefile(target, self.runtime / 'pythonw.exe'))
+                self.assertTrue(arguments.startswith('-B -I "'))
+                self.assertTrue(arguments.endswith('\\launch.py"'))
+                self.assertEqual(description, expected_description)
 
     def test_traditional_chinese_uses_english_shortcut_copy(self):
         result = self.run_repair(0x0404)

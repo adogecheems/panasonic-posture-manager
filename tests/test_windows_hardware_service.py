@@ -57,18 +57,19 @@ class HardwareServiceRunnerTests(unittest.TestCase):
         )
         self.assertIn(APPLICATION_DISPLAY_NAME, SERVICE_DESCRIPTION)
 
-    def test_manual_service_install_localizes_simplified_chinese_labels(self):
+    def test_manual_service_install_localizes_service_labels(self):
         source = (
             Path(__file__).resolve().parents[1]
             / 'packaging/windows/service/hardware-service.ps1'
         ).read_text(encoding='utf-8')
-        self.assertIn(
-            "[Globalization.CultureInfo]::CurrentUICulture.Name -match "
-            "'^zh-(CN|SG|Hans)(-|$)'",
-            source,
-        )
+        self.assertTrue(source.startswith('\ufeff'))
+        self.assertIn('$uiCulture = [Globalization.CultureInfo]::CurrentUICulture.Name', source)
+        self.assertIn("$simplifiedChinese = $uiCulture -match '^zh-(CN|SG|Hans)(-|$)'", source)
         self.assertIn('松下二合一平板电脑姿态管理工具 硬件服务', source)
         self.assertIn('提供经过身份验证的 LocalSystem 硬件端点', source)
+        self.assertIn("$japanese = $uiCulture -match '^ja(-|$)'", source)
+        self.assertIn('パナソニック 2-in-1 タブレット姿勢管理ツール ハードウェアサービス', source)
+        self.assertIn('認証付きハードウェアインターフェイスを LocalSystem で提供', source)
 
     def test_manual_installer_checks_the_restructured_service_module(self):
         source = (

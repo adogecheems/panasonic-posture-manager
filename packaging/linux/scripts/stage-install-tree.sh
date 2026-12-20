@@ -3,7 +3,7 @@
 #
 # Usage: stage-install-tree.sh DESTDIR WHEEL
 #
-# The caller is responsible for building backend/linux/relay, the gettext catalog
+# The caller is responsible for building backend/linux/relay, the gettext catalogs
 # and the wheel first.  The wheel installer owns the Python site-packages
 # path, so Debian's dist-packages and Fedora's site-packages layouts are both
 # handled without hard-coding a Python version.
@@ -34,10 +34,13 @@ if [[ ! -x $repo_root/backend/linux/relay ]]; then
   echo "error: backend/linux/relay has not been built" >&2
   exit 1
 fi
-if [[ ! -f $repo_root/locale/zh_CN/LC_MESSAGES/panasonic-posture-manager.mo ]]; then
-  echo "error: the gettext catalog has not been built" >&2
-  exit 1
-fi
+catalogs=( {zh_CN,ja}/LC_MESSAGES/panasonic-posture-manager.mo )
+for catalog in "${catalogs[@]}"; do
+  if [[ ! -f $repo_root/locale/$catalog ]]; then
+    echo "error: locale/$catalog has not been built" >&2
+    exit 1
+  fi
+done
 
 mkdir -p "$destdir"
 
@@ -81,10 +84,9 @@ install -Dm644 \
 install -Dm755 "$repo_root/backend/linux/relay" \
   "$destdir/usr/lib/panasonic-posture-manager/relay"
 
-while IFS= read -r -d '' file; do
-  install -Dm644 "$file" \
-    "$destdir/usr/share/locale/${file#"$repo_root/locale/"}"
-done < <(find "$repo_root/locale" -type f -name '*.mo' -print0)
+for catalog in "${catalogs[@]}"; do
+  install -Dm644 "$repo_root/locale/$catalog" "$destdir/usr/share/locale/$catalog"
+done
 
 install -Dm644 "$repo_root/packaging/linux/systemd/panasonic-posture-manager.service" \
   "$destdir/usr/lib/systemd/system/panasonic-posture-manager.service"
@@ -110,8 +112,7 @@ for required in \
   usr/bin/panasonic-posture-manager-probe \
   usr/lib/panasonic-posture-manager/relay \
   usr/share/licenses/panasonic-posture-manager/LICENSE \
-  usr/share/panasonic-posture-manager/assets/postures/laptop.svg \
-  usr/share/locale/zh_CN/LC_MESSAGES/panasonic-posture-manager.mo; do
+  usr/share/panasonic-posture-manager/assets/postures/laptop.svg; do
   if [[ ! -e $destdir/$required ]]; then
     echo "error: staged tree is missing $required" >&2
     exit 1
