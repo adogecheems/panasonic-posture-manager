@@ -317,16 +317,14 @@ class Notifier:
     def _notify(self, prompt: str) -> int:
         capabilities = self._get_capabilities()
         if prompt == "stand":
-            action_label = self._("Enable stand mode")
             summary = self._("Stand mode is available")
             body = self._("Tap to enable stand mode")
         else:
-            action_label = self._("Enable tent mode")
             summary = self._("Tent mode is available")
             body = self._("Tap to enable tent mode")
         if "actions" in capabilities:
-            # The default action handles body clicks but may have no visible button.
-            actions = ["default", action_label, prompt, action_label]
+            # The default action handles clicks on the notification body.
+            actions = ["default", ""]
         else:
             actions = []
             body = self._("Confirm on the app’s home page.")

@@ -833,9 +833,15 @@ class AgentLifecycleTests(unittest.TestCase):
 
 class NotificationActionTests(unittest.TestCase):
     def setUp(self):
-        self.harness = Harness(make_state())
-        self.harness.notifier.notification = 42
-        self.harness.notifier.epoch = 7
+        self.harness = self.make_harness()
+
+    @staticmethod
+    def make_harness(prompt="tent"):
+        harness = Harness(make_state())
+        harness.notifier.notification = 42
+        harness.notifier.epoch = 7
+        harness.notifier.prompt = prompt
+        return harness
 
     def action(self, notification, name):
         self.harness.agent._on_action(
@@ -858,15 +864,11 @@ class NotificationActionTests(unittest.TestCase):
         bus.signal_unsubscribe.assert_any_call(11)
         bus.signal_unsubscribe.assert_any_call(12)
 
-    def test_matching_click_confirms_epoch_then_closes(self):
-        self.action(42, "tent")
+    def test_default_body_click_confirms_epoch_then_closes(self):
+        self.action(42, "default")
         self.assertEqual(self.harness.client.confirmations, [7])
         self.assertEqual(self.harness.notifier.close_calls, 1)
         self.assertEqual(self.harness.notifier.notification, 0)
-
-    def test_default_body_click_confirms(self):
-        self.action(42, "default")
-        self.assertEqual(self.harness.client.confirmations, [7])
 
     def test_stand_notification_confirms_with_stand_method(self):
         self.harness.notifier.prompt = "stand"
@@ -875,32 +877,23 @@ class NotificationActionTests(unittest.TestCase):
         self.assertEqual(self.harness.client.confirmations, [])
         self.assertEqual(self.harness.notifier.close_calls, 1)
 
-    def test_stand_button_confirms_stand_only(self):
-        self.harness.notifier.prompt = "stand"
-        self.action(42, "stand")
-        self.assertEqual(self.harness.client.stand_confirmations, [7])
-        self.assertEqual(self.harness.client.confirmations, [])
-        self.assertEqual(self.harness.notifier.close_calls, 1)
-
-    def test_mismatched_button_does_not_confirm_or_close(self):
-        self.harness.notifier.prompt = "stand"
-        self.action(42, "tent")
-        self.assertEqual(self.harness.client.stand_confirmations, [])
-        self.assertEqual(self.harness.client.confirmations, [])
-        self.assertEqual(self.harness.notifier.close_calls, 0)
+    def test_named_actions_do_not_confirm_or_close(self):
+        for action, prompt in (("tent", "tent"), ("stand", "stand"), ("open-settings", "tent")):
+            with self.subTest(action=action):
+                self.harness = self.make_harness(prompt)
+                self.action(42, action)
+                self.assertEqual(self.harness.client.confirmations, [])
+                self.assertEqual(self.harness.client.stand_confirmations, [])
+                self.assertEqual(self.harness.notifier.close_calls, 0)
 
     def test_old_notification_is_ignored(self):
-        self.action(41, "tent")
+        self.action(41, "default")
         self.assertEqual(self.harness.client.confirmations, [])
         self.assertEqual(self.harness.notifier.close_calls, 0)
-
-    def test_other_action_is_ignored(self):
-        self.action(42, "open-settings")
-        self.assertEqual(self.harness.client.confirmations, [])
 
     def test_expired_epoch_is_ignored(self):
         self.harness.notifier.epoch = None
-        self.action(42, "tent")
+        self.action(42, "default")
         self.assertEqual(self.harness.client.confirmations, [])
 
     def test_runtime_failure_is_logged_not_propagated(self):
@@ -908,7 +901,7 @@ class NotificationActionTests(unittest.TestCase):
         self.assertIsNotNone(runtime)
         runtime.handle_action = mock.Mock(side_effect=RuntimeError("boom"))
         with self.assertLogs("panasonic_posture.linux.session.agent", level="ERROR"):
-            self.action(42, "tent")
+            self.action(42, "default")
 
 
 class SystemClientTests(unittest.TestCase):

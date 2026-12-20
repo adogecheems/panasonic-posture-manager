@@ -35,8 +35,6 @@ from .ports import DisplayBackend, DisplayRefresh, PostureNotifier, SessionClien
 
 log = logging.getLogger(__name__)
 
-NOTIFY_ACTIONS = frozenset({"default", "tent", "stand"})
-
 #: Error codes that only the session adapter itself can produce.  The
 #: privileged service may echo the last SessionUpdate report in the state
 #: document; such echoes must not be mistaken for a backend failure (which
@@ -938,18 +936,16 @@ class SessionRuntime:
     # -- notification actions -------------------------------------------
 
     def handle_action(self, notification: int, action: str) -> None:
-        """Confirm the current posture notification when its action is invoked."""
+        """Confirm the current posture notification when its body is clicked."""
         notifier = self.notifier
         if notifier is None or self.client is None:
             return
-        if notification != notifier.notification or action not in NOTIFY_ACTIONS:
+        if notification != notifier.notification or action != "default":
             return
         epoch = notifier.epoch
         if epoch is None:
             return
         prompt = getattr(notifier, "prompt", None) or "tent"
-        if action != "default" and action != prompt:
-            return
         try:
             if prompt == "stand":
                 self.client.confirm_stand(epoch)
@@ -962,7 +958,6 @@ class SessionRuntime:
 
 
 __all__ = [
-    "NOTIFY_ACTIONS",
     "SessionRuntime",
     "TRANSIENT_RETRY_SECONDS",
 ]

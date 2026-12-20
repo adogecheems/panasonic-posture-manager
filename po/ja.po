@@ -172,14 +172,8 @@ msgstr "アプリのホーム画面で切り替えを確定してください。
 msgid "Tap to enable tent mode"
 msgstr "タップしてテントモードに切り替える"
 
-msgid "Enable tent mode"
-msgstr "テントモードに切り替える"
-
 msgid "Tap to enable stand mode"
 msgstr "タップしてスタンドモードに切り替える"
-
-msgid "Enable stand mode"
-msgstr "スタンドモードに切り替える"
 
 msgid "Waiting for the desktop to get ready…"
 msgstr "デスクトップの準備を待っています…"

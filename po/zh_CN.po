@@ -172,14 +172,8 @@ msgstr "请在应用主页确认切换。"
 msgid "Tap to enable tent mode"
 msgstr "轻触以启用帐篷模式"
 
-msgid "Enable tent mode"
-msgstr "启用帐篷模式"
-
 msgid "Tap to enable stand mode"
 msgstr "轻触以启用支架模式"
-
-msgid "Enable stand mode"
-msgstr "启用支架模式"
 
 msgid "Waiting for the desktop to get ready…"
 msgstr "正在等待桌面功能就绪…"

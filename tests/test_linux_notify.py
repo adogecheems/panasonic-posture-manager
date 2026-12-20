@@ -243,14 +243,14 @@ class NotifierTests(unittest.TestCase):
         self.assertEqual(self.bus.methods().count("Notify"), 1)
         self.assertEqual(self.notifier.epoch, controller.pending_notification)
 
-    def test_notification_payload_carries_tent_action(self):
+    def test_tent_notification_has_only_a_body_click_action(self):
         self.notifier.sync(7, now=self.clock())
         method, parameters = self.bus.calls[-1]
         self.assertEqual(method, "Notify")
         (app_name, replaces, icon, summary, body, actions, hints, timeout) = parameters.unpack()
         self.assertEqual(replaces, 0)
         self.assertEqual(icon, "work.mmoe.panasonic.PostureManager")
-        self.assertEqual(actions, ["default", "Enable tent mode", "tent", "Enable tent mode"])
+        self.assertEqual(actions, ["default", ""])
         self.assertIn("desktop-entry", hints)
         self.assertEqual(hints["urgency"], 2)
         urgency = parameters.get_child_value(6).lookup_value("urgency", None)
@@ -260,7 +260,7 @@ class NotifierTests(unittest.TestCase):
         self.assertEqual(summary, "Tent mode is available")
         self.assertEqual(body, "Tap to enable tent mode")
 
-    def test_capabilities_without_actions_skip_the_button(self):
+    def test_capabilities_without_actions_direct_users_to_the_app(self):
         self.bus.capabilities = ["body"]
         self.notifier.sync(3, now=self.clock())
         _method, parameters = self.bus.calls[-1]
@@ -269,7 +269,7 @@ class NotifierTests(unittest.TestCase):
         self.assertEqual(parameters.unpack()[7], 0)
         self.assertEqual(parameters.unpack()[6]["urgency"], 2)
 
-    def test_notification_payload_carries_stand_action(self):
+    def test_stand_notification_has_only_a_body_click_action(self):
         self.notifier.sync(7, prompt="stand", now=self.clock())
         method, parameters = self.bus.calls[-1]
         self.assertEqual(method, "Notify")
@@ -279,7 +279,7 @@ class NotifierTests(unittest.TestCase):
         self.assertEqual(self.notifier.prompt, "stand")
         self.assertEqual(summary, "Stand mode is available")
         self.assertEqual(body, "Tap to enable stand mode")
-        self.assertEqual(actions, ["default", "Enable stand mode", "stand", "Enable stand mode"])
+        self.assertEqual(actions, ["default", ""])
         self.assertEqual(hints["urgency"], 2)
         self.assertEqual(timeout, 0)
 
