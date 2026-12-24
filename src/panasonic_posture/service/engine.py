@@ -186,7 +186,8 @@ class Engine:
 
         self._load_settings()
         self._state = self._build_state(lease=False)
-        self._state_json = dumps_state(self._state)
+        self._published = self._state.to_dict()
+        self._state_json = dumps_state(self._published)
 
     # -- construction / lifecycle ---------------------------------------
 
@@ -238,7 +239,7 @@ class Engine:
         return self._state
 
     def state_json(self) -> str:
-        return dumps_state(self._state)
+        return self._state_json
 
     @property
     def hardware_release_pose(self) -> str | None:
@@ -337,7 +338,8 @@ class Engine:
 
         if not self.supported:
             raise ServiceError(ErrorCode.UNSUPPORTED_MODEL)
-        if self.suspended or self._hardware_observation.effective is True:
+        if (self.suspended or self._hardware_observation.raw is not False
+                or self._hardware_observation.status != HardwareStatus.OK):
             raise ServiceError(ErrorCode.CALIBRATION_NOT_READY)
 
         now = self._clock()
@@ -345,7 +347,7 @@ class Engine:
             reading
             for reading in self._recent_raw_readings
             if reading.stamp is not None
-            and -0.5 <= now - reading.stamp <= CALIBRATION_WINDOW_SECONDS
+            and 0 <= now - reading.stamp <= CALIBRATION_WINDOW_SECONDS
         ]
         try:
             gravity = stable_gravity_vector(samples)
@@ -541,6 +543,7 @@ class Engine:
         self._pending_wake = None
         self._retry_requested = False
         self._controller.reset_after_suspend()
+        self._recent_raw_readings.clear()
         self.session_owner = None
         self.agent_ready = None
         self.agent_error_code = None
@@ -695,9 +698,15 @@ class Engine:
         # pre-read timestamp then makes the fresh sample look like it came from
         # the future, which resets the policy run and flashes "unknown".
         boot_now = self._clock()
-        self._remember_raw_reading(raw_reading)
         reading = self._apply_sensor_calibration(raw_reading)
         hardware = self._read_hardware(now)
+        # A debounced switch value can preserve an existing posture briefly,
+        # but only a known unfolded device can supply a new level reference.
+        if (self._hardware_observation.raw is False
+                and self._hardware_observation.status == HardwareStatus.OK):
+            self._remember_raw_reading(raw_reading, boot_now)
+        else:
+            self._recent_raw_readings.clear()
 
         if not self._lease_active(now):
             self._controller.set_session_context(False)
@@ -734,8 +743,8 @@ class Engine:
             return SensorReading()
         return reading
 
-    def _remember_raw_reading(self, reading: SensorReading) -> None:
-        if not reading.valid or reading.stamp is None:
+    def _remember_raw_reading(self, reading: SensorReading, now: float) -> None:
+        if not reading.valid or reading.stamp is None or reading.stamp > now:
             return
         if self._recent_raw_readings:
             previous = self._recent_raw_readings[-1]
@@ -1073,8 +1082,8 @@ class Engine:
         return code, detail
 
     def _build_state(self, lease: bool) -> StateSnapshot:
-        sensor_info = self._sensor.info
         """Build the public snapshot from the current transaction state."""
+        sensor_info = self._sensor.info
         error_code, error_detail = self._effective_error()
         target = self._target if self.supported else Target(mode="unavailable")
         backend = (
@@ -1086,12 +1095,10 @@ class Engine:
             if error_code
             else BackendState.READY
         )
-        manual_value = str(getattr(self._controller, "manual", "auto"))
-        manual = (
-            Mode(manual_value)
-            if manual_value in tuple(mode.value for mode in Mode)
-            else Mode.AUTO
-        )
+        try:
+            manual = Mode(getattr(self._controller, "manual", Mode.AUTO))
+        except ValueError:
+            manual = Mode.AUTO
         applied = getattr(self._controller, "applied", None)
         if not isinstance(applied, Target):
             applied = None
@@ -1146,11 +1153,15 @@ class Engine:
         if not self._prepared(lease, self._controller.generation):
             self._controller.applied = None
         snapshot = self._build_state(lease)
-        self._state = snapshot
-        text = dumps_state(snapshot)
-        if text == self._state_json:
+        # Internal sensor diagnostics may change without a wire-visible
+        # change. Always refresh those, but encode only a new v2 projection.
+        published = snapshot.to_dict()
+        if published == self._published:
+            self._state = snapshot
             return
-        self._state_json = text
+        self._state_json = dumps_state(published)
+        self._published = published
+        self._state = snapshot
         if self._on_state is not None:
             try:
                 self._on_state(snapshot)

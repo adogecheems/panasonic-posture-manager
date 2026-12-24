@@ -23,10 +23,17 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+# Force a fresh relay and catalogs without clearing other platforms' outputs.
+make -C "$repo_root" -B WERROR=1 all
+
+# Setuptools can reuse obsolete modules from build/lib. Build from the current
+# package sources in isolation and only consider wheels created by this run.
+wheel_root=$build_root/wheel
+mkdir -p "$wheel_root/src"
+install -m644 "$repo_root"/{pyproject.toml,README.md,LICENSE} "$wheel_root/"
+cp -R "$repo_root/src/panasonic_posture" "$wheel_root/src/"
 (
-  cd "$repo_root"
-  make clean >/dev/null
-  make WERROR=1
+  cd "$wheel_root"
   build_args=(--wheel)
   if [[ ${PPM_BUILD_NO_ISOLATION:-0} == 1 ]]; then
     build_args+=(--no-isolation)
@@ -34,7 +41,7 @@ trap cleanup EXIT INT TERM
   python3 -m build "${build_args[@]}"
 )
 
-wheels=("$repo_root"/dist/panasonic_posture_manager-"$version"-*.whl)
+wheels=("$wheel_root"/dist/panasonic_posture_manager-"$version"-*.whl)
 if [[ ${#wheels[@]} -ne 1 || ! -f ${wheels[0]} ]]; then
   echo "error: expected exactly one wheel for $version in dist/" >&2
   exit 1

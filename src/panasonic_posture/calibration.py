@@ -12,6 +12,8 @@ import math
 from collections.abc import Sequence
 
 from .model import SensorReading
+from .mounting import orthonormal_matrix
+from .policy import MAX_MAGNITUDE, MIN_MAGNITUDE
 
 REFERENCE_GRAVITY = (0.0, 0.0, -1.0)
 CALIBRATION_WINDOW_SECONDS = 2.0
@@ -72,24 +74,7 @@ def parse_calibration_matrix(value: object) -> tuple[float, ...] | None:
         return None
     if not isinstance(value, (list, tuple)) or len(value) != 9:
         raise ValueError("sensor calibration must be a 3x3 matrix")
-    numbers: list[float] = []
-    for item in value:
-        if isinstance(item, bool) or not isinstance(item, (int, float)):
-            raise ValueError("sensor calibration entries must be numbers")
-        number = float(item)
-        if not math.isfinite(number):
-            raise ValueError("sensor calibration entries must be finite")
-        numbers.append(number)
-    matrix = tuple(numbers)
-    for row in range(3):
-        for column in range(3):
-            dot = sum(
-                matrix[3 * row + offset] * matrix[3 * column + offset]
-                for offset in range(3)
-            )
-            expected = 1.0 if row == column else 0.0
-            if not math.isclose(dot, expected, rel_tol=0.0, abs_tol=_MATRIX_TOLERANCE):
-                raise ValueError("sensor calibration is not orthonormal")
+    matrix = orthonormal_matrix(value, tolerance=_MATRIX_TOLERANCE, name="sensor calibration")
     if not math.isclose(
         _determinant(matrix), 1.0, rel_tol=0.0, abs_tol=_MATRIX_TOLERANCE
     ):
@@ -159,12 +144,13 @@ def stable_gravity_vector(readings: Sequence[SensorReading]) -> tuple[float, flo
 
     usable: list[tuple[float, ...]] = []
     for reading in readings:
-        if not reading.valid or reading.vector is None:
+        # Normalizing a shock or near-free-fall reading would make it look
+        # like a stable 1 g sample. Require a new run after such a break.
+        magnitude = reading.magnitude
+        if reading.vector is None or not MIN_MAGNITUDE <= magnitude <= MAX_MAGNITUDE:
+            usable.clear()
             continue
-        try:
-            usable.append(_normalize(reading.vector))
-        except ValueError:
-            continue
+        usable.append(tuple(value / magnitude for value in reading.vector))
     if len(usable) < CALIBRATION_MIN_SAMPLES:
         raise ValueError("not enough stable samples")
 

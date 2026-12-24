@@ -622,32 +622,7 @@ class SessionRuntime:
             self._reported_error = None
 
         if self._defer_hardware_handoff:
-            if state.hardware is True:
-                self._hardware_seen = True
-                self._hardware_release_until = None
-            elif (
-                state.hardware is False
-                and state.hardware_status == HardwareStatus.OK
-                and (
-                    self._hardware_seen
-                    or state.posture_pending
-                    or self._hardware_release_until is not None
-                )
-            ):
-                if self._prepared_release(state) is not None:
-                    # The session pre-locked the exact target while the
-                    # physical switch still reported tablet. Repeating the
-                    # generic read-only wait here lets Windows undo that lock
-                    # and rotate before the same target is finally applied.
-                    self._hardware_release_until = None
-                elif self._hardware_release_until is None:
-                    # Start on the release itself. The policy may settle
-                    # directly on tent before the next poll, so waiting only
-                    # for posture_pending would miss that path.
-                    self._hardware_release_until = now + HARDWARE_SETTLE_SECONDS
-                    self._hold_check_at = now
-            if state.hardware is False:
-                self._hardware_seen = False
+            self._observe_handoff(state, now)
 
         daemon_error = self._daemon_error(state)
         if daemon_error:
@@ -683,6 +658,31 @@ class SessionRuntime:
             # current code is an echo of our last report: keep retrying.
             return ""
         return code
+
+    def _observe_handoff(self, state: StateSnapshot, now: float) -> None:
+        if state.hardware is True:
+            self._hardware_seen = True
+            self._hardware_release_until = None
+            return
+        if state.hardware is not False or state.hardware_status != HardwareStatus.OK:
+            return
+
+        # The first released snapshot may already contain the settled target.
+        # Conversely the session can start partway through a pending release.
+        released = self._hardware_seen or state.posture_pending
+        self._hardware_seen = False
+        deadline = self._hardware_release_until
+        if not released and deadline is None:
+            return
+        if self._prepared_release(state) is not None:
+            self._hardware_release_until = None
+        elif deadline is None:
+            self._hardware_release_until = now + HARDWARE_SETTLE_SECONDS
+            self._hold_check_at = now
+        elif now >= deadline and not state.posture_pending and state.target.mode != "unavailable":
+            # Retain an expired deadline through unsettled and unreadable
+            # snapshots. Another poll or generation must not rearm the wait.
+            self._hardware_release_until = None
 
     def _prepared_release(self, state: StateSnapshot) -> str | None:
         """Return a pre-locked target only while the current target still matches."""
@@ -725,53 +725,22 @@ class SessionRuntime:
             return True
         if not (self.apply_now or (self.retry_display and now >= self.retry_at)):
             return True
-        if self._defer_hardware_handoff:
-            if (
-                state.posture_pending
-                and self._hardware_release_until is None
-                and self._prepared_release(state) is None
-            ):
-                # A pre-locked target that matches the current posture already
-                # owns the final direction. Repeating the read-only wait here
-                # gives Windows the whole handoff window to undo that pre-lock,
-                # after which this apply would rotate the panel a second time.
-                self._hardware_release_until = now + HARDWARE_SETTLE_SECONDS
-                self._hold_check_at = now
-            if self._hardware_release_until is not None:
-                healthy = (
-                    state.hardware is not True
-                    and state.session_connected
-                    and state.supported
-                    and not state.error_code
-                )
-                if not healthy or now >= self._hardware_release_until:
-                    if not healthy and now < self._hardware_release_until:
-                        log.warning(
-                            'ending the hardware release wait early: '
-                            'hardware=%r status=%s connected=%r supported=%r '
-                            'sensor_error=%r error=%r',
-                            state.hardware,
-                            state.hardware_status,
-                            state.session_connected,
-                            state.supported,
-                            state.sensor_error,
-                            state.error_code,
-                        )
-                    self._hardware_release_until = None
-                else:
-                    if now >= self._hold_check_at:
-                        self._display_needs_restore = True
-                        self._submit(
-                            "hold",
-                            self.display.hold_orientation,
-                            context=(state, generation, ""),
-                        )
-                        self._hold_check_at = now + contracts.TICK_SECONDS
-                    # Keep the old generation not-ready while Windows finishes
-                    # its tablet-to-desktop direction handoff. A pre-locked
-                    # target with matching evidence never enters this path;
-                    # applying an unprepared target here can rotate twice.
-                    return False
+        deadline = self._hardware_release_until
+        if deadline is not None and now < deadline:
+            if state.session_connected and state.supported and not state.error_code:
+                if now >= self._hold_check_at:
+                    self._display_needs_restore = True
+                    self._submit("hold", self.display.hold_orientation,
+                                 context=(state, generation, ""))
+                    self._hold_check_at = now + contracts.TICK_SECONDS
+                return False
+            log.warning(
+                'ending the hardware release wait early: '
+                'hardware=%r status=%s connected=%r supported=%r sensor_error=%r error=%r',
+                state.hardware, state.hardware_status, state.session_connected,
+                state.supported, state.sensor_error, state.error_code,
+            )
+            self._hardware_release_until = now
         key = (state.instance, generation)
         if (state.target.mode == 'unavailable' and self._unavailable_key == key
                 and not self._display_needs_restore):
@@ -780,7 +749,8 @@ class SessionRuntime:
             self.apply_now = False
             return True
         waiting = (
-            state.posture_pending and state.hardware is False
+            not self._defer_hardware_handoff
+            and state.posture_pending and state.hardware is False
             and state.target.mode == "unavailable" and state.session_connected
             and not state.sensor_error and not state.error_code and state.supported
         )

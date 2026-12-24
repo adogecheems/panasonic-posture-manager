@@ -771,6 +771,99 @@ class PipeTests(HostFixture):
 
 
 class NativePipeReadTests(unittest.TestCase):
+    def test_failed_wait_retains_io_until_reset_confirms_cancellation(self):
+        pipes, _ = self.pipes(connected=True)
+        kernel = pipes.kernel = Mock()
+        kernel.CreateEventW.return_value = 100
+        kernel.WriteFile.return_value = 0
+        kernel.WaitForSingleObject.return_value = 0xffffffff
+        kernel.GetOverlappedResult.return_value = 0
+        C.set_last_error(997)
+        with self.assertRaises(OSError):
+            pipes.write(1, {'version': 1})
+        kernel.CloseHandle.assert_not_called()
+        C.set_last_error(996)
+        self.assertFalse(pipes.reset(1))
+        kernel.CloseHandle.assert_not_called()
+        kernel.DisconnectNamedPipe.assert_not_called()
+        C.set_last_error(995)
+        self.assertTrue(pipes.reset(1))
+        kernel.CancelIoEx.assert_called_once()
+        kernel.CloseHandle.assert_called_once_with(100)
+        kernel.DisconnectNamedPipe.assert_called_once_with(1)
+
+    def test_close_confirms_io_after_a_broken_event_cannot_be_waited_on(self):
+        for terminal in (0, 995):
+            with self.subTest(terminal=terminal):
+                polls = iter((996, 996, terminal))
+                finished, closed = threading.Event(), []
+                def result(handle, overlapped, count, wait):
+                    # The event remains broken even when the write finishes.
+                    error = 6 if wait else next(polls)
+                    C.set_last_error(error)
+                    if error in (0, 995):
+                        finished.set()
+                    return int(error == 0)
+
+                done = threading.Event()
+                def close(handle):
+                    closed.append((handle, finished.is_set()))
+                    if handle == 1:
+                        done.set()
+
+                pipes, _ = self.pipes(connected=True)
+                kernel = pipes.kernel = Mock()
+                kernel.CreateEventW.return_value = 100
+                kernel.WriteFile.return_value = 0
+                kernel.WaitForSingleObject.return_value = 0xffffffff
+                kernel.GetOverlappedResult.side_effect = result
+                kernel.CloseHandle.side_effect = close
+                C.set_last_error(997)
+                with self.assertRaises(OSError):
+                    pipes.write(1, {'version': 1})
+                pipes.close(1)
+                self.assertTrue(done.wait(1))
+                self.assertEqual(closed, [(100, True), (1, True)])
+                kernel.CancelIoEx.assert_called_once()
+
+    def test_read_decodes_only_transferred_bytes_after_immediate_or_pending_io(self):
+        frame = b'{"version":1}\n'
+        def transfer(count):
+            C.cast(count, C.POINTER(C.c_uint32))[0] = len(frame)
+
+        def read(handle, buffer, size, count, overlapped):
+            buffer[:len(frame) + 1] = frame + b'x'
+            if immediate:
+                transfer(count)
+                return 1
+            C.set_last_error(997)
+            return 0
+
+        def result(handle, overlapped, count, wait):
+            if not complete:
+                C.set_last_error(996)
+                return 0
+            transfer(count)
+            return 1
+
+        for immediate in (True, False):
+            with self.subTest(immediate=immediate):
+                pipes, _ = self.pipes(connected=True, available=len(frame))
+                kernel = pipes.kernel
+                kernel.CreateEventW = Mock(return_value=100)
+                kernel.WaitForSingleObject = Mock(return_value=0)
+                kernel.ReadFile = Mock(side_effect=read)
+                kernel.GetOverlappedResult = result
+                kernel.CloseHandle = Mock()
+                complete = False
+                if not immediate:
+                    self.assertEqual(pipes.read(1), PipePoll.pending())
+                    kernel.CloseHandle.assert_not_called()
+                    complete = True
+                self.assertEqual(pipes.read(1), PipePoll.ready({'version': 1}))
+                kernel.ReadFile.assert_called_once()
+                kernel.CloseHandle.assert_called_once_with(100)
+
     def test_close_waits_off_thread_and_retains_native_buffers_until_completion(self):
         from panasonic_posture.windows.ipc.pipe import _Operation, Overlapped
         entered, release, finished = threading.Event(), threading.Event(), threading.Event()
@@ -780,7 +873,8 @@ class NativePipeReadTests(unittest.TestCase):
             def CancelIoEx(self, *args): return 1
             def GetOverlappedResult(self, handle, overlapped, transferred, wait):
                 waits.append((threading.get_ident(), wait))
-                if wait:
+                # Report incomplete once on the cleanup thread as well.
+                if wait and sum(blocking for _, blocking in waits) > 1:
                     entered.set()
                     release.wait(2)
                     return 1

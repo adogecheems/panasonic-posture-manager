@@ -456,9 +456,6 @@ class WindowsDisplay(SoftwareDisplay):
     def hold_orientation(self) -> None:
         """Observe, but do not interrupt, Windows' post-tablet direction handoff."""
 
-        if not self._adopt_native_handoff:
-            super().hold_orientation()
-            return
         state = self._read_transaction_state()
         # Field logs showed Windows overrides the rotation lock when the
         # convertible-slate metric is released, then rotates the panel to the
@@ -466,15 +463,23 @@ class WindowsDisplay(SoftwareDisplay):
         # closes that override as early as possible without touching the
         # direction, so the settled target still performs at most one visible
         # rotation through the normal apply path.
-        self._write_owned_lock(state, True)
-        state = self._read_state()
-        self._held_orientation = state
         if not self.owned:
             self.owned = self._journal_document(state)
             self._persist()
-        elif self.owned.get('written_transform') is None:
-            self.owned['original_transform'] = state.transform
-            self._persist()
+        elif self.owned.get('written_transform') is not None:
+            # The session can miss the folded generation entirely. A hold
+            # still hands direction back to Windows before taking the lock.
+            document = dict(self.owned, written_transform=None, original_transform=state.transform)
+            self.journal.save(document)
+            self.owned = document
+        self._write_owned_lock(state, True)
+        state = self._read_same_output(state)
+        self._held_orientation = state
+        if self.owned['original_transform'] != state.transform:
+            document = self.owned.copy()
+            document['original_transform'] = state.transform
+            self.journal.save(document)
+            self.owned = document
 
     def restore(self, normal: bool = False, *, release_lock: bool = False,
                 keep_journal: bool = False) -> None:
@@ -537,7 +542,7 @@ class WindowsDisplay(SoftwareDisplay):
             raise DisplayError(ErrorCode.DISPLAY_IDENTITY)
         if state.lock_supported and not self._is_locked(state):
             self._write_owned_lock(state, True)
-            state = self._read_state()
+            state = self._read_same_output(state)
         self.owned['written_transform'] = None
         self.owned.pop('pending_transform', None)
         self._persist()

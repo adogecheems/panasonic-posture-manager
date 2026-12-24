@@ -59,6 +59,19 @@ class WindowsPackagingTests(unittest.TestCase):
             path.write_bytes(b'')
         (dependencies / 'winrt/_winrt.cp313-win_amd64.pyd').write_bytes(b'runtime')
 
+    def test_unchecked_bytecode_tracks_source_edits_between_builds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'module.py'
+            installed = 'app/module.py'
+            for contents in (b'VALUE = 1', b'VALUE = 2'):
+                with self.subTest(contents=contents):
+                    source.write_bytes(contents)
+                    compiled = builder._compiled_bytecode(source, installed)
+                    self.assertEqual(compiled[8:16], importlib.util.source_hash(contents))
+            source.write_bytes(b'VALUE =')
+            with self.assertRaisesRegex(ValueError, 'cannot compile packaged source'):
+                builder._compiled_bytecode(source, installed)
+
     def test_payload_contains_resources_licenses_and_isolated_runtimes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -87,6 +100,9 @@ class WindowsPackagingTests(unittest.TestCase):
                 encoding='utf-8',
             )
             (dependencies / 'qfluentwidgets/__init__.py').write_text('', encoding='utf-8')
+            excluded = dependencies / 'qfluentwidgets/tests/test_private.py'
+            excluded.parent.mkdir()
+            excluded.write_text('ignored = True', encoding='utf-8')
             qml = dependencies / 'PyQt6/Qt6/qml/Unused/Long/Path/asset.png'
             qml.parent.mkdir(parents=True)
             qml.write_bytes(b'not part of the widget runtime')
@@ -183,6 +199,10 @@ class WindowsPackagingTests(unittest.TestCase):
             )
             self.assertIn(project_bytecode, files)
             self.assertIn(ui_bytecode, files)
+            for name in files:
+                if name.endswith('.pyc'):
+                    source = importlib.util.source_from_cache(str(Path(name)))
+                    self.assertIn(Path(source).as_posix(), files)
             compiled = files[project_bytecode]
             self.assertIsInstance(compiled, bytes)
             self.assertEqual(

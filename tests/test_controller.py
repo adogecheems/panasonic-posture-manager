@@ -309,6 +309,26 @@ class AutomaticModeTests(ControllerTestCase):
         self.assertGreater(generation, 1)
         self.assertTrue(self.controller.policy.posture_pending)
 
+    def test_release_discards_cached_tent_when_new_evidence_rules_it_out(self):
+        for reason in ("disabled", "laptop", "stand", "manual"):
+            with self.subTest(reason=reason):
+                self.reset_controller()
+                self.hold(80.0, hardware=True, seconds=0.5)
+                self.assertEqual(self.controller.hardware_release_pose, "tent")
+                if reason == "disabled":
+                    self.controller.tent_enabled = False
+                if reason == "manual":
+                    self.step(80.0, hardware=False)
+                    self.controller.set_manual(Mode.LAPTOP)
+                pitch = {"laptop": 0., "stand": 175.}.get(reason, 80.)
+                _, target = self.step(pitch, hardware=False)
+                self.assertTrue(self.controller.posture_pending)
+                self.assertEqual(target, Target())
+                self.assertIsNone(self.controller.hardware_release_pose)
+                # Re-entering the zone before settling cannot revive a stale grab.
+                self.controller.tent_enabled = True
+                self.assertEqual(self.step(80., hardware=False)[1], Target())
+
     def test_release_candidate_requires_new_valid_sensor_evidence(self):
         for kind in ("invalid", "duplicate"):
             with self.subTest(kind=kind):

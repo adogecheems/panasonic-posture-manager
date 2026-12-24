@@ -67,7 +67,6 @@ class Controller:
         self.error_detail: str | None = None
         self.hardware: bool | None = None
         self._release_pose: str | None = None
-        self._release_candidate: str | None = None
         self._release_since: float | None = None
 
     # -- derived state -------------------------------------------------------
@@ -136,6 +135,7 @@ class Controller:
 
     def reset_after_calibration(self) -> None:
         """Discard old geometry while retaining normal confirmation rules."""
+        self._clear_release_candidate()
         self.policy.reset_after_suspend(adopt_first_pose=False)
 
     def set_manual(self, mode: Mode | str) -> None:
@@ -216,9 +216,7 @@ class Controller:
         self.error_code = None
         self.error_detail = None
         self.target = Target()
-        self._release_pose = None
-        self._release_candidate = None
-        self._release_since = None
+        self._clear_release_candidate()
 
     # -- state machine -------------------------------------------------------
 
@@ -235,9 +233,7 @@ class Controller:
         if hardware is True and self.hardware is not True:
             # The physical switch has priority over every manual selection.
             self.manual = Mode.AUTO
-            self._release_pose = None
-            self._release_candidate = None
-            self._release_since = None
+            self._clear_release_candidate()
         self.hardware = hardware
         prompt_from_laptop = not self._unattended and self.manual in (Mode.AUTO, Mode.LAPTOP)
         self.policy.update(
@@ -276,10 +272,6 @@ class Controller:
             target = Target()
         else:
             target = self._software_target()
-        if hardware is False and self.policy.mode in (MODE_TENT, MODE_STAND):
-            self._release_pose = None
-            self._release_candidate = None
-            self._release_since = None
 
         if target != self.target:
             self.generation += 1
@@ -289,34 +281,29 @@ class Controller:
             self.error_detail = None
         return self.generation, self.target
 
+    def _clear_release_candidate(self) -> None:
+        self._release_pose = None
+        self._release_since = None
+
     def _advance_release_candidate(self) -> None:
-        if self.hardware is not True:
-            if self.hardware is False and self.policy.posture_pending:
-                return
-            self._release_pose = None
-            self._release_candidate = None
-            self._release_since = None
-            return
         stamp = self.policy.last_stamp
-        if not self.policy.fresh or stamp is None:
-            self._release_pose = None
-            self._release_candidate = None
-            self._release_since = None
+        if (not self.tent_enabled or self.manual != Mode.AUTO
+                or not self.policy.fresh or stamp is None
+                or (self.hardware is not True and not self.policy.posture_pending)):
+            self._clear_release_candidate()
             return
         pitch, roll, _flat = self.policy.current_geometry
-        candidate = TARGET_TENT if self.tent_enabled and in_tent_zone(pitch, roll) else None
-        if candidate is None:
-            self._release_pose = None
-            self._release_candidate = None
-            self._release_since = None
+        if not in_tent_zone(pitch, roll):
+            self._clear_release_candidate()
             return
-        if candidate != self._release_candidate:
-            self._release_pose = None
-            self._release_candidate = candidate
+        # After release, only retain a confirmed candidate while the new
+        # evidence still agrees. New candidates must pass the normal settle gate.
+        if self.hardware is not True:
+            return
+        if self._release_since is None:
             self._release_since = stamp
-            return
-        if self._release_since is not None and stamp - self._release_since >= 0.3:
-            self._release_pose = candidate
+        elif stamp - self._release_since >= 0.3:
+            self._release_pose = TARGET_TENT
 
     # -- internals -----------------------------------------------------------
 

@@ -8,7 +8,7 @@
 
 This cross-platform tool detects the posture of Let's note convertible laptops such as the Let's note QV and Let's note RZ, and automatically adjusts the built-in screen orientation on **Windows and Linux**.
 
-Like the Lenovo YOGA Book, these 2-in-1 laptops can be propped up in tent or stand posture. Their built-in hardware and software don't handle those postures correctly out of the box, so I developed this app. In tent posture, the screen automatically rotates 180°. In stand posture, tapping a text field can bring up the system’s on-screen keyboard when you need to type.
+I developed this app because these 2-in-1 laptops can sit in tent or stand posture, but their built-in hardware and software don't handle those positions correctly. In tent posture, the picture rotates 180° automatically. In stand posture, the screen stays in landscape for touch input.
 
 **Current version: 3.2.2** - [Download an installer](https://github.com/adogecheems/panasonic-posture-manager/releases)
 
@@ -27,7 +27,7 @@ The tool has been verified on the Panasonic Let's note QV8, QV9 and QV1 series. 
 | Windows 10 or 11 (64-bit) | Choose an installer language on the downloads page, double-click the installer and follow the prompts. Restart if prompted. |
 | Linux (64-bit Intel or AMD, GNOME desktop) | Download and install the package for Arch Linux, Ubuntu, Debian or Fedora. Arch Linux users can also build the package from the AUR. Sign out and back in after installation. |
 
-Linux users can also try KDE Plasma 6. Support is experimental and has yet to be verified on hardware.
+Linux users can also try KDE Plasma 6. Support is experimental and has yet to be verified on hardware. If you have several desktop options at sign-in, check the [desktop session requirements (Chinese)](MAINTENANCE.md#linux).
 
 ## Everyday use
 
@@ -36,11 +36,11 @@ The app starts at sign-in by default. Once the device is steady, the built-in sc
 | How you position the laptop | What the screen does |
 | --- | --- |
 | Laptop, keyboard facing up | Stays in normal landscape orientation |
-| Tent, propped up in an inverted V | Rotates 180°, and the system makes tablet-mode settings available |
-| Stand, keyboard facing down | Stays in landscape, and the system makes tablet-mode settings available |
+| Tent, propped up in an inverted V | Rotates 180° |
+| Stand, keyboard facing down | Stays in normal landscape orientation |
 | Tablet, screen folded all the way back | The operating system takes over automatic rotation |
 
-In tent and stand modes, Linux disables the built-in keyboard and touchpad. Windows keeps both available. When the screen is folded all the way back, the device and operating system handle input.
+In tent and stand modes, Linux disables the built-in keyboard and touchpad. Depending on your desktop settings, tapping a text field can bring up the on-screen keyboard. Windows keeps the built-in keyboard and touchpad available, and the app does not open the on-screen keyboard automatically. When the screen is folded all the way back, the device and operating system handle input.
 
 - **Choose a mode.** Under **Settings → Mode selection**, choose Automatic, Laptop, Tent or Stand. To use the device as a tablet, fold the screen all the way back.
 - **Confirm a switch.** By default, the app asks before switching from laptop to tent. Let the device settle, then click the notification body or confirm on the home page. You can change the tent and stand prompts separately under **Settings → Automatic mode**.

@@ -159,7 +159,7 @@ def _parse_profile(
     except OSError as exc:
         log.warning("skipping profile %s: cannot read: %s", path, exc)
         return None
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         log.warning("skipping profile %s: invalid JSON: %s", path, exc)
         return None
     if not isinstance(data, dict):

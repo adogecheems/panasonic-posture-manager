@@ -9,6 +9,9 @@ struct fake_panel {
 
 static struct fake_panel panels[2];
 static int panel_count;
+static int failed_panel = -1;
+static unsigned int failed_request;
+static int prop_queries, key_queries, abs_queries;
 static int fd_panel[1024];
 static char *fake_paths[] = {"panel0", "panel1"};
 static int fake_open(const char *path);
@@ -60,6 +63,8 @@ static int fake_ioctl(int fd, unsigned long request, ...) {
     va_start(args, request);
     result = va_arg(args, void *);
     va_end(args);
+    if (fd_panel[fd] == failed_panel && _IOC_NR(request) == failed_request)
+        return -1;
     memset(result, 0, size);
     switch (_IOC_NR(request)) {
     case 0x06: /* EVIOCGNAME */
@@ -72,16 +77,21 @@ static int fake_ioctl(int fd, unsigned long request, ...) {
         ((struct input_id *)result)->bustype = BUS_USB;
         break;
     case 0x09: /* EVIOCGPROP */
+        prop_queries++;
         if (panel->direct)
             set_bit(result, INPUT_PROP_DIRECT);
         break;
     case 0x21: /* EVIOCGBIT(EV_KEY) */
+        key_queries++;
         if (panel->contact)
             set_bit(result, BTN_TOUCH);
-        if (panel->keyboard)
+        if (panel->keyboard) {
             set_bit(result, KEY_A);
+            set_bit(result, KEY_Z);
+        }
         break;
     case 0x23: /* EVIOCGBIT(EV_ABS) */
+        abs_queries++;
         set_bit(result, ABS_MT_POSITION_X);
         set_bit(result, ABS_MT_POSITION_Y);
         break;
@@ -136,6 +146,73 @@ static void test_discovery(void) {
     assert(input_refresh_touchscreen(-1) == -1);
 }
 
+static void test_touchpad_requires_known_indirect_input(void) {
+    struct device_info internal = {.name = "ELAN", .phys = "i2c-ELAN",
+                                   .id.bustype = BUS_I2C};
+    int fd;
+
+    panels[0] = (struct fake_panel){1, 1, 0, 0, 1, 1};
+    fd = fake_open("panel0");
+    assert(!touchpad_candidate(fd, &internal, NULL));
+    assert(!touchpad_candidate(fd, &internal, "ELAN"));
+    failed_panel = 0;
+    failed_request = _IOC_NR(EVIOCGPROP(sizeof(unsigned long)));
+    assert(!touchpad_candidate(fd, &internal, NULL));
+    assert(!touchpad_candidate(fd, &internal, "ELAN"));
+    failed_panel = -1;
+    panels[0].direct = 0;
+    prop_queries = 0;
+    assert(touchpad_candidate(fd, &internal, NULL));
+    assert(prop_queries == 1);
+    assert(touchpad_candidate(fd, &internal, "ELAN"));
+    internal.id.bustype = BUS_USB;
+    assert(!touchpad_candidate(fd, &internal, "ELAN"));
+    close(fd);
+}
+
+static void test_keyboard_capabilities(void) {
+    struct device_info info = {.name = "Keyboard", .phys = "i8042"};
+    int fd;
+
+    panels[0] = (struct fake_panel){0, 0, 1, 0, 1, 1};
+    fd = fake_open("panel0");
+    key_queries = 0;
+    assert(keyboard_candidate(fd, &info, NULL));
+    assert(key_queries == 1);
+    failed_panel = 0;
+    failed_request = _IOC_NR(EVIOCGBIT(EV_KEY, 0));
+    assert(!keyboard_candidate(fd, &info, "Keyboard"));
+    failed_panel = -1;
+    info.id.bustype = BUS_BLUETOOTH;
+    assert(!keyboard_candidate(fd, &info, "Keyboard"));
+    close(fd);
+}
+
+static void test_touchscreen_requires_unambiguous_capabilities(void) {
+    const unsigned int queries[] = {
+        _IOC_NR(EVIOCGPROP(sizeof(unsigned long))),
+        _IOC_NR(EVIOCGBIT(EV_KEY, 0)),
+        _IOC_NR(EVIOCGBIT(EV_ABS, 0)),
+    };
+    size_t index;
+    int fd;
+
+    panels[0] = panels[1] = (struct fake_panel){1, 1, 0, 0, 1, 1};
+    panel_count = 1;
+    prop_queries = key_queries = abs_queries = 0;
+    fd = input_refresh_touchscreen(-1);
+    assert(fd >= 0);
+    assert(prop_queries == 1 && key_queries == 1 && abs_queries == 1);
+    panel_count = 2;
+    failed_panel = 1;
+    for (index = 0; index < sizeof queries / sizeof queries[0]; index++) {
+        failed_request = queries[index];
+        fd = input_refresh_touchscreen(fd);
+        assert(fd == -1);
+    }
+    failed_panel = -1;
+}
+
 static void test_contact(void) {
     int fds[2], desynchronized = 0;
     struct input_event events[4] = {0};
@@ -167,6 +244,9 @@ static void test_contact(void) {
 
 int main(void) {
     test_discovery();
+    test_keyboard_capabilities();
+    test_touchpad_requires_known_indirect_input();
+    test_touchscreen_requires_unambiguous_capabilities();
     test_contact();
     puts("touch input C tests passed");
     return 0;

@@ -1,6 +1,7 @@
 """Windows native panel selection and journalled rotation, without a desktop."""
 from dataclasses import replace
 import unittest
+from unittest import mock
 
 from panasonic_posture.windows.session.display_backend import (
     ExternalOnlyDisplay, Panel, select_external_only, select_panel, WindowsDisplay,
@@ -340,6 +341,85 @@ class WindowsDisplayTests(unittest.TestCase):
         self.assertEqual(api.lock_writes, [True])
         self.assertTrue(bool(api.current.auto_rotation & 1))
         self.assertEqual(api.current.transform, 2)
+
+    def test_steady_refresh_skips_journal_io_but_journals_a_new_rotation(self):
+        api, journal = Api(), MemoryJournal()
+        display = self.make(api, journal)
+        state = StateSnapshot(hardware=False, hardware_status=HardwareStatus.OK,
+                              target=Target(mode='tent', rotation=180))
+        display.apply(state.target)
+        api.events.clear()
+        writes = []
+        save = journal.save
+
+        def record(document):
+            save(document)
+            writes.append((journal.load(), list(api.events)))
+
+        with mock.patch.object(journal, 'save', side_effect=record):
+            for _ in range(10):
+                display.refresh(state)
+            self.assertEqual(writes, [])
+            self.assertEqual(api.events, [])
+            api.current = replace(api.current, transform=0)
+            display.refresh(state)
+        self.assertEqual(len(writes), 2)
+        self.assertEqual(writes[0][0]['pending_transform'], 2)
+        self.assertEqual(writes[0][1], [])
+        self.assertNotIn('pending_transform', writes[1][0])
+        self.assertEqual(writes[1][0]['written_transform'], 2)
+        self.assertEqual(writes[1][1], [('rotate', 2)])
+
+    def test_steady_release_hold_only_saves_a_changed_native_baseline(self):
+        api, journal = Api(), MemoryJournal()
+        display = self.make(api, journal)
+        display.apply(Target(mode='hardware'))
+        display.hold_orientation()
+        with mock.patch.object(journal, 'save', wraps=journal.save) as save:
+            display.hold_orientation()
+            save.assert_not_called()
+            api.current = replace(api.current, transform=1)
+            display.hold_orientation()
+            display.hold_orientation()
+            save.assert_called_once()
+        self.assertEqual(journal.document['original_transform'], 1)
+        self.assertEqual(api.writes, [])
+
+    def test_release_hold_rejects_replacement_panel_after_lock(self):
+        api, journal = Api(), MemoryJournal()
+        display = self.make(api, journal)
+        display.apply(Target(mode='hardware'))
+        lock = api.lock
+
+        def replace_panel(locked):
+            lock(locked)
+            api.current = replace(api.current, identity='other', transform=3)
+
+        api.lock = replace_panel
+        with self.assertRaises(DisplayError) as caught:
+            display.hold_orientation()
+        self.assertEqual(caught.exception.code, 'display-internal-monitor-changed')
+        self.assertEqual(journal.document['original_transform'], 0)
+        self.assertEqual(journal.document['spec'], ['panel-1'])
+
+    def test_joining_release_in_progress_never_rewinds_native_rotation(self):
+        for previous in (None, 'tent'):
+            with self.subTest(previous=previous):
+                api, journal = Api(), MemoryJournal()
+                display = self.make(api, journal)
+                if previous:
+                    display.apply(Target(mode=previous))
+                api.writes.clear()
+                display.hold_orientation()
+                api.current = replace(api.current, transform=1, auto_rotation=0)
+                display.hold_orientation()
+                self.assertEqual(api.writes, [])
+                self.assertEqual(journal.document['original_transform'], 1)
+                self.assertIsNone(journal.document['written_transform'])
+                self.assertTrue(api.current.auto_rotation & 1)
+                display.restore()
+                self.assertEqual(api.current.transform, 1)
+                self.assertIsNone(journal.load())
 
     def test_refresh_restores_direction_after_a_late_platform_change(self):
         api, journal = Api(), MemoryJournal()

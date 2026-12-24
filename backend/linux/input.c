@@ -46,30 +46,8 @@ static int contains_ci(const char *haystack, const char *needle) {
     return 0;
 }
 
-static int has_key(int fd, int code) {
-    unsigned char bits[(KEY_CNT + 7) / 8];
-
-    memset(bits, 0, sizeof bits);
-    if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof bits), bits) < 0)
-        return 0;
+static int has_bit(const unsigned char *bits, int code) {
     return (bits[code / 8] & (1 << (code % 8))) != 0;
-}
-
-static int has_abs(int fd, int code) {
-    unsigned char bits[(ABS_CNT + 7) / 8];
-
-    memset(bits, 0, sizeof bits);
-    if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof bits), bits) < 0)
-        return 0;
-    return (bits[code / 8] & (1 << (code % 8))) != 0;
-}
-
-static int has_prop(int fd, int prop) {
-    unsigned long bits = 0;
-
-    if (ioctl(fd, EVIOCGPROP(sizeof bits), &bits) < 0)
-        return 0;
-    return (bits & (1UL << prop)) != 0;
 }
 
 static int external_device(const struct input_id *id, const char *phys) {
@@ -116,6 +94,8 @@ static int read_device_info(int fd, struct device_info *info) {
 
 static int keyboard_candidate(int fd, const struct device_info *info,
                               const char *wanted) {
+    unsigned char keys[(KEY_CNT + 7) / 8] = {0};
+
     if (info->own || external_device(&info->id, info->phys))
         return 0;
     if (wanted != NULL) {
@@ -131,34 +111,54 @@ static int keyboard_candidate(int fd, const struct device_info *info,
             !contains_ci(info->phys, "i8042"))
             return 0;
     }
-    return has_key(fd, KEY_A) && has_key(fd, KEY_Z);
+    return ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) >= 0 &&
+           has_bit(keys, KEY_A) && has_bit(keys, KEY_Z);
 }
 
 static int touchpad_candidate(int fd, const struct device_info *info,
                               const char *wanted) {
+    unsigned long props = 0;
+    unsigned char axes[(ABS_CNT + 7) / 8] = {0};
+
     if (info->own || external_device(&info->id, info->phys))
         return 0;
-    if (wanted != NULL) {
-        if (strcmp(info->name, wanted) != 0)
-            return 0;
-    } else {
-        if (info->phys[0] == '\0')
-            return 0;
-        if (!has_prop(fd, INPUT_PROP_POINTER) &&
-            !has_prop(fd, INPUT_PROP_BUTTONPAD) &&
-            !contains_ci(info->phys, "i2c"))
-            return 0;
-    }
-    return has_abs(fd, ABS_MT_POSITION_X) &&
-           !has_prop(fd, INPUT_PROP_DIRECT);
+    if (wanted != NULL && strcmp(info->name, wanted) != 0)
+        return 0;
+    if (wanted == NULL && info->phys[0] == '\0')
+        return 0;
+    /* An unreadable property mask cannot rule out a direct touchscreen. */
+    if (ioctl(fd, EVIOCGPROP(sizeof props), &props) < 0 ||
+        (props & (1UL << INPUT_PROP_DIRECT)))
+        return 0;
+    if (wanted == NULL &&
+        !(props & ((1UL << INPUT_PROP_POINTER) | (1UL << INPUT_PROP_BUTTONPAD))) &&
+        !contains_ci(info->phys, "i2c"))
+        return 0;
+    return ioctl(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes) >= 0 &&
+           has_bit(axes, ABS_MT_POSITION_X);
 }
 
+/* Return -1 when a failed capability query leaves another panel possible. */
 static int touchscreen_candidate(int fd, const struct device_info *info) {
+    unsigned long props = 0;
+    unsigned char keys[(KEY_CNT + 7) / 8] = {0};
+    unsigned char axes[(ABS_CNT + 7) / 8] = {0};
+
     /* USB may be an integrated panel. Bus/name alone cannot establish touch
      * capability; unlike the keyboard path, accept exactly one direct panel. */
-    return !info->own && has_prop(fd, INPUT_PROP_DIRECT) &&
-           has_key(fd, BTN_TOUCH) && !has_key(fd, KEY_A) &&
-           has_abs(fd, ABS_MT_POSITION_X) && has_abs(fd, ABS_MT_POSITION_Y);
+    if (info->own)
+        return 0;
+    if (ioctl(fd, EVIOCGPROP(sizeof props), &props) < 0)
+        return -1;
+    if (!(props & (1UL << INPUT_PROP_DIRECT)))
+        return 0;
+    if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) < 0)
+        return -1;
+    if (!has_bit(keys, BTN_TOUCH) || has_bit(keys, KEY_A))
+        return 0;
+    if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes) < 0)
+        return -1;
+    return has_bit(axes, ABS_MT_POSITION_X) && has_bit(axes, ABS_MT_POSITION_Y);
 }
 
 int input_refresh_touchscreen(int current) {
@@ -173,6 +173,7 @@ int input_refresh_touchscreen(int current) {
         goto done;
     for (index = 0; index < paths.gl_pathc; index++) {
         struct device_info info;
+        int candidate;
         int fd = relay_open_event_device(paths.gl_pathv[index]);
 
         if (fd < 0) {
@@ -185,7 +186,10 @@ int input_refresh_touchscreen(int current) {
             close(fd);
             continue;
         }
-        if (touchscreen_candidate(fd, &info)) {
+        candidate = touchscreen_candidate(fd, &info);
+        if (candidate < 0) {
+            uncertain = 1;
+        } else if (candidate == 1) {
             candidates++;
             if (found < 0) {
                 found = fd;
@@ -210,7 +214,7 @@ done:
             read_device_info(current, &old_info) == 0 &&
             read_device_info(found, &new_info) == 0 &&
             memcmp(&old_info, &new_info, sizeof old_info) == 0 &&
-            touchscreen_candidate(current, &old_info)) {
+            touchscreen_candidate(current, &old_info) == 1) {
             close(found);
             return current;
         }

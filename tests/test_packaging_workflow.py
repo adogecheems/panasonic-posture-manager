@@ -73,6 +73,52 @@ class ReleaseVersionTests(unittest.TestCase):
 
 
 class DistributionPackagingTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'linux', 'Debian packaging requires Linux')
+    def test_deb_build_isolates_wheel_and_preserves_unrelated_outputs_on_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / 'packaging/linux/scripts'
+            scripts.mkdir(parents=True)
+            shutil.copyfile(ROOT / 'packaging/linux/scripts/build-deb.sh', scripts / 'build-deb.sh')
+            for name in ('Makefile', 'pyproject.toml', 'LICENSE', 'README.md'):
+                shutil.copyfile(ROOT / name, root / name)
+            (root / 'LICENSE').chmod(0o755)
+            shutil.copytree(ROOT / 'po', root / 'po')
+            existing = ('build/lib/stale.py', 'dist/windows/previous.msi',
+                        'dist/panasonic_posture_manager-1.2.3-old.whl',
+                        'src/panasonic_posture/__init__.py')
+            for name in existing:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('preserve me', encoding='utf-8')
+
+            # Stop at staging after checking the wheel chosen by the real build script.
+            commands = root / 'bin'
+            commands.mkdir()
+            (commands / 'dpkg').write_text('#!/bin/sh\necho amd64\n')
+            (commands / 'python3').write_text('''#!/bin/sh
+if [ "$1" != -m ]; then echo 1.2.3; exit 0; fi
+test "$2" = build && test -f src/panasonic_posture/__init__.py || exit 1
+test -f LICENSE && test ! -x LICENSE || exit 1
+test ! -f build/lib/stale.py || exit 1
+mkdir -p dist
+echo fresh > dist/panasonic_posture_manager-1.2.3-new.whl
+''')
+            for program in commands.iterdir():
+                program.chmod(0o755)
+            (scripts / 'stage-install-tree.sh').write_text('grep -qx fresh "$2" && exit 42\n')
+            result = subprocess.run(
+                ['bash', str(scripts / 'build-deb.sh')], cwd=root,
+                env=dict(os.environ, PATH=f"{commands}:{os.environ['PATH']}",
+                         MAKEFLAGS='', CC='true', MSG_FMT='true'),
+                text=True, capture_output=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
+            self.assertTrue(os.access(root / 'LICENSE', os.X_OK))
+            for name in existing:
+                with self.subTest(name=name):
+                    self.assertEqual((root / name).read_text(), 'preserve me')
+
     def test_staged_linux_assets_match_shared_sources(self):
         bash = shutil.which('bash')
         if bash is None and sys.platform == 'win32':

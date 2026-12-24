@@ -234,7 +234,7 @@ def _error_code_values() -> dict[str, str]:
 
 
 def _error_mapping(path: Path) -> dict[str, str]:
-    text = path.read_text(encoding="utf-8")
+    text = (REPO_ROOT / path).read_text(encoding="utf-8")
     return {
         name: _unescape(match.group("quote"), match.group("text"))
         for match in _PY_MAP_RE.finditer(text)

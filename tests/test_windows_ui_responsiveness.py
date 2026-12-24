@@ -1,6 +1,7 @@
 """UI responsiveness tuning: idle refresh cadence and lazy page construction."""
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 from panasonic_posture.model import StateSnapshot
 from panasonic_posture.windows.ipc.client import (
@@ -120,6 +121,39 @@ class WakeWatchTests(unittest.TestCase):
     def tearDown(self):
         self.app.processEvents()
 
+    def test_missing_qt_notifier_leaves_native_event_unopened(self):
+        from PyQt6 import QtCore
+        from panasonic_posture.windows.ui.wake import WakeWatch
+
+        wake, client = Mock(), Mock()
+        with patch.object(QtCore, 'QWinEventNotifier', None, create=True):
+            watch = WakeWatch(client, wake=wake)
+        self.assertIsNone(watch._notifier)
+        watch.close()
+        wake.open.assert_not_called()
+        client.refresh.assert_not_called()
+
+    def test_native_event_initialization_failure_leaves_watch_inert(self):
+        from panasonic_posture.windows.ui.wake import WakeWatch
+
+        notifier, client = Mock(), Mock()
+        with patch('panasonic_posture.windows.ui.wake.WakeEvent', side_effect=OSError):
+            watch = WakeWatch(client, notifier_factory=notifier)
+        self.assertIsNone(watch._notifier)
+        watch.close()
+        notifier.assert_not_called()
+        client.refresh.assert_not_called()
+
+    def test_notifier_failure_closes_open_event_once(self):
+        from panasonic_posture.windows.ui.wake import WakeWatch
+
+        wake = Mock(handle=7)
+        watch = WakeWatch(Mock(), wake=wake, notifier_factory=Mock(side_effect=OSError))
+        wake.open.assert_called_once_with()
+        wake.close.assert_called_once_with()
+        watch.close()
+        wake.close.assert_called_once_with()
+
     def test_watch_refreshes_on_publication_and_closes(self):
         from panasonic_posture.windows.ui.wake import WakeWatch
 
@@ -188,9 +222,12 @@ class WakeWatchTests(unittest.TestCase):
             def refresh(self):
                 raise AssertionError('inert watch must not refresh')
 
-        watch = WakeWatch(FakeClient(), wake=MissingWake())
+        wake, notifier = MissingWake(), Mock()
+        watch = WakeWatch(FakeClient(), wake=wake, notifier_factory=notifier)
         self.assertIsNone(watch._notifier)
         watch.close()
+        self.assertTrue(wake.closed)
+        notifier.assert_not_called()
 
     def test_real_notifier_receives_publication(self):
         from PyQt6.QtCore import QEventLoop, QTimer

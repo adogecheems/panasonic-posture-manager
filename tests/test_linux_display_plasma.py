@@ -106,6 +106,22 @@ class ParseTests(unittest.TestCase):
         self.assertIsNone(output.auto_rotate)
         self.assertFalse(output.auto_rotate_supported)
 
+    def test_unknown_policy_cannot_confirm_a_lock_on_the_selected_output(self):
+        missing = json.loads(ctl_json())
+        missing[0].pop("autoRotate")
+        for parser, payload in (
+            (parse_doctor_json, doctor_json(policy=3)),
+            (parse_doctor_json, doctor_json(policy=None)),
+            (parse_kscreenctl_json, ctl_json(policy=True)),
+            (parse_kscreenctl_json, ctl_json(policy="unknown")),
+            (parse_kscreenctl_json, json.dumps(missing)),
+        ):
+            with self.subTest(payload=payload):
+                with self.assertRaises(DisplayError) as caught:
+                    parser(payload)
+                self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_LOCK)
+                self.assertEqual(parser(payload, "HDMI-1").name, "HDMI-1")
+
     def test_flipped_rotation_is_not_treated_as_plain_rotation(self):
         with self.assertRaises(DisplayError) as caught:
             parse_kscreenctl_json(ctl_json(rotation="flipped180"))
@@ -216,6 +232,41 @@ class PlasmaTransactionTests(unittest.TestCase):
 
     def display(self, command, **environ):
         return PlasmaDisplay(command, self.journal, lambda text: text, sleep=lambda _s: None, environ=environ)
+
+    def test_unknown_initial_policy_prevents_writes_and_journaling(self):
+        command = FakePlasmaCommand(transform=1, policy="unknown")
+        display = self.display(command)
+        with self.assertRaises(DisplayError) as caught:
+            display.apply(Target(mode="tent"))
+        self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_LOCK)
+        self.assertEqual(command.calls, [])
+        self.assertIsNone(self.journal.load())
+
+    def test_unknown_lock_readback_preserves_original_policy_for_recovery(self):
+        command = FakePlasmaCommand(transform=1, policy="always")
+        display = self.display(command)
+        query = command.query
+
+        def read_policy():
+            outputs = json.loads(query())
+            if command.calls:
+                outputs[0]["autoRotate"] = "unknown"
+            return json.dumps(outputs)
+
+        with patch.object(command, "query", read_policy):
+            with self.assertRaises(DisplayError) as caught:
+                display.apply(Target(mode="tent"))
+        self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_LOCK)
+        self.assertEqual(command.calls, [("policy", "eDP-1", "never")])
+        document = self.journal.load()
+        self.assertEqual(document["original_policy"], "always")
+        self.assertIsNone(document["written_lock"])
+        self.assertIs(document["pending_lock"], True)
+
+        display.restore()
+        self.assertEqual(command.policy, "always")
+        self.assertEqual(command.transform, 1)
+        self.assertIsNone(self.journal.load())
 
     def test_hold_corrects_native_reset_and_hardware_reentry_releases_it(self):
         command = FakePlasmaCommand(transform=2, policy="in-tablet-mode")

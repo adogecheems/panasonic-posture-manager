@@ -221,6 +221,44 @@ class MountMatrixTests(unittest.TestCase):
 
 
 class AccelSessionTests(unittest.TestCase):
+    def test_queued_scans_publish_only_the_latest_pose(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            device = make_device(tmp, indices={"x": 2, "y": 0, "z": 1}, scale="0.5")
+            write(device / "scan_elements" / "in_temp_en", 0)
+            reader, writer = os.pipe()
+            accel = iio.Accel(threading.Event(), root=tmp, open_device=lambda _: reader)
+            with accel, os.fdopen(writer, "wb", buffering=0) as stream:
+                # Simulate a full buffer between two reads of the slower manager.
+                stream.write(
+                    struct.pack("<hhh", 0, 20, 0) * 63 + struct.pack("<hhh", 20, 0, -2)
+                )
+                samples = iter(accel)
+                self.assertEqual(next(samples), (-1.0, 10.0, 0.0))
+                stream.write(struct.pack("<hhh", 0, -20, 0))
+                self.assertEqual(next(samples), (0.0, 0.0, -10.0))
+
+    def test_incomplete_batch_does_not_publish_a_stale_or_misaligned_scan(self):
+        for data in (b"", b"\x01", struct.pack("<hhh", 1, 2, 3) + b"\x00"):
+            with self.subTest(size=len(data)), tempfile.TemporaryDirectory() as tmp:
+                make_device(tmp)
+                reader, writer = os.pipe()
+                accel = iio.Accel(threading.Event(), root=tmp, open_device=lambda _: reader)
+                with os.fdopen(writer, "wb") as stream:
+                    stream.write(data)
+                with accel, self.assertRaises(iio.Unavailable):
+                    next(iter(accel))
+
+    def test_extra_enabled_scan_channel_cannot_be_mistaken_for_more_frames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            device = make_device(tmp)
+            write(device / "scan_elements" / "in_temp_en", 1)
+            opener = mock.Mock(side_effect=AssertionError("unexpected device open"))
+            accel = iio.Accel(threading.Event(), root=tmp, open_device=opener)
+            with self.assertRaises(iio.Unavailable):
+                accel.setup()
+            self.assertEqual((device / "buffer" / "enable").read_text().strip(), "0")
+            self.assertEqual((device / "scan_elements" / "in_temp_en").read_text().strip(), "1")
+
     def test_reads_aligned_mixed_width_scan(self):
         with tempfile.TemporaryDirectory() as tmp:
             make_device(tmp, scale="1", types={"x": "le:s16/16>>0", "y": "be:s32/32>>0",

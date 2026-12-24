@@ -28,6 +28,7 @@ DEFAULT_ACCEL_NAME = "accel_3d"
 SAMPLE_WAIT_SECONDS = 0.5
 
 _AXES = ("x", "y", "z")
+_BUFFER_LENGTH = 64
 ByteOrder = Literal["little", "big"]
 _TYPE = re.compile(
     r"^(?:(?P<endian>le|be):)?(?P<sign>[su])(?P<bits>\d+)/(?P<storage>\d+)"
@@ -368,6 +369,14 @@ class Accel:
         if _optional_text(device / "buffer" / "enable") == "1":
             raise Unavailable(f"{self.name} buffer is already enabled")
 
+        # A wider scan could look like multiple complete XYZ frames. Leave
+        # other channels untouched and let sysfs handle that configuration.
+        managed = {f"in_accel_{axis}_en" for axis in _AXES} | {"in_timestamp_en"}
+        for channel in (device / "scan_elements").iterdir():
+            if channel.name.endswith("_en") and channel.name not in managed:
+                if _read_text(channel).strip() != "0":
+                    raise Unavailable(f"unexpected IIO scan channel {channel.name}")
+
         self.saved = {
             "buffer/length": _optional_text(device / "buffer" / "length"),
             "buffer/watermark": _optional_text(device / "buffer" / "watermark"),
@@ -386,7 +395,7 @@ class Accel:
             _write_text(device / "scan_elements" / f"in_accel_{axis}_en", 1)
         _write_text(device / "scan_elements" / "in_timestamp_en", 0)
         _write_text(device / "trigger" / "current_trigger", trigger_name)
-        _write_text(device / "buffer" / "length", 64)
+        _write_text(device / "buffer" / "length", _BUFFER_LENGTH)
         _write_text(device / "buffer" / "watermark", 1)
         _write_text(device / "buffer" / "enable", 1)
         self.fd = self._open_device(f"/dev/iio:device{index}")
@@ -460,14 +469,16 @@ class Accel:
                     if time.monotonic() - last_sample >= IIO_NO_SAMPLE_SECONDS:
                         raise Unavailable(f"{self.name} produced no samples")
                     continue
-                data = os.read(self.fd, sample_size)
-                if len(data) != sample_size:
+                # The manager reads at most 20 times per second. Consume one
+                # buffer per turn so queued poses don't get fresh timestamps.
+                data = os.read(self.fd, sample_size * _BUFFER_LENGTH)
+                if not data or len(data) % sample_size:
                     raise Unavailable(
-                        f"{self.name} returned a {len(data)} byte sample, "
-                        f"expected {sample_size}"
+                        f"{self.name} returned {len(data)} bytes, "
+                        f"expected whole {sample_size}-byte scans"
                     )
                 last_sample = time.monotonic()
-                values = decode_sample(data, self.types)
+                values = decode_sample(data[-sample_size:], self.types)
                 by_axis = dict(zip(self.axes, values, strict=True))
                 raw = [
                     (by_axis[axis] + self.offset) * self.scale for axis in _AXES

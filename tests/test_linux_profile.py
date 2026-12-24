@@ -273,6 +273,16 @@ class StrictValidationTests(unittest.TestCase):
         for data in ([1, 2, 3], "text", 5, True):
             self.load_single(data)
 
+    def test_unrepresentable_profile_does_not_stop_discovery(self):
+        for raw in (b"[" * 20000 + b"0" + b"]" * 20000,
+                    json.dumps(matching_profile(mount_matrix=[10**400] + [0] * 8)).encode()):
+            with self.subTest(size=len(raw)), tempfile.TemporaryDirectory() as tmp:
+                write_json(tmp, "bad.json", None, raw=raw)
+                write_json(tmp, "good.json", matching_profile("good"))
+                with self.assertLogs(LOGGER, level="WARNING"):
+                    profile = load_profile(("Panasonic Corporation", "CUSTOM-1"), [tmp])
+                self.assertEqual(profile.id, "good")
+
     def test_invalid_match_type_is_rejected(self):
         self.load_single({"id": "bad", "match": [1, 2]})
         self.load_single({"id": "bad", "match": 5})

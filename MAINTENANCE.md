@@ -42,7 +42,13 @@ systemctl --user restart panasonic-posture-manager-session.service
 
 ## 排查
 
+校准失败时，先确认物理开关明确报告已展开，再将底座平放并静置约两秒。校准只接受最近两秒内的稳定重力读数。折叠、开关读数丢失、挂起或恢复后需要重新收集样本。
+
+设置无法保存时，检查服务日志和设置文件所在目录的读写权限。Linux 使用 `/var/lib/panasonic-posture-manager/settings.json`，Windows 使用下文的受保护目录。损坏的文件会保留为 `settings.json.corrupt-*`。如果读取或隔离失败，服务只在内存中使用默认值并拒绝覆盖原件。先备份原件并排除存储或权限故障，再重新启动服务加载设置。不要放宽目录访问权限。
+
 ### Linux
+
+在登录界面选择 GNOME 或 KDE Plasma 6 的 Wayland 会话。登录后可用 `echo "$XDG_SESSION_TYPE"` 确认输出为 `wayland`。仅支持 x86_64。若 Plasma 报旋转锁错误，请检查 KScreen 返回的内屏自动旋转策略。内屏声明支持自动旋转却没有返回可识别的策略时，应用无法确认写入，需保留未完成的显示恢复记录。
 
 排查触摸亮屏时，先区分熄屏和系统挂起。帐篷、支架复用输入接管进程。笔记本和物理平板在姿态已应用、传感器和物理开关正常且会话就绪时启用独立的 `relay --touch-only`，只读观察唯一直接触摸屏，不抓取键盘、触控板或折叠开关。监听失败时保留原姿态，稍后重试。检查服务日志中的监听进程错误，并分别验证直接折叠、从帐篷折叠和展开后的触摸亮屏与键盘输入。发出 `KEY_WAKEUP` 不代表桌面已点亮屏幕。挂起时释放监听，不配置硬件唤醒。
 
@@ -108,6 +114,7 @@ Get-Content "$env:ProgramData\PanasonicPostureManager\Logs\hardware-service.log"
 | 软件姿态写入失败 | 检查服务是否能读写 `HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl` 下的 `ConvertibleSlateMode`（DWORD，0 为平板，1 为笔记本）。服务先保存 `%ProgramData%\PanasonicPostureManager\State\registry-slate.json`，再赋值并回读。保留未完成的恢复记录，恢复物理准入后由服务重试。 |
 | 平板姿态下内置键盘不能唤醒，但电源键可以 | 短按电源键唤醒并确认能否正常打字。若熄屏期间已展开为笔记本仍不能用键盘唤醒，不应仅归因于折叠时的输入限制。应用的 Windows 输入端口不禁用键盘，也不配置键盘唤醒；已知熄屏且会话仍有资格时，姿态和显示交接继续执行。实际睡眠时应另查系统唤醒路径。微软的 [Modern Standby 唤醒来源说明](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/modern-standby-wake-sources)区分处理器唤醒与屏幕点亮。 |
 | 锁屏后方向变化 | 已运行的会话会切回自动模式并继续调整方向。服务刚重启时，先解锁以启动桌面会话。 |
+| 平板展开后屏幕方向迟迟未稳定 | 展开后最多等待两秒，期间只补旋转锁。若仍无稳定姿态，会话交还显示控制，待目标稳定后再应用。检查服务与会话日志中物理开关、姿态目标和显示回执的先后顺序。 |
 
 检测偏好与校准位于 `%ProgramData%\PanasonicPostureManager\State\settings.json`，由服务写入。外观设置和显示日志位于当前用户的 `%LOCALAPPDATA%\PanasonicPostureManager`。排查恢复失败时保留恢复记录和日志。
 

@@ -137,10 +137,8 @@ def _select_output(
         supported = (
             "auto-rotate" in capabilities
             if capabilities_present
-            else raw_policy is not None
+            else "autoRotate" in item or "autoRotatePolicy" in item
         )
-        if supported and policy is None:
-            policy = "never"
         if not supported:
             policy = None
         active.append(
@@ -159,18 +157,24 @@ def _select_output(
 
     if forced_output:
         matches = [output for output, _item in active if output.name == forced_output]
-        if len(matches) == 1:
-            return matches[0]
-        raise DisplayError(ErrorCode.DISPLAY_IDENTITY, "requested-output-not-active")
+        if len(matches) != 1:
+            raise DisplayError(ErrorCode.DISPLAY_IDENTITY, "requested-output-not-active")
+    else:
+        matches = [
+            output for output, item in active
+            if builtin_types(item) or _INTERNAL_NAME.match(output.name)
+        ]
+        if not matches:
+            raise DisplayError(ErrorCode.DISPLAY_IDENTITY, "internal-monitor-not-found")
+        if len(matches) > 1:
+            raise DisplayError(ErrorCode.DISPLAY_IDENTITY, "internal-monitor-not-unique")
 
-    internal = [
-        output for output, item in active if builtin_types(item) or _INTERNAL_NAME.match(output.name)
-    ]
-    if len(internal) == 1:
-        return internal[0]
-    if len(internal) > 1:
-        raise DisplayError(ErrorCode.DISPLAY_IDENTITY, "internal-monitor-not-unique")
-    raise DisplayError(ErrorCode.DISPLAY_IDENTITY, "internal-monitor-not-found")
+    output = matches[0]
+    # Only the selected panel's policy is journaled and verified. Guessing
+    # "never" here would falsely confirm a lock and lose the user's setting.
+    if output.auto_rotate_supported and output.auto_rotate is None:
+        raise DisplayError(ErrorCode.DISPLAY_LOCK, "orientation-lock-unavailable")
+    return output
 
 
 def _doctor_builtin(item: dict) -> bool:
@@ -410,7 +414,10 @@ class PlasmaDisplay(SoftwareDisplay):
                 self._sleep(delay)
             try:
                 current = self._output_state(self.command.query(), state.identity[0])
-            except DisplayError:
+            except DisplayError as error:
+                if error.code == ErrorCode.DISPLAY_LOCK:
+                    # Do not repeat a write while ownership cannot be verified.
+                    raise
                 return False
             if current.identity != state.identity:
                 return False

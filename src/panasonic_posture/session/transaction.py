@@ -84,6 +84,14 @@ class SoftwareDisplay:
     def _read_restore_state(self, identity: tuple[str, ...]) -> DisplayState:
         return self._read_state()
 
+    def _read_same_output(self, previous: DisplayState) -> DisplayState:
+        current = self._read_state()
+        if current.identity != previous.identity:
+            raise DisplayError(
+                ErrorCode.DISPLAY_IDENTITY, "internal-monitor-identity-changed"
+            )
+        return current
+
     def _read_global_lock(self) -> bool | str:
         raise NotImplementedError
 
@@ -157,30 +165,15 @@ class SoftwareDisplay:
             # Native tablet rotation can finish while the lock is being set.
             # Even a seemingly redundant target must use a post-lock snapshot
             # before claiming its direction as successfully applied.
-            current = self._read_state()
-            if current.identity != state.identity:
-                raise DisplayError(
-                    ErrorCode.DISPLAY_IDENTITY, "internal-monitor-identity-changed"
-                )
-            state = current
+            state = self._read_same_output(state)
             shell_mode = self._desired_shell_mode(mode)
             if state.shell_mode_supported and shell_mode is not None:
                 self._write_owned_shell_mode(state, shell_mode)
-                current = self._read_state()
-                if current.identity != state.identity:
-                    raise DisplayError(
-                        ErrorCode.DISPLAY_IDENTITY,
-                        "internal-monitor-identity-changed",
-                    )
-                state = current
+                state = self._read_same_output(state)
             self._write_owned_rotation(state, transform)
             if self._releases_rotation_lock(mode) and state.lock_supported:
                 # Release automatic rotation only after landscape is stable.
-                current = self._read_state()
-                if current.identity != state.identity:
-                    raise DisplayError(
-                        ErrorCode.DISPLAY_IDENTITY, "internal-monitor-identity-changed"
-                    )
+                current = self._read_same_output(state)
                 self._write_owned_lock(current, False)
             if mode == "laptop" and self.owned["original_transform"] != transform:
                 # A verified laptop direction is the native desktop baseline.
@@ -212,11 +205,11 @@ class SoftwareDisplay:
             # desktop/tablet transition can itself reset orientation.
             if state.lock_supported and not self._is_locked(state):
                 self._write_owned_lock(state, True)
-                state = self._read_state()
+                state = self._read_same_output(state)
             shell_mode = self._desired_shell_mode("tablet")
             if state.shell_mode_supported and shell_mode is not None:
                 self._write_owned_shell_mode(state, shell_mode)
-                state = self._read_state()
+                state = self._read_same_output(state)
             # Relinquish rotation before unlocking: a crash after the desktop
             # takes over must not restore a coincidentally matching direction.
             self.owned["written_transform"] = None
@@ -252,11 +245,7 @@ class SoftwareDisplay:
                     self.owned["original_transform"] = state.transform
                     self._persist()
             self._write_owned_lock(state, True)
-            current = self._read_state()
-            if current.identity != held.identity:
-                raise DisplayError(
-                    ErrorCode.DISPLAY_IDENTITY, "internal-monitor-identity-changed"
-                )
+            current = self._read_same_output(held)
             # A desktop mode transition may reset rotation despite its lock.
             # Correct only within the runtime's bounded, healthy hold window.
             if current.transform != held.transform:
@@ -392,6 +381,10 @@ class SoftwareDisplay:
     # -- rotation and lock ownership --------------------------------------
 
     def _write_owned_rotation(self, state: DisplayState, transform: int) -> None:
+        # A periodic read-back of an already journaled direction needs no
+        # disk write. A platform override still requires both journal saves.
+        if state.transform == transform and self.owned.get("written_transform") == transform:
+            return
         if state.transform != transform:
             # Recovery must recognize both sides until read-back succeeds.
             self.owned["pending_transform"] = transform

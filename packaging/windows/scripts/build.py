@@ -8,7 +8,6 @@ supported Windows packages.
 """
 import argparse
 import fnmatch
-from functools import lru_cache
 import hashlib
 import importlib.util
 import json
@@ -52,7 +51,6 @@ def _application_display_name() -> str:
 APPLICATION_DISPLAY_NAME = _application_display_name()
 
 
-@lru_cache(maxsize=None)
 def _compiled_bytecode(source: Path, installed_name: str) -> bytes:
     """Return deterministic hash-based bytecode for one shipped source file."""
     with tempfile.NamedTemporaryFile(suffix='.pyc', delete=False) as temporary:
@@ -91,21 +89,6 @@ def _missing_pywin32_files(dependencies: Path) -> list[str]:
         if not any(path.is_file() for path in dlls.glob(pattern)):
             missing.append(f'pywin32_system32/{pattern}')
     return missing
-
-
-def _add_bytecode_tree(
-    files: dict[str, Path | bytes],
-    source: Path,
-    prefix: str,
-    excluded_top_level: frozenset[str] = frozenset(),
-) -> None:
-    """Precompile selected pure-Python trees for read-only installations."""
-    for path in sorted(source.rglob('*.py')):
-        relative = path.relative_to(source)
-        if '__pycache__' in path.parts or relative.parts[0] in excluded_top_level:
-            continue
-        installed = f'{prefix}/{relative.as_posix()}'
-        files[_bytecode_name(installed)] = _compiled_bytecode(path, installed)
 
 
 def application_files(runtime: Path, dependencies: Path) -> dict[str, Path | bytes]:
@@ -167,16 +150,19 @@ def application_files(runtime: Path, dependencies: Path) -> dict[str, Path | byt
         'app/panasonic_posture',
         ('__pycache__', '*.pyc', 'linux'),
     )
-    _add_bytecode_tree(
-        files,
-        ROOT / 'src/panasonic_posture',
-        'app/panasonic_posture',
-        excluded_top_level=frozenset({'linux'}),
+    # Unchecked bytecode must match this build's selected sources. A second
+    # directory walk would also compile excluded test and example modules.
+    compiled_prefixes = (
+        'app/panasonic_posture/',
+        *(f'runtime/Lib/site-packages/{package}/' for package in
+          ('darkdetect', 'qfluentwidgets', 'qframelesswindow', 'winrt')),
     )
-    for package in ('darkdetect', 'qfluentwidgets', 'qframelesswindow', 'winrt'):
-        source = dependencies / package
-        if source.is_dir():
-            _add_bytecode_tree(files, source, f'runtime/Lib/site-packages/{package}')
+    files.update({
+        _bytecode_name(name): _compiled_bytecode(path, name)
+        for name, path in files.items()
+        if name.endswith('.py') and name.startswith(compiled_prefixes)
+        and isinstance(path, Path)
+    })
     # Installer artwork belongs to WiX, not the installed application payload.
     for category in ('icons', 'branding', 'postures'):
         add_tree(ROOT / 'data/assets/common' / category, f'data/assets/{category}')

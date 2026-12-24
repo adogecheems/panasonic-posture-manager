@@ -16,6 +16,7 @@ from panasonic_posture.model import (
     Pose,
     SensorReading,
     Target,
+    dumps_state,
 )
 from panasonic_posture.contracts import ErrorCode, LEASE_SECONDS
 from panasonic_posture.service.engine import Engine, ServiceError, guard
@@ -422,6 +423,29 @@ class SessionContextTests(EngineTestCase):
 
 
 class StateSnapshotTests(EngineTestCase):
+    def test_only_changes_to_published_fields_require_serialization(self):
+        engine = self.make()
+        self.tick(engine)
+        original = engine.state_json()
+        self.listener.reset_mock()
+        with mock.patch("panasonic_posture.service.engine.dumps_state", wraps=dumps_state) as dump:
+            for _ in range(3):
+                self.tick(engine)
+                self.assertEqual(engine.state_json(), original)
+            # Readiness alone is diagnostic while there is no pending posture.
+            self.sensor._reading = SensorReading((0., 0., -9.81), self.boot.value)
+            self.tick(engine)
+            self.assertTrue(engine.state.sensor_info.ready)
+            self.assertEqual(engine.state_json(), original)
+            self.listener.assert_not_called()
+            dump.assert_not_called()
+
+            self.hardware = True
+            self.tick(engine)
+            self.assertEqual(json.loads(engine.state_json()), engine.state.to_dict())
+            dump.assert_called_once()
+            self.listener.assert_called_once_with(engine.state)
+
     def test_posture_wait_is_not_published_without_healthy_service_evidence(self):
         engine = self.make()
         self.controller.policy.posture_pending = True
@@ -1661,6 +1685,39 @@ class SensorCalibrationTests(EngineTestCase):
         with self.assertRaises(ServiceError) as caught:
             engine.calibrate_sensor()
         self.assertEqual(caught.exception.code, ErrorCode.CALIBRATION_NOT_READY)
+
+    def test_calibration_requires_a_fresh_run_after_fold_switch_loss_or_resume(self):
+        for boundary in ("fold", "unknown", "resume"):
+            with self.subTest(boundary=boundary):
+                self.hardware = False
+                self.hardware_status = HardwareStatus.OK
+                engine = self.make()
+                self.feed(engine, (0., 0., -9.8))
+                if boundary == "resume":
+                    engine.sleep_event(True)
+                    engine.sleep_event(False)
+                else:
+                    self.hardware = True if boundary == "fold" else None
+                    if self.hardware is None:
+                        self.hardware_status = HardwareStatus.READ_ERROR
+                    self.feed(engine, (0., 0., -9.8), start=1000.3)
+                    with self.assertRaises(ServiceError) as caught:
+                        engine.calibrate_sensor()
+                    self.assertEqual(caught.exception.code, ErrorCode.CALIBRATION_NOT_READY)
+                self.hardware, self.hardware_status = False, HardwareStatus.OK
+                self.feed(engine, (0., 0., -9.8), count=1, start=1000.6)
+                with self.assertRaises(ServiceError) as caught:
+                    engine.calibrate_sensor()
+                self.assertEqual(caught.exception.code, ErrorCode.CALIBRATION_NOT_READY)
+                self.feed(engine, (0., 0., -9.8), count=2, start=1000.7)
+                self.assertTrue(engine.calibrate_sensor())
+
+    def test_future_sample_cannot_block_subsequent_calibration(self):
+        engine = self.make()
+        self.sensor._reading = SensorReading((0., 0., -9.8), self.boot.value + 100.)
+        self.tick(engine)
+        self.feed(engine, (0., 0., -9.8))
+        self.assertTrue(engine.calibrate_sensor())
 
     def test_settings_failure_keeps_previous_calibration(self):
         engine = self.make()

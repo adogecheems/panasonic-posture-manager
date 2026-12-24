@@ -3,6 +3,7 @@ import ctypes as C
 from dataclasses import dataclass
 from enum import Enum
 import threading
+import time
 
 from panasonic_posture.windows.ipc.frames import MAX_FRAME, ProtocolError, decode, encode
 from panasonic_posture.windows.common.security import (
@@ -24,6 +25,8 @@ PIPE_READMODE_MESSAGE = 2
 PIPE_REJECT_REMOTE_CLIENTS = 8
 FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000
 FILE_FLAG_OVERLAPPED = 0x40000000
+ERROR_OPERATION_ABORTED = 995
+ERROR_IO_INCOMPLETE = 996
 ERROR_IO_PENDING = 997
 WAIT_OBJECT_0 = 0
 WAIT_TIMEOUT = 258
@@ -189,13 +192,14 @@ class NativePipes:
         if result == WAIT_TIMEOUT:
             return PipePoll.pending(), None
         if result != WAIT_OBJECT_0:
-            self._discard(handle, kind)
+            # A failed wait says nothing about the I/O itself. Keep the
+            # OVERLAPPED and buffer alive for reset() or close() to cancel.
             raise OSError('hardware pipe wait failed')
         transfer = U32()
         if not self.kernel.GetOverlappedResult(
                 handle, C.byref(operation.overlapped), C.byref(transfer), False):
             error = C.get_last_error()
-            if error == ERROR_IO_PENDING:
+            if error in (ERROR_IO_INCOMPLETE, ERROR_IO_PENDING):
                 return PipePoll.pending(), None
             self._discard(handle, kind)
             raise OSError(error, 'hardware pipe operation failed')
@@ -221,17 +225,8 @@ class NativePipes:
         return PipePoll.ready(True) if result.state is PipeState.READY else result
 
     def read(self, handle: int) -> PipePoll:
-        operation = self._operation(handle, 'read')
-        if operation is not None:
-            result, operation = self._poll_operation(handle, 'read')
-            if result.state is not PipeState.READY:
-                return result
-            if operation is None or operation.buffer is None:
-                raise ProtocolError('hardware read operation was lost')
-            size_value = int(result.value)
-            if not size_value:
-                raise ProtocolError('empty hardware message')
-            return PipePoll.ready(decode(bytes(operation.buffer.raw[:size_value])))
+        if self._operation(handle, 'read') is not None:
+            return self._poll_read(handle)
         available = U32()
         if not self.kernel.PeekNamedPipe(
                 handle, None, 0, None, C.byref(available), None):
@@ -257,6 +252,9 @@ class NativePipes:
                 raise OSError(error, 'hardware pipe disconnected')
         else:
             operation.immediate = size.value
+        return self._poll_read(handle)
+
+    def _poll_read(self, handle: int) -> PipePoll:
         result, completed = self._poll_operation(handle, 'read')
         if result.state is PipeState.PENDING:
             return result
@@ -265,8 +263,9 @@ class NativePipes:
         size_value = int(result.value)
         if not size_value:
             raise ProtocolError('empty hardware message')
-        data = bytes(completed.buffer.raw[:size_value])
-        return PipePoll.ready(decode(data))
+        # Slicing the ctypes buffer directly avoids copying all MAX_FRAME
+        # bytes for each small request and reply.
+        return PipePoll.ready(decode(completed.buffer[:size_value]))
 
     def write(self, handle: int, value: dict) -> PipePoll:
         operation = self._operation(handle, 'write')
@@ -308,8 +307,23 @@ class NativePipes:
         self.kernel.CloseHandle(handle)
 
     def _finish_close(self, handle: int) -> None:
-        self._cancel_operations(handle, wait=True)
+        while not self._cancel_operations(handle, wait=True):
+            time.sleep(.01)
         self.kernel.CloseHandle(handle)
+
+    def _cancellation_complete(self, handle: int, operation: _Operation, *, wait: bool) -> bool:
+        transfer = U32()
+        overlapped = C.byref(operation.overlapped)
+        if wait:
+            if self.kernel.GetOverlappedResult(handle, overlapped, C.byref(transfer), True):
+                return True
+            if C.get_last_error() == ERROR_OPERATION_ABORTED:
+                return True
+            # A broken event can fail the wait before cancellation completes.
+            # Check the I/O itself without depending on that event.
+        if self.kernel.GetOverlappedResult(handle, overlapped, C.byref(transfer), False):
+            return True
+        return C.get_last_error() not in (ERROR_IO_INCOMPLETE, ERROR_IO_PENDING)
 
     def _cancel_operations(self, handle: int, *, wait: bool = False) -> bool:
         with self._lock:
@@ -324,12 +338,9 @@ class NativePipes:
                 if not operation.cancelling:
                     operation.cancelling = True
                     self.kernel.CancelIoEx(handle, C.byref(operation.overlapped))
-                transfer = U32()
-                if not self.kernel.GetOverlappedResult(
-                        handle, C.byref(operation.overlapped), C.byref(transfer), wait):
-                    if C.get_last_error() in (996, ERROR_IO_PENDING):
-                        complete = False
-                        continue
+                if not self._cancellation_complete(handle, operation, wait=wait):
+                    complete = False
+                    continue
             self._discard(handle, kind)
         return complete
 

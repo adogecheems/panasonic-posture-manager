@@ -284,6 +284,53 @@ class HardwareHandoffTests(unittest.TestCase):
         self.addCleanup(runtime.close)
         return events, runtime, current
 
+    def test_deferred_release_has_one_deadline_even_when_posture_never_settles(self):
+        state = StateSnapshot(
+            instance='fixture', generation=1, session_connected=True,
+            hardware=False, hardware_status=HardwareStatus.OK, posture_pending=True,
+        )
+        events, runtime, current = self.make_runtime(state)
+        runtime.tick(0.)
+        runtime.tick(1.9)
+        self.assertEqual(events.count(('hold',)), 2)
+        self.assertNotIn(('apply', 'unavailable'), events)
+
+        for now in (2., 2.1, 4.2, 7.):
+            runtime.tick(now)
+        self.assertEqual(events.count(('hold',)), 2)
+        self.assertEqual(events.count(('apply', 'unavailable')), 1)
+        self.assertFalse(runtime.ready)
+        self.assertFalse(any(e[2] for e in events if e[0] == 'feedback'))
+
+        current[0] = replace(state, generation=2, posture_pending=False, target=Target(mode='stand'))
+        runtime.tick(7.1)
+        self.assertEqual(events[-2:], [('apply', 'stand'), ('feedback', 2, True)])
+
+    def test_brief_switch_read_failure_does_not_shorten_or_extend_release(self):
+        state = StateSnapshot(
+            instance='fixture', generation=1, session_connected=True,
+            hardware=False, hardware_status=HardwareStatus.OK, posture_pending=True,
+        )
+        events, runtime, current = self.make_runtime(state)
+        runtime.tick(0.)
+        current[0] = replace(state, hardware=None, hardware_status=HardwareStatus.READ_ERROR,
+                             posture_pending=False)
+        runtime.tick(1.)
+        self.assertNotIn(('apply', 'unavailable'), events)
+        current[0] = state
+        runtime.tick(1.9)
+        runtime.tick(2.)
+        self.assertEqual(events.count(('apply', 'unavailable')), 1)
+
+        current[0] = replace(state, generation=2, hardware=True, posture_pending=False,
+                             target=Target(mode='hardware'))
+        runtime.tick(2.1)
+        current[0] = replace(state, generation=3)
+        runtime.tick(2.2)
+        self.assertEqual(events[-1], ('hold',))
+        runtime.tick(4.21)
+        self.assertEqual(events.count(('apply', 'unavailable')), 2)
+
     def test_windows_release_holds_across_the_settled_target_generation(self):
         state = StateSnapshot(
             instance='fixture',

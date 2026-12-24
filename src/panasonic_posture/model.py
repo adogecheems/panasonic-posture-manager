@@ -136,7 +136,7 @@ class SensorReading:
     def valid(self) -> bool:
         if self.vector is None or self.stamp is None or len(self.vector) != 3:
             return False
-        return all(math.isfinite(value) for value in self.vector)
+        return math.isfinite(self.stamp) and all(math.isfinite(value) for value in self.vector)
 
     @property
     def magnitude(self) -> float:

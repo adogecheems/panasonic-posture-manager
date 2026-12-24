@@ -54,6 +54,21 @@ class LaptopRecoveryTests(unittest.TestCase):
         display = Display(DisplayState(("panel",), transform, locked, True), journal)
         return display, journal
 
+    def test_hardware_handoff_never_unlocks_a_replacement_panel(self):
+        display, journal = self.make()
+        locks = []
+
+        def replace_panel(state, locked):
+            locks.append((state.identity, locked))
+            display.state = replace(state, identity=("replacement",), lock=True)
+
+        display._write_lock = replace_panel
+        with self.assertRaises(DisplayError) as caught:
+            display.apply(Target(mode="hardware"))
+        self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_IDENTITY)
+        self.assertEqual(locks, [(("panel",), True)])
+        self.assertIsNone(journal.load())
+
     def test_verified_laptop_is_the_direction_restored_after_release_or_crash(self):
         for original in (1, 2, 3):
             for locked in (False, True):

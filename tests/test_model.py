@@ -70,6 +70,11 @@ class SensorReadingTests(unittest.TestCase):
     def test_missing_stamp_is_invalid(self):
         self.assertFalse(SensorReading((0.0, 0.0, -9.8), None).valid)
 
+    def test_nonfinite_timestamp_is_invalid(self):
+        for stamp in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(stamp=stamp):
+                self.assertFalse(SensorReading((0., 0., -9.8), stamp).valid)
+
 
 class StateSnapshotTests(unittest.TestCase):
     def test_serializes_expected_schema(self):

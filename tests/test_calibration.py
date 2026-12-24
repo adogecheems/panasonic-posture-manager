@@ -49,12 +49,23 @@ class CalibrationMatrixTests(unittest.TestCase):
     def test_apply_without_calibration_is_identity(self):
         self.assertEqual(apply_calibration((1.0, 2.0, 3.0), None), (1.0, 2.0, 3.0))
 
+    def test_repeated_use_revalidates_input_types_and_changed_entries(self):
+        vector = (0., 0., -9.81)
+        for invalid in (True, 1.0001, -1):
+            with self.subTest(invalid=invalid):
+                matrix = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+                self.assertEqual(apply_calibration(vector, matrix), vector)
+                matrix[0] = invalid
+                with self.assertRaises(ValueError):
+                    apply_calibration(vector, matrix)
+
     def test_parse_rejects_invalid_matrices(self):
         for value in (
             [],
             [1, 0, 0, 0, 1, 0, 0, 0],
             [1, 0, 0, 0, 1, 0, 0, 0, "x"],
             [1, 0, 0, 0, 1, 0, 0, 0, float("nan")],
+            [1, 0, 0, 0, 1, 0, 0, 0, 10**400],
             [2, 0, 0, 0, 2, 0, 0, 0, 2],
             [1, 0, 0, 0, 1, 0, 0, 0, -1],
         ):
@@ -67,6 +78,17 @@ class CalibrationMatrixTests(unittest.TestCase):
 
 
 class StableGravityVectorTests(unittest.TestCase):
+    def test_free_fall_or_shock_invalidates_the_previous_run(self):
+        for magnitude in (0., 0.5, 30.):
+            with self.subTest(magnitude=magnitude):
+                samples = [reading((0., 0., -9.81), i) for i in range(3)]
+                samples.append(reading((0., 0., -magnitude), 3))
+                samples.extend(reading((0., 0., -9.81), i) for i in (4, 5))
+                with self.assertRaises(ValueError):
+                    stable_gravity_vector(samples)
+                samples.append(reading((0., 0., -9.81), 6))
+                self.assertEqual(stable_gravity_vector(samples), REFERENCE_GRAVITY)
+
     def test_uses_latest_stable_run(self):
         samples = [
             reading((8.0, 0.0, -2.0), 1.0),

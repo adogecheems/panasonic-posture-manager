@@ -27,8 +27,10 @@ class SettingsStore:
     """Load and store :class:`Settings` at ``path``.
 
     The store never raises on load: unreadable or invalid files are logged and
-    replaced by defaults.  ``save`` may raise :class:`OSError` so callers can
-    roll back an in-memory change and report a stable error code.
+    replaced by defaults in memory. If the original could not be read or
+    isolated, writes stay blocked until a successful load. ``save`` may raise
+    :class:`OSError` so callers can roll back an in-memory change and report
+    a stable error code.
     """
 
     def __init__(
@@ -41,13 +43,16 @@ class SettingsStore:
         self.path = Path(path)
         self._time = time_source
         self._log = logger
+        self._write_blocked = False
 
     # -- reading ---------------------------------------------------------
 
     def load(self) -> Settings:
+        self._write_blocked = True
         try:
             raw = self.path.read_bytes()
         except FileNotFoundError:
+            self._write_blocked = False
             return Settings()
         except OSError as error:
             self._log.warning("cannot read settings %s: %s", self.path, error)
@@ -61,14 +66,16 @@ class SettingsStore:
             return Settings()
         try:
             data = json.loads(text)
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:
             self._quarantine(f"invalid JSON: {error}")
             return Settings()
         try:
-            return self._parse(data)
-        except ValueError as error:
+            settings = self._parse(data)
+        except (ValueError, RecursionError) as error:
             self._quarantine(str(error))
             return Settings()
+        self._write_blocked = False
+        return settings
 
     _parse = staticmethod(parse_settings)
 
@@ -76,6 +83,8 @@ class SettingsStore:
 
     def save(self, settings: Settings) -> None:
         """Atomically replace the settings file with ``settings``."""
+        if self._write_blocked:
+            raise OSError("cannot replace unreadable or unisolated settings")
         payload = encode_settings(settings)
         directory = self.path.parent
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -134,6 +143,7 @@ class SettingsStore:
         except OSError as error:
             self._log.error("cannot quarantine corrupt settings %s: %s", self.path, error)
             return
+        self._write_blocked = False
         self._log.warning(
             "quarantined corrupt settings %s -> %s (%s)", self.path, target, reason
         )
