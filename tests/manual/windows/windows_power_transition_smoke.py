@@ -1,9 +1,8 @@
 """Lock Windows, wait for manual unlock, turn off the screen and simulate
 pointer movement to wake it. Use only on an authorized test PC.
 
-The lock check still expects display control to become unavailable. A
-healthy local session can retain control while locked, so a timeout at
-that step alone does not establish a failure to detect the lock.
+Verify that the active local session retains display control while locked
+and while its screen is off.
 """
 import argparse
 import ctypes as C
@@ -44,28 +43,29 @@ def main() -> None:
 
     try:
         initial = wait(
-            lambda snap: snap['control_available'] and snap['display_on'] is True,
+            lambda snap: (snap['control_available'] and snap['display_on'] is True
+                          and snap['unattended'] is False),
             10,
             'unlocked local session with display on was not ready',
         )
         if not user32.LockWorkStation():
             raise RuntimeError('LockWorkStation failed')
         locked = wait(
-            lambda snap: (snap['presence'] is not None and snap['presence']['locked']
-                          and not snap['control_available']),
+            lambda snap: (snap['control_available'] and snap['unattended']
+                          and snap['presence'] is not None and snap['presence']['locked'] is True),
             20,
-            'lock transition was not observed',
+            'did not observe a locked local session with display control',
         )
         print('Windows is locked. Unlock it to continue.', flush=True)
         unlocked = wait(
-            lambda snap: (snap['presence'] is not None and not snap['presence']['locked']
-                          and snap['control_available'] and snap['display_on'] is True),
+            lambda snap: (snap['control_available'] and snap['display_on'] is True
+                          and snap['unattended'] is False),
             180,
             'unlock transition was not observed',
         )
 
-        result = 0
-        message = C.c_ulong()
+        # SendMessageTimeoutW writes a pointer-sized DWORD_PTR on Windows x64.
+        message = C.c_size_t()
         if not user32.SendMessageTimeoutW(
             0xFFFF, 0x0112, 0xF170, 2, 0x0002, 1000, C.byref(message)
         ):

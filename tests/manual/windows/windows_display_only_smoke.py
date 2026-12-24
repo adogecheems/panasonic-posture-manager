@@ -40,12 +40,12 @@ def main() -> None:
         return
     if options.worker:
         display = WindowsDisplay(journal=journal)
-        display.apply(Target(
-            mode='tent', tablet=True, rotation=180, disable_internal_input=False,
-        ))
-        (directory / 'worker-ready.json').write_text(
-            json.dumps(asdict(display.api.read())), encoding='utf-8')
         try:
+            display.apply(Target(
+                mode='tent', tablet=True, rotation=180, disable_internal_input=False,
+            ))
+            (directory / 'worker-ready.json').write_text(
+                json.dumps(asdict(display.api.read())), encoding='utf-8')
             time.sleep(60)
         finally:
             display.restore()
@@ -55,6 +55,13 @@ def main() -> None:
         raise RuntimeError('use a new evidence directory')
     directory.mkdir(parents=True)
     with InstanceLock(directory / 'controller'):
+        if journal.load() is not None:
+            raise RuntimeError('recover the existing display journal first')
+        display = WindowsDisplay(journal=journal)
+        original = display.api.read()
+        if original.transform == 2:
+            raise RuntimeError('begin outside flipped landscape')
+
         heartbeat.touch()
         command = [
             sys.executable, str(Path(__file__).resolve()),
@@ -64,15 +71,7 @@ def main() -> None:
         watchdog = subprocess.Popen(
             command + ['--watchdog'], creationflags=flags)
         worker = None
-        display = WindowsDisplay(journal=journal)
-        original = display.api.read()
-        result = {}
         try:
-            if original.transform == 2:
-                raise RuntimeError('begin outside flipped landscape')
-            if journal.load() is not None:
-                raise RuntimeError('recover the existing display journal first')
-
             display.apply(Target(
                 mode='tent', tablet=True, rotation=180, disable_internal_input=False,
             ))
@@ -101,28 +100,36 @@ def main() -> None:
             recovered = WindowsDisplay(journal=journal)
             if recovered.api.read() != original or journal.load() is not None:
                 raise RuntimeError('forced worker recovery did not restore display')
-
-            result = dict(
-                original=asdict(original),
-                tent=asdict(tent),
-                restored=asdict(restored),
-                normal_restore=True,
-                forced_worker_recovery=True,
-                journal_cleared=True,
-                slate_indicator_exercised=False,
-                input_control_exercised=False,
-            )
-            (directory / 'result.json').write_text(
-                json.dumps(result, indent=2), encoding='utf-8')
-            print(json.dumps(result, indent=2))
         finally:
-            if worker.poll() is None:
-                worker.kill()
-                worker.wait(timeout=3)
-            heartbeat.touch()
-            WindowsDisplay(journal=journal).restore()
-            (directory / 'finished').touch()
-            watchdog.wait(timeout=3)
+            failure = sys.exception()
+            try:
+                if worker is not None and worker.poll() is None:
+                    worker.kill()
+                    worker.wait(timeout=3)
+                heartbeat.touch()
+                # A killed worker may own the journal. Leave the watchdog
+                # armed until a fresh display instance completes recovery.
+                WindowsDisplay(journal=journal).restore()
+                (directory / 'finished').touch()
+                watchdog.wait(timeout=3)
+            except Exception as error:
+                if failure is None:
+                    raise
+                failure.add_note(f'Display cleanup also failed: {error!r}')
+
+        result = dict(
+            original=asdict(original),
+            tent=asdict(tent),
+            restored=asdict(restored),
+            normal_restore=True,
+            forced_worker_recovery=True,
+            journal_cleared=True,
+            slate_indicator_exercised=False,
+            input_control_exercised=False,
+        )
+        (directory / 'result.json').write_text(
+            json.dumps(result, indent=2), encoding='utf-8')
+        print(json.dumps(result, indent=2))
 
 
 if __name__ == '__main__':
