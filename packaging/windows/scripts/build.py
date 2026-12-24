@@ -1,10 +1,8 @@
-"""Assemble a diagnostic Windows portable ZIP using an existing runtime.
+"""Create a Windows ZIP for diagnostics using a local Python runtime.
 
-Run on Windows after installing requirements-ui.txt into a separate --target
-directory. This script never downloads packages, installs a service, modifies
-the host Python or publishes a release. The portable ZIP is not a Windows
-release or compatibility contract; the localized MSI installers are the only
-supported Windows packages.
+Run this script on Windows with the UI dependencies in a separate directory.
+It uses local files only and leaves the host Python and Windows services
+unchanged. Use build_msi.py to create a supported Windows installer.
 """
 import argparse
 import fnmatch
@@ -97,15 +95,15 @@ def application_files(runtime: Path, dependencies: Path) -> dict[str, Path | byt
             raise ValueError(f'Windows Python runtime is missing {name}')
     for name in ('PyQt6', 'qfluentwidgets', 'qframelesswindow'):
         if not (dependencies / name).is_dir():
-            raise ValueError(f'UI dependency is missing {name}')
+            raise ValueError(f'cannot find {name} in the UI dependencies directory {dependencies}')
     if (not all((dependencies / name).is_file() for name in WINRT_REQUIRED_FILES)
             or not any((dependencies / 'winrt').glob('_winrt*.pyd'))):
-        raise ValueError('Windows UI dependency is missing WinRT notification bindings')
+        raise ValueError(f'cannot find the required WinRT notification bindings in {dependencies}')
     if sys.platform == 'win32':
         missing_pywin32 = _missing_pywin32_files(dependencies)
         if missing_pywin32:
             raise ValueError(
-                'Windows UI dependency is missing pywin32 files: '
+                f'missing pywin32 files in {dependencies}: '
                 + ', '.join(missing_pywin32)
             )
     metadata = list(dependencies.glob('*.dist-info'))
@@ -253,12 +251,15 @@ def build(output: Path, runtime: Path, dependencies: Path) -> Path:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--runtime', type=Path, default=Path(sys.base_prefix))
-    parser.add_argument('--dependencies', type=Path, required=True)
-    parser.add_argument('--output', type=Path, default=ROOT / 'dist/windows')
+    parser.add_argument('--runtime', type=Path, default=Path(sys.base_prefix),
+                        help='Windows Python directory to bundle (default: current base installation)')
+    parser.add_argument('--dependencies', type=Path, required=True,
+                        help='folder with packages from requirements-ui.txt')
+    parser.add_argument('--output', type=Path, default=ROOT / 'dist/windows',
+                        help='directory for the ZIP and checksum (default: dist/windows)')
     options = parser.parse_args(argv)
     if sys.platform != 'win32':
-        parser.error('build the Windows runtime bundle on Windows')
+        parser.error('run this script on Windows to create the diagnostic ZIP')
     print(build(options.output, options.runtime, options.dependencies))
     return 0
 

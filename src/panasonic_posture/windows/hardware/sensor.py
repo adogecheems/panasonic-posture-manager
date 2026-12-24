@@ -1,8 +1,7 @@
-"""Read-only WinRT acquisition, separate from the unadapted software backend.
+"""Read accelerometer samples from WinRT without changing sensor settings.
 
-The caller must supply a verified mount rotation before using this as an
-engine SensorBackend. The diagnostic command uses identity axes explicitly;
-it never starts an engine or grants device-control capabilities.
+The diagnostic command prints one JSON record per sample using the native
+sensor axes. The posture engine requires a verified mounting rotation.
 """
 from dataclasses import asdict, replace
 from collections.abc import Callable, Sequence
@@ -462,8 +461,10 @@ class WindowsSensor:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--seconds', type=int, default=10, choices=range(1, 61), metavar='1..60')
-    parser.add_argument('--orientation', action='store_true', help='also observe the coarse system orientation without writing it')
+    parser.add_argument('--seconds', type=int, default=10, choices=range(1, 61), metavar='1..60',
+                        help='seconds to monitor after the first reading (default: %(default)s)')
+    parser.add_argument('--orientation', action='store_true',
+                        help='include the orientation reported by Windows without rotating the screen')
     options = parser.parse_args(argv)
     if sys.platform != 'win32':
         parser.error('run this read-only monitor inside Windows')

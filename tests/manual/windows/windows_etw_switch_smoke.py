@@ -1,9 +1,9 @@
 """Read-only LocalSystem probe for HID Event Filter ACPI notifications.
 
-Run this explicitly as LocalSystem, fold/unfold the machine during the probe,
-and inspect the resulting JSON.  The script never writes CSM or changes shell
-mode.  A missing event after a physical movement means this provider is not a
-usable no-driver physical source on that machine.
+On an authorized test machine, fold and unfold the screen during capture.
+The JSON success flag means capture completed. Check samples for 0xCC
+(folded) and 0xCD (unfolded). A single empty capture is inconclusive.
+The probe leaves CSM and shell settings unchanged.
 """
 import argparse
 import ctypes as C

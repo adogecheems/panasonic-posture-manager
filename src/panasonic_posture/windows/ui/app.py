@@ -273,7 +273,7 @@ class Window(FluentWidget):
         if success:
             return
         _ = self._
-        bar = InfoBar.error(_('Unable to complete the operation'), detail or _('Please try again.'),
+        bar = InfoBar.error(_('Action failed'), detail or _('Please try again.'),
                             duration=3500, position=InfoBarPosition.TOP, parent=self)
         apply_app_font(bar.titleLabel, SECTION_TITLE_SIZE, EMPHASIS_WEIGHT)
         apply_app_font(bar.contentLabel, BODY_SIZE)
@@ -309,7 +309,7 @@ def hardware_start_failure(language, reason: str) -> int:
     if reason != 'session':
         raise ValueError('unknown hardware startup failure')
     _ = translator(language)
-    detail = _('Run from the active local desktop with a normal user account.')
+    detail = _('Sign in directly on this PC and open the app without administrator privileges.')
     app = QApplication.instance() or QApplication([sys.argv[0]])
-    QMessageBox.critical(None, _('Hardware mode is unavailable'), detail)
+    QMessageBox.critical(None, _('Could not start the app'), detail)
     return 1

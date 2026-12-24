@@ -393,7 +393,7 @@ class NoClaimTests(unittest.TestCase):
 
 
 class ShadowTrialTests(SensorTestCase):
-    """The IIO retry must never stop the sysfs sample stream (review Q-04)."""
+    """The IIO retry must never interrupt the sysfs sample stream."""
 
     def setUp(self) -> None:
         super().setUp()

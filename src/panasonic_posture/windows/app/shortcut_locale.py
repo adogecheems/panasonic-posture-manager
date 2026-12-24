@@ -117,9 +117,12 @@ def remove_start_menu_entries(program_data: Path) -> None:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group(required=True)
-    action.add_argument('--install', action='store_true')
-    action.add_argument('--remove', action='store_true')
-    parser.add_argument('--language-id', required=True, type=lambda value: int(value, 0))
+    action.add_argument('--install', action='store_true',
+                        help='rename the shared Start menu shortcut for the selected language')
+    action.add_argument('--remove', action='store_true',
+                        help='remove known shortcuts and empty app folders from the shared Start menu')
+    parser.add_argument('--language-id', required=True, type=lambda value: int(value, 0),
+                        help='Windows language ID in decimal or hexadecimal, for example 1033 or 0x0409')
     options = parser.parse_args(argv)
     program_data = Path(os.environ.get('ProgramData', r'C:\ProgramData'))
     if options.install:

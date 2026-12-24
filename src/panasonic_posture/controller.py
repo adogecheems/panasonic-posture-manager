@@ -1,14 +1,11 @@
 """Session-independent posture decisions.
 
-The controller owns the pure :class:`~panasonic_posture.policy.Policy` and
-translates the policy state into the public :class:`~panasonic_posture.model.Target`
-the service layer asks the backend to apply.  It also implements the
-generation/acknowledgement transaction: a target is *not* applied until a
-matching acknowledgement arrives, so the session adapter can never display a
-mode the backend did not actually adopt.
+The controller combines policy decisions and manual selections into a
+:class:`~panasonic_posture.model.Target`. Only a successful acknowledgement
+for the current generation can set ``applied``. The service checks the
+session and lease before accepting a display receipt.
 
-The module performs no I/O and reads no clock; callers pass ``now`` and the
-latest :class:`~panasonic_posture.model.SensorReading`.
+Callers supply the time, sensor readings and physical switch state.
 """
 
 from __future__ import annotations
@@ -201,10 +198,9 @@ class Controller:
     def reset_after_suspend(self) -> None:
         """Reset the whole decision transaction after a suspend/resume cycle.
 
-        Called once per ``PrepareForSleep`` event by the service layer.  It
-        clears the policy anchors (P2-7), drops the manual selection, bumps
-        the generation (invalidating session acknowledgements) and releases
-        the target until fresh evidence is available.
+        Clear the manual selection and posture history. Advancing the
+        generation invalidates pending acknowledgements while the controller
+        waits for fresh readings.
         """
 
         self._unattended = False

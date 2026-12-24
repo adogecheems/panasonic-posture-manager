@@ -17,11 +17,11 @@ $DisplayName = if ($simplifiedChinese) {
     'Panasonic 2-in-1 Tablet Posture Management Tool Hardware Service'
 }
 $Description = if ($simplifiedChinese) {
-    '为松下二合一平板电脑姿态管理工具提供经过身份验证的 LocalSystem 硬件端点。'
+    '以 LocalSystem 身份运行，为松下二合一平板电脑姿态管理工具检测电脑的摆放姿态。'
 } elseif ($japanese) {
-    'パナソニック 2-in-1 タブレット姿勢管理ツールの認証付きハードウェアインターフェイスを LocalSystem で提供します。'
+    'LocalSystem として動作し、検出した本体の姿勢をパナソニック 2-in-1 タブレット姿勢管理ツールに伝えます。'
 } else {
-    'Provides the authenticated LocalSystem hardware endpoint for Panasonic 2-in-1 Tablet Posture Management Tool.'
+    'Runs as LocalSystem and detects device posture for Panasonic 2-in-1 Tablet Posture Management Tool.'
 }
 
 $identity = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -48,7 +48,7 @@ function Wait-ServiceState([string]$State, [int]$Seconds = 30) {
         if ($null -ne $service -and $service.Status.ToString() -eq $State) { return $service }
         Start-Sleep -Milliseconds 250
     }
-    throw "Hardware service did not reach $State within $Seconds seconds."
+    throw "The hardware service did not enter the $State state within $Seconds seconds."
 }
 
 function Stop-InstalledService {
@@ -243,7 +243,7 @@ Protect-ServiceLogs
 New-Service -Name $ServiceName -BinaryPathName $imagePath -DisplayName $DisplayName `
     -StartupType Automatic | Out-Null
 & sc.exe description $ServiceName $Description | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'Cannot describe the hardware service.' }
+if ($LASTEXITCODE -ne 0) { throw 'Could not set the hardware service description.' }
 Configure-ServiceRecovery
 $service = Start-InstalledService
 Write-Output "Hardware service installed and $($service.Status)."

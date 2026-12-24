@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Acceptance checks for a built Arch package.
+"""Check a built Arch package against the source checkout.
 
-The checks use only the package archive and an isolated pacman root.  They do
-not install into the host, start system services or touch real devices.  The
-package is still validated end-to-end at the packaging layer: metadata, exact
-file layout, file content, service configuration, a clean install, a reinstall
-or upgrade, and removal.
+By default, after checking the archive and entry points, pacman installs,
+reinstalls and removes the package in a temporary root. These transactions
+require root or a working unshare user namespace. Use --no-install to skip
+them. The checks leave the host installation and services unchanged.
 """
 
 from __future__ import annotations
@@ -985,22 +984,26 @@ def one_value(values: dict[str, list[str]], key: str, checker: PackageAcceptance
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--package", required=True, type=Path, help="built .pkg.tar.zst")
+    parser.add_argument(
+        "--package", required=True, type=Path,
+        help="path to the main panasonic-posture-manager .pkg.tar.zst archive",
+    )
     parser.add_argument(
         "--previous",
         type=Path,
-        help="optional previous package; when supplied, the check performs an upgrade",
+        help="test an upgrade from this older package instead of a reinstall "
+             "(ignored with --no-install)",
     )
     parser.add_argument(
         "--source-root",
         type=Path,
         default=REPO_ROOT,
-        help="repository checkout used to compare package contents (default: repository root)",
+        help="compare files and metadata with this checkout (defaults to this script's repository)",
     )
     parser.add_argument(
         "--no-install",
         action="store_true",
-        help="skip the isolated pacman install/reinstall/remove transaction",
+        help="check the archive, configuration and entry points without running pacman",
     )
     return parser.parse_args(argv)
 

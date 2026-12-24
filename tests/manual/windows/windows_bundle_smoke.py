@@ -1,4 +1,8 @@
-"""Exercise an extracted Windows portable app with only its bundled interpreter."""
+"""Check the extracted diagnostic ZIP with its bundled interpreters.
+
+This covers the manifest, the disconnected UI and interpreter isolation.
+Windows installation and hardware checks require the per-machine MSI.
+"""
 import hashlib
 import json
 import os
@@ -58,7 +62,7 @@ else:
         )
         if result.returncode:
             raise RuntimeError('python-hardware.exe: ' + result.stdout + result.stderr)
-    print('Extracted Windows runtime, Qt resources and hardware module boundary passed')
+    print('Diagnostic ZIP checks passed for the manifest, offline UI and interpreter isolation.')
 
 
 if __name__ == '__main__':

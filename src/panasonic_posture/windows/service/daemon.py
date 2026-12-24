@@ -27,8 +27,7 @@ log = logging.getLogger(__name__)
 SERVICE_NAME = 'PanasonicPostureManagerHardware'
 SERVICE_DISPLAY_NAME = f'{APPLICATION_DISPLAY_NAME} Hardware Service'
 SERVICE_DESCRIPTION = (
-    'Provides the authenticated LocalSystem hardware endpoint for '
-    f'{APPLICATION_DISPLAY_NAME}.'
+    f'Runs as LocalSystem and detects device posture for {APPLICATION_DISPLAY_NAME}.'
 )
 LOG_RELATIVE_PATH = Path('PanasonicPostureManager/Logs/hardware-service.log')
 
@@ -311,11 +310,13 @@ def dispatch_service() -> int:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description='Run the Windows hardware service or check its installed configuration.'
+    )
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument('--serve', action='store_true', help='run under the Windows SCM')
+    group.add_argument('--serve', action='store_true', help='run under the Windows Service Control Manager')
     group.add_argument('--verify', action='store_true', help='verify the installed protected runtime')
-    group.add_argument('--image-path', action='store_true', help='print the exact SCM ImagePath')
+    group.add_argument('--image-path', action='store_true', help='print the expected service command line (ImagePath)')
     options = parser.parse_args(argv)
     if options.verify:
         verify_installed_runtime()

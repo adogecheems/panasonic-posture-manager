@@ -257,15 +257,15 @@ class NotifierTests(unittest.TestCase):
         self.assertEqual(urgency.get_type_string(), "y")
         self.assertEqual(timeout, 0)
         self.assertTrue(app_name)
-        self.assertEqual(summary, "Tent mode is available")
-        self.assertEqual(body, "Tap to enable tent mode")
+        self.assertEqual(summary, "Switch to tent mode?")
+        self.assertEqual(body, "Tap to rotate the screen 180°.")
 
     def test_capabilities_without_actions_direct_users_to_the_app(self):
         self.bus.capabilities = ["body"]
         self.notifier.sync(3, now=self.clock())
         _method, parameters = self.bus.calls[-1]
         self.assertEqual(parameters.unpack()[5], [])
-        self.assertEqual(parameters.unpack()[4], "Confirm on the app’s home page.")
+        self.assertEqual(parameters.unpack()[4], "Open the app and confirm on the Current posture page.")
         self.assertEqual(parameters.unpack()[7], 0)
         self.assertEqual(parameters.unpack()[6]["urgency"], 2)
 
@@ -277,8 +277,8 @@ class NotifierTests(unittest.TestCase):
             parameters.unpack()
         )
         self.assertEqual(self.notifier.prompt, "stand")
-        self.assertEqual(summary, "Stand mode is available")
-        self.assertEqual(body, "Tap to enable stand mode")
+        self.assertEqual(summary, "Switch to stand mode?")
+        self.assertEqual(body, "Tap to keep the screen in landscape.")
         self.assertEqual(actions, ["default", ""])
         self.assertEqual(hints["urgency"], 2)
         self.assertEqual(timeout, 0)

@@ -1,4 +1,10 @@
-"""Exercise Windows lock and display-power context without suspending the PC."""
+"""Lock Windows, wait for manual unlock, turn off the screen and simulate
+pointer movement to wake it. Use only on an authorized test PC.
+
+The lock check still expects display control to become unavailable. A
+healthy local session can retain control while locked, so a timeout at
+that step alone does not establish a failure to detect the lock.
+"""
 import argparse
 import ctypes as C
 import json

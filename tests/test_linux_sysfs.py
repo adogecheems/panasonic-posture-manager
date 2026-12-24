@@ -6,6 +6,7 @@ against the kernel format rather than an invented one.
 """
 
 import errno
+import io
 import struct
 import tempfile
 import unittest
@@ -522,6 +523,18 @@ class QuerySwitchTests(unittest.TestCase):
 
 class ProbeSummaryTests(unittest.TestCase):
     """The read-only probe must not count the relay's own output as hardware."""
+
+    def test_help_explains_the_read_only_report_without_probing(self):
+        from panasonic_posture.linux.hardware import probe
+
+        with (
+            mock.patch.object(probe, "probe") as collect,
+            mock.patch("sys.stdout", new_callable=io.StringIO) as output,
+        ):
+            self.assertEqual(probe.main(["--help"]), 0)
+        collect.assert_not_called()
+        self.assertIn("read-only JSON report", output.getvalue())
+        self.assertIn("--probe", output.getvalue())
 
     def test_summary_excludes_the_relays_own_virtual_switch(self):
         from panasonic_posture.linux.hardware import probe as hardware_probe

@@ -310,8 +310,7 @@ class Daemon:
         try:
             arguments = parameters.unpack()
             if method == "GetState":
-                # Read-only cached snapshot: never run a full transaction from
-                # an unauthenticated, high-frequency polling call (review Q-06).
+                # Frequent unauthenticated reads must never trigger a transaction.
                 invocation.return_value(
                     GLib.Variant("(s)", (self.application.engine.state_json(),))
                 )
@@ -445,19 +444,19 @@ class Daemon:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="panasonic-posture-manager-service",
-        description=f'{APPLICATION_DISPLAY_NAME} privileged service (internal entry point).',
+        description=f'Run the privileged D-Bus service for {APPLICATION_DISPLAY_NAME}.',
     )
     parser.add_argument(
         "--session-bus",
         action="store_true",
-        help="attach to the session bus instead of the system bus (development only)",
+        help="use an isolated session bus for development tests only",
     )
     parser.add_argument(
         "--config",
         type=Path,
         default=DEFAULT_SETTINGS_PATH,
         metavar="PATH",
-        help=f"settings file (default: {DEFAULT_SETTINGS_PATH})",
+        help=f"read and save posture settings in PATH (default: {DEFAULT_SETTINGS_PATH})",
     )
     parser.add_argument("--version", action="version", version=__version__)
     arguments = parser.parse_args(argv)

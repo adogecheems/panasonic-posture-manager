@@ -1,9 +1,9 @@
 #!/usr/bin/python
-"""Safety guard for the manual integration tests.
+"""Request automatic mode if a manual test stops responding.
 
-If the parent process closes the pipe (or dies) or 25 s pass without the
-single-byte confirmation ``c``, manual mode is reset to ``auto`` so a crashed
-test cannot leave the machine in a software posture mode.
+Unless the parent sends the byte ``c`` within 25 seconds, ask the running
+service to restore automatic mode. A closed pipe also triggers the request.
+The guard cannot restart a stopped service or verify the applied posture.
 """
 
 import select

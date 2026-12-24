@@ -1,9 +1,9 @@
 #!/usr/bin/python
-"""Bounded explicit integration run against the installed system service.
+"""Test tent, stand and automatic mode on an authorized Linux laptop.
 
-Temporarily switches the real modes and restores automatic mode in a guard
-process if this script dies.  Run as the active desktop user on a stationary
-normal laptop with the package installed::
+The test rotates the screen and temporarily disables the built-in keyboard
+and touchpad. A guard attempts to restore automatic mode if the test exits
+unexpectedly. Run from the active desktop with the laptop still and open::
 
     /usr/bin/python tests/manual/linux/check_live.py
 """
@@ -68,13 +68,13 @@ def main():
     initial = state()
     if not initial.get("session_connected"):
         raise SystemExit(
-            "session adapter is not connected; log out/in once or run "
+            "The session service is disconnected. Sign out and back in, or run "
             "systemctl --user start panasonic-posture-manager-session.service"
         )
     if initial.get("hardware") is not False or initial.get("pose") != "laptop":
         raise SystemExit(
-            "run this test on a stationary normal laptop (hardware switch off, "
-            f"pose laptop): {initial}"
+            "Open the device like a laptop and keep it still. "
+            f"Expected hardware=false and pose=laptop. Observed {initial}"
         )
     guard = subprocess.Popen(
         [sys.executable, str(Path(__file__).with_name("manual_reset_guard.py"))],
@@ -91,7 +91,7 @@ def main():
         try:
             mode("auto")
         except (GLib.Error, RuntimeError) as error:
-            print("WARNING: could not restore automatic mode:", error, flush=True)
+            print("WARNING: Could not verify recovery. Check automatic mode in Settings.", error, flush=True)
         try:
             guard.stdin.write(b"c")
             guard.stdin.flush()
@@ -99,7 +99,7 @@ def main():
         except OSError:
             pass
         guard.wait(timeout=5)
-    print("Live service transactions passed; automatic mode restored.")
+    print("Mode checks completed. If recovery issued a warning, verify automatic mode in Settings.")
 
 
 if __name__ == "__main__":

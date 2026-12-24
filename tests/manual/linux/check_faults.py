@@ -5,9 +5,10 @@ The package must already be installed and the session adapter running::
 
     /usr/bin/python tests/manual/linux/check_faults.py
 
-The test kills the privileged relay and then the daemon itself, and verifies
-that the service reports a stable error code and returns to automatic laptop
-mode (for the daemon case systemd restarts it).
+The test restarts the user session service and switches to tent mode before
+each fault. It kills the input relay first, then the system daemon in a
+separate run. Both runs check recovery to laptop mode. Only the relay test
+also checks the error code. The daemon test relies on systemd to restart it.
 """
 
 import json

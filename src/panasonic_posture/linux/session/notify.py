@@ -317,17 +317,17 @@ class Notifier:
     def _notify(self, prompt: str) -> int:
         capabilities = self._get_capabilities()
         if prompt == "stand":
-            summary = self._("Stand mode is available")
-            body = self._("Tap to enable stand mode")
+            summary = self._("Switch to stand mode?")
+            body = self._("Tap to keep the screen in landscape.")
         else:
-            summary = self._("Tent mode is available")
-            body = self._("Tap to enable tent mode")
+            summary = self._("Switch to tent mode?")
+            body = self._("Tap to rotate the screen 180°.")
         if "actions" in capabilities:
             # The default action handles clicks on the notification body.
             actions = ["default", ""]
         else:
             actions = []
-            body = self._("Confirm on the app’s home page.")
+            body = self._("Open the app and confirm on the Current posture page.")
         hints = {
             "desktop-entry": GLib.Variant("s", self.desktop_entry),
             "urgency": GLib.Variant("y", 2),  # Freedesktop critical

@@ -391,32 +391,31 @@ class MsiPayloadTests(unittest.TestCase):
                 'Panasonic 2-in-1 Tablet Posture Management Tool',
                 '[ProductName] Setup',
                 'You may need to restart Windows',
-                'Confirm install',
-                'The default location works for most users. '
-                'To install somewhere else, select Change.',
+                '&Confirm',
+                'Select Next to use the default folder, or Change to choose another folder.',
                 'Open [ProductName]',
                 '[ProductName] Hardware Service',
-                'Provides the authenticated LocalSystem hardware endpoint for [ProductName].',
+                'Runs as LocalSystem and detects device posture for [ProductName].',
             ),
             'zh-CN': (
                 '松下二合一平板电脑姿态管理工具',
                 '[ProductName] 安装程序',
                 '安装完成后可能需要重启 Windows',
                 '确认安装',
-                '默认位置适合大多数用户；如需安装到其他位置，请点击“更改”。',
+                '选择“下一步”使用默认文件夹，或选择“更改”指定其他文件夹。',
                 '打开 [ProductName]',
                 '[ProductName] 硬件服务',
-                '为 [ProductName] 提供经过身份验证的 LocalSystem 硬件端点。',
+                '以 LocalSystem 身份运行，为 [ProductName] 检测电脑的摆放姿态。',
             ),
             'ja-JP': (
                 'パナソニック 2-in-1 タブレット姿勢管理ツール',
                 '[ProductName] のセットアップ',
                 'Windows の再起動が必要な場合があります',
                 'インストール',
-                '通常は既定の場所を使用します。別の場所にインストールするには「変更」をクリックしてください。',
+                '既定のフォルダーを使う場合は「次へ」、別のフォルダーを使う場合は「変更」を選んでください。',
                 '[ProductName] を開く',
                 '[ProductName] ハードウェアサービス',
-                '[ProductName] の認証付きハードウェアインターフェイスを LocalSystem で提供します。',
+                'LocalSystem として動作し、検出した本体の姿勢を [ProductName] に伝えます。',
             ),
         }
         for culture, (
@@ -494,7 +493,9 @@ class MsiPayloadTests(unittest.TestCase):
                     'MainPathErrorOccupied',
                 ):
                     self.assertIn(error, strings)
+                self.assertIn('180', strings['MainPathErrorLength'])
                 self.assertIn(confirm_text, strings['VerifyReadyDlgInstall'])
+                self.assertIn(confirm_text.replace('&', ''), strings['VerifyReadyDlgInstallText'])
                 self.assertIn('[ProductName]', strings['VerifyReadyDlgInstallTitle'])
                 self.assertIn(exit_text, strings['ExitDialogOptionalText'])
                 self.assertNotIn(
@@ -545,7 +546,7 @@ class MsiPayloadTests(unittest.TestCase):
         expected = {
             'en-US': (
                 'Panasonic 2-in-1 Tablet Posture Management Tool',
-                'Maintain or uninstall [ProductName]',
+                'Repair or uninstall [ProductName]',
                 'Uninstall [ProductName]',
                 'Uninstalling [ProductName]',
                 'Select Uninstall',
@@ -554,12 +555,21 @@ class MsiPayloadTests(unittest.TestCase):
             ),
             'zh-CN': (
                 '松下二合一平板电脑姿态管理工具',
-                '维护或卸载 [ProductName]',
+                '修复或卸载 [ProductName]',
                 '确认卸载 [ProductName]',
                 '正在卸载 [ProductName]',
-                '点击“卸载”',
+                '选择“卸载”',
                 '卸载完成',
                 '停止硬件服务并恢复显示',
+            ),
+            'ja-JP': (
+                'パナソニック 2-in-1 タブレット姿勢管理ツール',
+                '[ProductName] の修復またはアンインストール',
+                '[ProductName] のアンインストール',
+                '[ProductName] をアンインストールしています',
+                '「アンインストール」を選ぶと',
+                'アンインストールが完了しました',
+                'ハードウェアサービスを停止し、画面',
             ),
         }
         for culture, (product_name, *fragments) in expected.items():
@@ -600,7 +610,7 @@ class MsiPayloadTests(unittest.TestCase):
                     self.assertNotIn('[ProductName]', strings[string_id])
                 self.assertIn('[ProductName]', strings['MaintenanceTypeDlgDescription'])
                 self.assertIn(
-                    '卸载' if culture == 'zh-CN' else 'Uninstall',
+                    {'en-US': 'Uninstall', 'zh-CN': '卸载', 'ja-JP': 'アンインストール'}[culture],
                     strings['MaintenanceTypeDlgRemoveButton'],
                 )
                 overrides = {

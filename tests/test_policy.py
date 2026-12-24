@@ -1,9 +1,8 @@
 """Tests for the pure posture policy state machine.
 
-Covers the review fixes owned by the domain layer:
-P1-3 (bounded history, including hardware tablet mode), P2-5 (invalid samples
-must not flash the mode or cancel the tent prompt), P2-6 (confirm only inside
-the documented tent zone) and P2-7 (suspend reset / epoch invalidation).
+Check that history stays bounded, isolated invalid samples preserve pending
+prompts, tent confirmation requires the entry angles and sleep invalidates
+earlier prompts.
 """
 
 import math
@@ -1022,7 +1021,7 @@ class InvalidSampleTests(PolicyTestCase):
 
 
 class BoundedHistoryTests(unittest.TestCase):
-    """P1-3: the smoothing history must stay bounded on every return path."""
+    """The smoothing history must stay bounded on every return path."""
 
     def test_hardware_mode_clears_history(self):
         policy = Policy()

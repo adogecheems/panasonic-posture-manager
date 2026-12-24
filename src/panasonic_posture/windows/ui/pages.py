@@ -57,27 +57,27 @@ def set_text(widget, text: str) -> None:
 def stable_error_text(code: str | None, _) -> str:
     """Localize stable service failures without exposing diagnostic detail."""
     messages = {
-        ErrorCode.INVALID_MODE: _('This mode is not available right now.'),
-        ErrorCode.ACCESS_DENIED: _('Please switch back to the local desktop and try again.'),
-        ErrorCode.UNSUPPORTED_MODEL: _('This model does not support automatic mode changes.'),
-        ErrorCode.HARDWARE_PRIORITY: _('The tablet switch currently controls the mode.'),
-        ErrorCode.EXPIRED_CONFIRMATION: _('The posture prompt has expired. Wait for it to appear again.'),
-        ErrorCode.CONFIG_WRITE: _('The setting could not be saved. Please try again.'),
-        ErrorCode.RELAY_START: _('The internal keyboard and touchpad could not be controlled. Please try again.'),
-        ErrorCode.RELAY_EXITED: _('Internal input control stopped. Please try again.'),
-        ErrorCode.RELAY_HEARTBEAT: _('Internal input control stopped responding. Please try again.'),
-        ErrorCode.RELAY_INPUT: _('The internal keyboard and touchpad could not be disabled. Please try again.'),
-        ErrorCode.NATIVE_RECOVERY: _('The tablet switch state could not be restored. Restart the service if input behaves unexpectedly.'),
-        ErrorCode.SENSOR_TIMEOUT: _('No posture data is available right now.'),
-        ErrorCode.CALIBRATION_NOT_READY: _('Place the device in laptop form on a flat desk and hold it still for about two seconds, then try again.'),
-        ErrorCode.DISPLAY_MIRRORED: _('This screen arrangement cannot be rotated. Please adjust the display settings.'),
-        ErrorCode.DISPLAY_LAYOUT: _('The external display arrangement does not allow this mode.'),
-        ErrorCode.DISPLAY_TRANSFORM: _('The screen rotation could not be applied. Please try again.'),
-        ErrorCode.DISPLAY_LOCK: _('The rotation lock could not be changed. Please try again.'),
-        ErrorCode.DISPLAY_UNAVAILABLE: _('Screen rotation is not available right now.'),
+        ErrorCode.INVALID_MODE: _('This mode is currently unavailable.'),
+        ErrorCode.ACCESS_DENIED: _('Return to the desktop on this device and try again.'),
+        ErrorCode.UNSUPPORTED_MODEL: _('This device does not support automatic mode switching.'),
+        ErrorCode.HARDWARE_PRIORITY: _('Unfold the screen before choosing a mode.'),
+        ErrorCode.EXPIRED_CONFIRMATION: _('This prompt has expired. Wait for a new prompt before confirming.'),
+        ErrorCode.CONFIG_WRITE: _('Could not save the settings. Try again.'),
+        ErrorCode.RELAY_START: _('Could not take control of the built-in keyboard and touchpad. Try again.'),
+        ErrorCode.RELAY_EXITED: _('Keyboard and touchpad control stopped. Try again.'),
+        ErrorCode.RELAY_HEARTBEAT: _('Keyboard and touchpad control stopped responding. Try again.'),
+        ErrorCode.RELAY_INPUT: _('Could not disable the built-in keyboard and touchpad. Try again.'),
+        ErrorCode.NATIVE_RECOVERY: _('Could not restore the tablet switch. If the keyboard or touchpad stops working, restart the background service.'),
+        ErrorCode.SENSOR_TIMEOUT: _('Cannot detect the current posture. Keep the device still and try again.'),
+        ErrorCode.CALIBRATION_NOT_READY: _('Open the device like a laptop on a level desk. Leave it still for about two seconds and try again.'),
+        ErrorCode.DISPLAY_MIRRORED: _('Check that the built-in display is on and screen mirroring is off.'),
+        ErrorCode.DISPLAY_LAYOUT: _('Check the display arrangement in system settings and try again.'),
+        ErrorCode.DISPLAY_TRANSFORM: _('Could not rotate the screen. Try again.'),
+        ErrorCode.DISPLAY_LOCK: _('Could not change the rotation lock. Try again.'),
+        ErrorCode.DISPLAY_UNAVAILABLE: _('Screen rotation is temporarily unavailable.'),
         ErrorCode.DISPLAY_UNKNOWN_MODE: _('This display mode is not supported.'),
-        ErrorCode.DISPLAY_IDENTITY: _('The internal screen changed while applying the mode. Please try again.'),
-        ErrorCode.INTERNAL: _('Something went wrong. Please try again.'),
+        ErrorCode.DISPLAY_IDENTITY: _('Could not identify the built-in display. Check the display settings and try again.'),
+        ErrorCode.INTERNAL: _('An unexpected error occurred. Try again.'),
     }
     return messages.get(code, messages[ErrorCode.INTERNAL])
 
@@ -92,7 +92,7 @@ def action_error_code(error: BaseException) -> str | None:
 
 def startup_failure_text(reason: str | None, _) -> str | None:
     messages = {
-        'backend-startup-failed': _('The background service could not start. Please try again.'),
+        'backend-startup-failed': _('Could not start posture control. Reopen the app and try again.'),
     }
     return messages.get(reason)
 
@@ -132,7 +132,7 @@ class Home(Page):
         self.confirm_button.clicked.connect(self.confirm)
         self.retry_button = PushButton(Icon.SYNC, _('Retry'))
         self.retry_button.clicked.connect(self.retry)
-        self.auto_button = PushButton(_('Return to automatic'))
+        self.auto_button = PushButton(_('Return to automatic mode'))
         self.auto_button.clicked.connect(self.return_auto)
         self.auto_button.hide()
         self.confirm_button.hide()
@@ -193,12 +193,12 @@ class Home(Page):
     def render_detail(self):
         _ = self._
         messages = {
-            Detail.NONE: '', Detail.DISCONNECTED: _('The background service is not connected yet.'),
-            Detail.SESSION: _('Waiting for the desktop to get ready…'),
-            Detail.UNSUPPORTED: _('This model does not support automatic mode changes.'),
-            Detail.SWITCH: _('Tablet switch state is unavailable. Restart the background service or check the tablet device configuration.'),
-            Detail.SENSOR: _('No posture data is available. Keep the device still; switching will resume automatically.'),
-            Detail.SLOW: _('Switching is taking longer than usual. Please wait or choose another mode in Settings.'),
+            Detail.NONE: '', Detail.DISCONNECTED: _('The app is not connected to the background service.'),
+            Detail.SESSION: _('Waiting for the desktop…'),
+            Detail.UNSUPPORTED: _('This device does not support automatic mode switching.'),
+            Detail.SWITCH: _('Cannot tell if the screen is folded back. Open the device like a laptop and try again.'),
+            Detail.SENSOR: _('Waiting for sensor readings. Keep the device still. Switching will resume automatically.'),
+            Detail.SLOW: _('Switching is taking longer than usual. Wait a moment or choose another mode in Settings.'),
             Detail.COMPATIBLE: '',
         }
         if self.action_detail is not None:
@@ -207,7 +207,7 @@ class Home(Page):
             text = messages[Detail.SESSION]
         elif self.model.detail == Detail.ERROR:
             code = self.model.state['error_code'] if self.model.state else None
-            text = f"{_('Mode change failed')}: {stable_error_text(code, _)}"
+            text = _('Mode change failed. {reason}').format(reason=stable_error_text(code, _))
         else:
             text = messages[self.model.detail]
         set_text(self.detail, text)
@@ -242,10 +242,7 @@ class Home(Page):
     def action_failed(self, error):
         _ = self._
         reason = stable_error_text(action_error_code(error), _)
-        self.action_detail = (
-            f"{_('Mode change failed')}: "
-            f"{reason}"
-        )
+        self.action_detail = _('Mode change failed. {reason}').format(reason=reason)
         self.render_detail()
         self.notify(False, reason)
 
@@ -299,9 +296,9 @@ class Settings(Page):
         group = self.add_group(_('Automatic mode'))
         self.switch_cards = {}
         for field, title, subtitle in (
-            ('tent_enabled', _('Detect tent mode automatically'), _('You can still select tent mode manually when this is off.')),
-            ('tent_prompt', _('Tent mode notification'), _('Ask before switching to tent mode when the base is upright')),
-            ('stand_prompt', _('Stand mode notification'), _('Ask before switching to stand mode when the base is folded back')),
+            ('tent_enabled', _('Detect tent mode automatically'), _('You can still select tent mode manually.')),
+            ('tent_prompt', _('Confirm tent mode'), _('Ask before switching from laptop to tent mode.')),
+            ('stand_prompt', _('Confirm stand mode'), _('Ask before switching from laptop to stand mode.')),
         ):
             card = SwitchRow(QIcon(), title, subtitle)
             switch = card.switchButton
@@ -315,7 +312,7 @@ class Settings(Page):
             self.add_card(group, card, (switch,))
         group = self.add_group(_('Sensor'))
         self.sensor_card = SettingRow(QIcon(), _('Sensor calibration'),
-                                      _('Place the device in laptop form on a flat desk, then calibrate.'))
+                                      _('Open the laptop and place its base flat on a level desk.'))
         self.calibration_hint = self.sensor_card.contentLabel
         self.calibrate_button = PrimaryPushButton(_('Calibrate'))
         self.calibrate_button.clicked.connect(self.ask_calibration)
@@ -333,10 +330,10 @@ class Settings(Page):
         group = self.add_group(_('Mode selection'))
         self.group = QButtonGroup(self)
         descriptions = {
-            'auto': _('Switch automatically with the current posture'),
-            'laptop': _('Best for typing and precise work'),
-            'tent': _('Designed for use in tent form'),
-            'stand': _('Designed for viewing in stand form'),
+            'auto': _('Switch modes as you reposition the device.'),
+            'laptop': _('Landscape view with the keyboard facing up.'),
+            'tent': _('Rotate the screen 180° for an inverted V.'),
+            'stand': _('Landscape view with the keyboard facing down.'),
         }
         self.mode_cards = {}
         self.mode_descriptions = descriptions
@@ -354,7 +351,7 @@ class Settings(Page):
             card.hBoxLayout.addSpacing(CARD_INSET)
             self.add_card(group, card, (radio,))
         if startup is not None:
-            group = self.add_group(_('Background'))
+            group = self.add_group(_('Background activity'))
             self.startup_card = SwitchRow(QIcon(), _('Start at login'), '')
             self.startup_switch = self.startup_card.switchButton
             self.startup_switch.label.hide()
@@ -374,8 +371,8 @@ class Settings(Page):
         self.version_card.hBoxLayout.addSpacing(CARD_INSET)
         self.add_card(group, self.version_card, (self.update_button,))
         self.add_card(group, SettingRow(QIcon(), _('Author'), 'adogecheems'))
-        self.github_button = HyperlinkButton(GITHUB_URL, _('Visit repository'))
-        self.github_button.setAccessibleName(_('Visit repository'))
+        self.github_button = HyperlinkButton(GITHUB_URL, _('Open repository'))
+        self.github_button.setAccessibleName(_('Open repository'))
         github = SettingRow(
             QIcon(), _('GitHub'), 'github.com/adogecheems/panasonic-posture-manager'
         )
@@ -396,7 +393,7 @@ class Settings(Page):
         card.hBoxLayout.addWidget(appearance, 0, Qt.AlignmentFlag.AlignVCenter)
         card.hBoxLayout.addSpacing(CARD_INSET)
         self.add_card(group, card, (appearance,))
-        notice = CaptionLabel(_("Let's note is a trademark of Panasonic Corporation. The author does not claim any rights to the trademark and is not associated with it."))
+        notice = CaptionLabel(_("Let's note is a trademark of Panasonic Corporation. The author is independent of Panasonic and claims no rights to the trademark."))
         notice.setWordWrap(True)
         # Standalone labels also span the one-pixel card border.
         notice.setContentsMargins(CARD_INSET + 1, 0, CARD_INSET + 1, 0)
@@ -513,7 +510,7 @@ class Settings(Page):
 
     def update_checked(self, info):
         self.update_checking = False
-        status = (self._('New version available: {version}').format(version=info.latest)
+        status = (self._('Version {version} is available').format(version=info.latest)
                   if info.update_available else self._('Up to date'))
         self.version_card.setContent(f'{APP_VERSION} · {status}')
         self.update_button.setText(self._('Check for updates'))
@@ -544,8 +541,8 @@ class Settings(Page):
         self.startup_switch.setChecked(enabled)
         self.startup_switch.setEnabled(available)
         self.startup_switch.blockSignals(False)
-        text = (_('A login startup entry already points to another app or location.') if conflict else
-                _('Login startup is unavailable from this location.') if not available else
+        text = (_('The existing startup entry points to another app or location. It was left unchanged.') if conflict else
+                _('Start at login is currently unavailable.') if not available else
                 _('Start in the system tray when you sign in.'))
         self.startup_card.setContent(text)
         self._schedule_fit()
@@ -591,8 +588,8 @@ class Settings(Page):
         calibrated = bool(state and state['sensor_calibrated'])
         set_visible(self.reset_button, calibrated)
         set_text(self.calibration_hint,
-                 self._('A custom flat-desk reference is in use.') if calibrated else
-                 self._('Place the device in laptop form on a flat desk, then calibrate.'))
+                 self._('Using your last calibration as the level reference.') if calibrated else
+                 self._('Open the laptop and place its base flat on a level desk.'))
 
     def calibrated(self):
         self.notify(True)
@@ -604,8 +601,8 @@ class Settings(Page):
     def ask_calibration(self):
         _ = self._
         connection = self.model.connection
-        dialog = MessageBox(_('Calibrate sensor?'),
-                            _('Place the device in laptop form on a flat, stable desk and wait about two seconds before confirming. Its current direction will become the level reference.'), self.window())
+        dialog = MessageBox(_('Calibrate the sensor?'),
+                            _('Open the laptop and rest the base on a level, stable desk. Wait about two seconds without moving it, then select Calibrate. The sensor will treat this position as level.'), self.window())
         dialog.yesButton.setText(_('Calibrate'))
         dialog.cancelButton.setText(_('Cancel'))
         # Match the settings row roles: a primary title over a muted detail,

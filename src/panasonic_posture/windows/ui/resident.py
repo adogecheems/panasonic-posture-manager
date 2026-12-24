@@ -113,7 +113,7 @@ class ResidentTray(QObject):
 
     def _add_fallback_note(self, window):
         note = QLabel(
-            self._('The system tray is unavailable. Closing this window will stop the app.'),
+            self._('The system tray is unavailable. Closing this window will quit the app.'),
             window,
         )
         note.setWordWrap(True)
@@ -143,8 +143,8 @@ class ResidentTray(QObject):
             log.exception('cannot construct the native window')
             if not self.quitting:
                 self.timer.start(max(1, round(TICK_SECONDS * 1000)))
-                title = self._('Unable to complete the operation')
-                detail = self._('Something went wrong. Please try again.')
+                title = self._('Could not open the window')
+                detail = self._('Please try again.')
                 if self.enabled:
                     self.tray.showMessage(title, detail, self.icon, 5000)
                 else:
@@ -226,8 +226,12 @@ class ResidentTray(QObject):
 
     def _send_notice(self, prompt, *, native=True):
         _ = self._
-        title = _('Tent mode is available') if prompt == 'tent' else _('Stand mode is available')
-        body = _('Tap to enable the current posture.')
+        if prompt == 'tent':
+            title = _('Switch to tent mode?')
+            body = _('Tap to rotate the screen 180°.')
+        else:
+            title = _('Switch to stand mode?')
+            body = _('Tap to keep the screen in landscape.')
         if native and self._toast_factory is not None:
             self._toast = self._toast_factory(self._toast_clicked.emit, self._toast_failed.emit)
             if self._toast.show(title, body):
@@ -270,8 +274,8 @@ class ResidentTray(QObject):
     def _show_confirmation_failure(self):
         if not self.quitting:
             self.tray.showMessage(
-                self._('Unable to complete the operation'),
-                self._('Something went wrong. Please try again.'),
+                self._('Could not confirm the mode change'),
+                self._('Open the app and check the Current posture page.'),
                 self.icon,
                 5000,
             )
@@ -341,7 +345,7 @@ class ResidentTray(QObject):
         self.notice = None
         self._notice_click_until = 0.0
         self._tooltip = None
-        self.tray.setToolTip(self._title + ' · ' + self._('Connecting to background service…'))
+        self.tray.setToolTip(self._title + ' · ' + self._('Connecting to the background service…'))
         if self._lazy and self.window is not None:
             self.window.unavailable()
 
@@ -395,8 +399,8 @@ class ResidentTray(QObject):
             log.exception('cannot stop posture control')
             self._stop_deadline = None
             self.quit_action.setEnabled(True)
-            title = self._('Unable to complete the operation')
-            detail = self._('Something went wrong. Please try again.')
+            title = self._('Could not quit the app')
+            detail = self._('The app is still running. Wait a moment and try quitting again.')
             if self.enabled:
                 self.tray.showMessage(title, detail, self.icon, 5000)
             else:

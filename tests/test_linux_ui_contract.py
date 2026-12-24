@@ -367,20 +367,20 @@ page.update(state(manual='tent', target={'mode':'tent'}, pose='laptop'))
 assert page.heading.get_label() == 'Tent'
 page.update(state(manual='tent', target={'mode':'tent'}, pose='laptop', error_code='internal-error'))
 assert page.heading.get_label() == 'Laptop'
-assert 'Mode change failed' in page.detail.get_label()
+assert page.detail.get_label() == 'Mode change failed. An unexpected error occurred. Try again.'
 page.update(state(pose='unknown', target={'mode':'unavailable'}, hardware=True))
 assert page.heading.get_label() == 'Tablet'
 assert not page.detail.get_visible()
 page.update(state(target={'mode':'unavailable'}, hardware=None))
-assert page.detail.get_label() == 'Tablet switch state is unavailable. Restart the background service or check the tablet device configuration.'
+assert page.detail.get_label() == 'Cannot tell if the screen is folded back. Open the device like a laptop and try again.'
 page.update(state(target={'mode':'unavailable'}, sensor_source='starting'))
-assert 'No posture data' in page.detail.get_label()
+assert page.detail.get_label() == 'Waiting for sensor readings. Keep the device still. Switching will resume automatically.'
 page.update(state(supported=False))
 assert 'does not support' in page.detail.get_label()
 page.update(state(support_tier='compatible'))
 assert not page.detail.get_visible()
 page.update(state(session_connected=False))
-assert 'desktop to get ready' in page.detail.get_label()
+assert page.detail.get_label() == 'Waiting for the desktop…'
 page.set_unavailable()
 assert page.detail.get_label() == 'Background service unavailable'
 page.close()
@@ -494,12 +494,16 @@ settings._calibrate()
 assert service.calls[-1][0] == 'CalibrateSensor'
 assert not settings.calibrate_button.get_sensitive()
 service.calls[-1][2].set_result(None)
-assert toasts[-1] == 'Sensor direction calibrated.'
+assert toasts[-1] == 'Sensor calibrated.'
 settings.update(state(sensor_calibrated=True))
 assert settings.reset_button.get_visible()
 settings._calibrate(True)
 service.calls[-1][2].set_exception(Exception('calibration-not-ready: PRIVATE'))
 assert 'PRIVATE' not in toasts[-1]
+assert toasts[-1] == (
+    'Could not reset calibration. Open the device like a laptop on a level desk. '
+    'Leave it still for about two seconds and try again.'
+)
 settings.radios['tent'].set_active(True)
 old = service.calls[-1][2]
 settings.set_unavailable()

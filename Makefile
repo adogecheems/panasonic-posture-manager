@@ -74,12 +74,15 @@ check-dbus:
 check-i18n:
 	PYTHONPATH=src $(PYTHON) tests/check_i18n.py
 
-# Validate a built AUR package without touching the host installation.  Set
-# PREVIOUS_PACKAGE to an older package to exercise an actual upgrade.
+# Start with PACKAGE_NO_INSTALL=1 to check the archive and entry points.
+# By default pacman installs, reinstalls and removes the package in a temporary
+# root. PREVIOUS_PACKAGE selects an upgrade test in place of the reinstall.
 check-package:
 	@test -n "$(PACKAGE)" || { \
 		echo "usage: make check-package PACKAGE=/path/to/package.pkg.tar.zst" >&2; \
 		echo "       [PREVIOUS_PACKAGE=/path/to/old.pkg.tar.zst] [PACKAGE_NO_INSTALL=1]" >&2; \
+		echo "By default, pacman tests installation and removal in a temporary root." >&2; \
+		echo "Set PACKAGE_NO_INSTALL=1 to skip all pacman transactions." >&2; \
 		exit 2; \
 	}
 	PYTHONPATH=src $(PYTHON) tests/package/linux/check_package.py \

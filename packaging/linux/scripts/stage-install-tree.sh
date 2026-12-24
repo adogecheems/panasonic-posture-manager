@@ -31,13 +31,13 @@ if [[ ! -f $wheel ]]; then
   exit 1
 fi
 if [[ ! -x $repo_root/backend/linux/relay ]]; then
-  echo "error: backend/linux/relay has not been built" >&2
+  echo "error: run make in the project root to build backend/linux/relay" >&2
   exit 1
 fi
 catalogs=( {zh_CN,ja}/LC_MESSAGES/panasonic-posture-manager.mo )
 for catalog in "${catalogs[@]}"; do
   if [[ ! -f $repo_root/locale/$catalog ]]; then
-    echo "error: locale/$catalog has not been built" >&2
+    echo "error: run make in the project root to build locale/$catalog" >&2
     exit 1
   fi
 done

@@ -3,85 +3,85 @@
   <String Id="PostureInstallerFont" Value="Meiryo UI" />
   <String Id="ProductName" Value="パナソニック 2-in-1 タブレット姿勢管理ツール" />
   <String Id="FeatureTitle" Value="パナソニック 2-in-1 タブレット姿勢管理ツール" />
-  <String Id="ArpComments" Value="パナソニック 2-in-1 パソコンの姿勢と画面の向きを管理します。" />
+  <String Id="ArpComments" Value="2-in-1 パソコンの置き方に合わせて、内蔵画面の向きを自動で調整します。" />
   <String Id="ServiceDisplayName" Value="[ProductName] ハードウェアサービス" />
-  <String Id="ServiceDescription" Value="[ProductName] の認証付きハードウェアインターフェイスを LocalSystem で提供します。" />
+  <String Id="ServiceDescription" Value="LocalSystem として動作し、検出した本体の姿勢を [ProductName] に伝えます。" />
   <String Id="ShortcutDescription" Value="[ProductName] を開く" />
-  <String Id="LaunchFrontendText" Value="アプリを起動する" />
-  <String Id="DowngradeErrorMessage" Value="より新しいバージョンの [ProductName] がインストールされています。" />
+  <String Id="LaunchFrontendText" Value="セットアップ完了後にアプリを開く" />
+  <String Id="DowngradeErrorMessage" Value="[ProductName] の新しいバージョンが既にインストールされています。" />
   <String Id="LaunchConditionMessage" Value="[ProductName] には 64 ビット版の Windows 10 以降が必要です。" />
   <String Id="WelcomeDlgTitle" Overridable="yes"
       Value="{\WixUI_Font_Bigger}[ProductName] のセットアップへようこそ" />
   <String Id="WelcomeDlgDescription"
-      Value="このウィザードでは、アプリをインストールします。「次へ」をクリックしてください。" />
+      Value="このパソコンのすべてのユーザーがアプリを使えるようになります。「次へ」を選んでください。" />
   <String Id="InstallDirDialogTitle" Value="[ProductName] のセットアップ" />
   <String Id="InstallDirDlgTitle" Overridable="yes"
       Value="{\WixUI_Font_Title}インストール先の選択" />
   <String Id="InstallDirDlgDescription"
-      Value="アプリをインストールする場所を選択してください。" />
+      Value="次のフォルダーにアプリをインストールします。" />
   <String Id="InstallDirDlgFolderLabel"
-      Value="通常は既定の場所を使用します。別の場所にインストールするには「変更」をクリックしてください。" />
+      Value="既定のフォルダーを使う場合は「次へ」、別のフォルダーを使う場合は「変更」を選んでください。" />
   <String Id="PostureChangeFolder" Value="変更(&amp;C)..." />
   <String Id="MainPathDialogTitle"
-      Value="{\WixUI_Font_Title}インストール先を使用できません" />
+      Value="{\WixUI_Font_Title}このフォルダーにはインストールできません" />
   <String Id="MainPathDialogDescription"
-      Value="別のフォルダーを選択して、もう一度お試しください。" />
+      Value="「戻る」を選び、別のフォルダーを指定してください。" />
   <String Id="MainPathErrorFormat"
-      Value="D:\Apps のようなローカルの絶対パスを入力してください。相対パス、UNC パス、無効な文字は使用できません。" />
+      Value="D:\Apps のように、ドライブ名から始まる完全なパスを入力してください。相対パス、ネットワークパス、無効な文字は使えません。" />
   <String Id="MainPathErrorNetwork"
-      Value="アプリはローカルの固定ドライブにのみインストールできます。" />
+      Value="このパソコンの固定ドライブにあるフォルダーを選んでください。" />
   <String Id="MainPathErrorProtected"
-      Value="Windows やシステムのフォルダー、ハードウェアサービス専用のフォルダーは選択できません。" />
+      Value="Windows のシステムフォルダーやハードウェアサービス専用のフォルダーにはインストールできません。別の場所を選んでください。" />
   <String Id="MainPathErrorRoot"
-      Value="ドライブのルートではなく、ドライブ内のフォルダーを選択してください。" />
+      Value="ドライブのルートは指定できません。D:\Apps のようにフォルダーを指定してください。" />
   <String Id="MainPathErrorLength"
-      Value="インストール先のパスが長すぎます。パスの短い親フォルダーを選択してください。" />
+      Value="アプリのフォルダー名を含むパスが 180 文字以内になるように、短いパスを指定してください。" />
   <String Id="MainPathErrorReparse"
-      Value="指定したパスにはジャンクション、シンボリックリンク、またはその他のリパースポイントが含まれます。通常のフォルダーを選択してください。" />
+      Value="パスにジャンクション、シンボリックリンクなどの再解析ポイントが含まれています。リンクを経由しないフォルダーを選んでください。" />
   <String Id="MainPathErrorOccupied"
-      Value="選択したフォルダーには、このアプリのインストールとは無関係なファイルが含まれています。別の親フォルダーを選択してください。" />
+      Value="同名のファイルがあるか、フォルダーに別のデータが入っています。別のインストール先を選んでください。" />
   <String Id="VerifyReadyDlgInstallTitle" Overridable="yes"
       Value="{\WixUI_Font_Title}[ProductName] のインストール確認" />
   <String Id="VerifyReadyDlgInstallText"
-      Value="「インストール」をクリックすると開始します。インストール先を変更するには「戻る」をクリックしてください。" />
+      Value="「インストール」を選ぶと開始します。インストール先を変更するには「戻る」を選んでください。" />
   <String Id="VerifyReadyDlgInstall" Overridable="yes" Value="インストール(&amp;I)" />
   <String Id="MaintenanceWelcomeDlgTitle" Overridable="yes"
       Value="{\WixUI_Font_Bigger}[ProductName] の修復またはアンインストール" />
   <String Id="MaintenanceWelcomeDlgDescription"
-      Value="このウィザードでは、現在のインストールの修復やアプリの削除ができます。「次へ」をクリックしてください。" />
+      Value="「次へ」を選ぶと、アプリの修復またはアンインストールを選択できます。" />
   <String Id="MaintenanceTypeDlgTitle" Overridable="yes"
       Value="{\WixUI_Font_Title}操作の選択" />
   <String Id="MaintenanceTypeDlgDescription"
-      Value="アプリとハードウェアサービスを修復するか、[ProductName] を削除してシステム設定を元に戻します。" />
+      Value="[ProductName] を修復またはアンインストールします。" />
   <String Id="MaintenanceTypeDlgRepairText"
-      Value="不足または破損したファイルを再インストールし、ハードウェアサービスの構成を復元します。" />
+      Value="不足しているファイルや破損したファイルを再インストールし、ハードウェアサービスの設定を元に戻します。" />
   <String Id="MaintenanceTypeDlgRemoveButton" Overridable="yes"
       Value="アンインストール(&amp;U)" />
   <String Id="MaintenanceTypeDlgRemoveButtonTooltip"
-      Value="このコンピューターから [ProductName] を削除します。" />
+      Value="このパソコンから [ProductName] をアンインストールします。" />
   <String Id="MaintenanceTypeDlgRemoveText"
-      Value="アプリとハードウェアサービスを削除し、インストール前のシステム設定に戻します。" />
+      Value="アプリとハードウェアサービスを削除し、画面とタブレット検出の設定を元に戻します。" />
   <String Id="VerifyReadyDlgRemoveTitle" Overridable="yes"
       Value="{\WixUI_Font_Title}[ProductName] のアンインストール" />
   <String Id="VerifyReadyDlgRemoveText"
-      Value="「アンインストール」をクリックすると、アプリとハードウェアサービスが削除され、画面の向き、回転ロック、タブレット状態インジケーターの設定が復元されます。Windows の再起動が必要な場合があります。" />
+      Value="「アンインストール」を選ぶと、アプリとハードウェアサービスを削除し、画面の向き、回転ロック、タブレット検出の設定を元に戻します。Windows の再起動が必要な場合があります。" />
   <String Id="VerifyReadyDlgRemove" Overridable="yes" Value="アンインストール(&amp;U)" />
   <String Id="ProgressDlgTitleRemoving" Overridable="yes"
       Value="{\WixUI_Font_Title}[ProductName] をアンインストールしています" />
   <String Id="ProgressDlgTextRemoving"
-      Value="ハードウェアサービスを停止し、画面とタブレット状態インジケーターの設定を復元しています。完了まで少しお待ちください。" />
+      Value="ハードウェアサービスを停止し、画面とタブレット検出の設定を元に戻しています。" />
   <String Id="ExitDialogInstallTitle"
-      Value="{\WixUI_Font_Bigger}パナソニック 2-in-1 タブレット姿勢管理ツール のセットアップ完了" />
+      Value="{\WixUI_Font_Bigger}パナソニック 2-in-1 タブレット姿勢管理ツールのセットアップ完了" />
   <String Id="ExitDialogInstallDescription"
-      Value="アプリとハードウェアサービスを使用できます。" />
+      Value="アプリとハードウェアサービスをインストールしました。" />
   <String Id="ExitDialogRemoveTitle"
-      Value="{\WixUI_Font_Bigger}パナソニック 2-in-1 タブレット姿勢管理ツール のアンインストール完了" />
+      Value="{\WixUI_Font_Bigger}パナソニック 2-in-1 タブレット姿勢管理ツールのアンインストール完了" />
   <String Id="ExitDialogRemoveDescription"
-      Value="アプリとハードウェアサービスはこのコンピューターから削除されました。" />
+      Value="アプリとハードウェアサービスを削除しました。" />
   <String Id="ExitDialogOptionalText"
-      Value="インストール後、新しい設定を適用するために Windows の再起動が必要な場合があります。" />
+      Value="設定を反映するために Windows の再起動が必要な場合があります。" />
   <String Id="ExitDialogRemoveOptionalText"
-      Value="アンインストールは完了しました。ハードウェアサービスやタブレット状態インジケーターの変更が反映されない場合は、Windows を再起動してください。" />
+      Value="アンインストールが完了しました。再起動を求められたら、作業内容を保存して Windows を再起動してください。" />
   <UI Dialog="LicenseAgreementDlg" Control="Title" X="135" Width="220" RightAligned="yes" />
   <UI Dialog="LicenseAgreementDlg" Control="Description" X="135" Width="220" RightAligned="yes" />
   <UI Dialog="BrowseDlg" Control="Title" X="135" Width="220" RightAligned="yes" />

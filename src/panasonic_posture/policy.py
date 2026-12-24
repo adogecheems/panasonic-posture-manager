@@ -1,31 +1,25 @@
-"""Pure posture state machine for the Panasonic posture manager.
+"""Classify posture from the caller's time, sensor sample and tablet switch.
 
-The module is deterministic and free of side effects: callers pass the current
-time and the latest :class:`~panasonic_posture.model.SensorReading`, then read
-the resulting mode.  No clocks, files, threads or D-Bus access live here.
+The controller turns the resulting mode into a target. The service and
+session adapters apply it and report the outcome separately.
 
 Internal modes
 --------------
 
 ``L`` laptop
-    Normal laptop posture; no software takeover.
+    Normal laptop posture.
 ``P`` tent prompt
-    The device looks like a tent; wait for the user to confirm.
+    Wait for confirmation before entering tent mode.
 ``Q`` stand prompt
-    The device looks like it is in stand posture; wait for the user to
-    confirm when the optional stand prompt is enabled.
+    Wait for confirmation when the stand prompt is enabled.
 ``T`` tent
-    Tent posture confirmed (software tablet, rotated 180 degrees).
+    Tent posture with the screen rotated 180 degrees.
 ``S`` stand
-    Stand posture (software tablet, rotation 0).
+    Stand posture with the screen at its normal orientation.
 ``H`` hardware
-    The physical tablet switch is ON; hardware always wins.
+    The physical tablet switch overrides software mode selection.
 ``D`` disabled
-    No trustworthy decision: sensor data is stale/invalid or the hardware
-    switch state is unknown.
-
-Only pure decisions live in this module; applying a target to devices is the
-controller/service layer's job.
+    Wait for a reliable switch reading and sufficient sensor evidence.
 """
 
 from __future__ import annotations
@@ -93,11 +87,9 @@ SETTLE_MAX_COS = math.cos(math.radians(SETTLE_MAX_ANGLE_DEGREES))
 
 @dataclass(frozen=True)
 class PolicyConfig:
-    """All posture timing constants in one place (seconds unless stated).
+    """Posture timing in seconds and limits on the smoothing history.
 
-    ``history_max_samples`` is a hard upper bound on top of the time window so
-    a pathological timestamp stream can never grow the smoothing history
-    without limit (review P1-3).
+    ``history_max_samples`` bounds memory even when timestamps stop advancing.
     """
 
     enter_seconds: float = 0.6
@@ -232,12 +224,11 @@ class Policy:
         self.stable = False
         self.fresh = False
         self.hardware: bool | None = None
-        # Smoothed samples kept for ``history_seconds``; bounded (P1-3).
+        # Samples expire by age and count.
         self.history: deque[
             tuple[float, tuple[float, float, float]]
         ] = deque()
-        # Anchors of the last *valid* sample.  Invalid samples never touch
-        # these (review P2-5).
+        # Only valid samples can advance the freshness deadline.
         self.last_stamp: float | None = None
         self.last_geometry: (
             tuple[tuple[float, float, float], float, float | None, float, float]
@@ -315,10 +306,9 @@ class Policy:
     def confirm(self, epoch: int) -> bool:
         """Turn a pending tent prompt into tent mode.
 
-        Succeeds only when the prompt is still current (mode/epoch match), the
-        hardware switch is known to be OFF, the sensor run is stable and the
-        *current* geometry is still inside the documented tent zone.  This
-        fixes review P2-6: the wider hold band must not confirm 45/150 deg.
+        The prompt must still match the mode and epoch, the switch must be
+        off and the current readings must be stable inside the tent entry
+        range. The wider range for staying in tent mode cannot authorize entry.
         """
 
         if epoch != self.epoch or not self._tent_confirmation_ready():
@@ -381,12 +371,10 @@ class Policy:
         self._source.startup_pending = False
 
     def reset_after_suspend(self, *, adopt_first_pose: bool = True) -> None:
-        """Forget everything because the machine was suspended.
+        """Discard stale readings and invalidate outstanding prompts.
 
-        ``CLOCK_BOOTTIME`` keeps running across suspend while the device pose
-        may have changed; rebuilding from the pre-sleep anchors would recreate
-        a stale mode/prompt on wakeup (review P2-7).  The epoch is bumped so
-        any notification/prompt shown before suspend is rejected afterwards.
+        The device may have moved during sleep. Advancing the epoch prevents
+        a delayed click from confirming the previous posture on wake.
         """
 
         self.epoch += 1
@@ -427,7 +415,7 @@ class Policy:
         while the device is already folded into tent or stand posture.
         """
 
-        # Invariant (P1-3): every return path prunes the smoothing history.
+        # Prune before any early return, including when the switch is unknown.
         self._prune(now)
 
         previous_hardware = self.hardware
@@ -463,9 +451,8 @@ class Policy:
         )
 
         if hardware is True:
-            # Hardware switch wins.  The sample was ingested above so the
-            # freshness anchors stay current, but no smoothing history is
-            # needed while folded and it must not grow (P1-3).
+            # Retain sample freshness but discard the smoothing history
+            # so readings taken while folded cannot establish the next pose.
             self._clear_run()
             self._source.origin = _Origin.NON_LAPTOP
             self._source.startup_pending = False
@@ -475,9 +462,8 @@ class Policy:
             return
 
         if hardware is None or not weather or self.last_geometry is None:
-            # No trustworthy decision.  A single invalid sample cannot reach
-            # this branch: freshness is measured from the last *valid* stamp,
-            # so this fires only after stale_seconds without valid data (P2-5).
+            # An unknown switch suspends control immediately. Keep the last
+            # valid geometry only while its own timestamp is still fresh.
             if not weather or self.last_geometry is None:
                 self._reset_all()
             else:
@@ -733,10 +719,9 @@ class Policy:
         self.fresh = False
 
     def _ingest(self, reading: SensorReading) -> bool:
-        """Record a valid sample; return ``False`` for invalid ones.
+        """Accept a sample only if it can contribute to posture detection.
 
-        Invalid samples must not update ``last_stamp``/``last_geometry``/
-        ``last_sample`` and must not move the stability anchor (P2-5).
+        Rejected readings leave the last valid sample and stability timer intact.
         """
 
         vector = reading.vector

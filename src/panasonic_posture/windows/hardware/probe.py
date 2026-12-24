@@ -1,8 +1,7 @@
-"""Explicit read-only WinRT accelerometer diagnostics, without input access.
+"""Read the Windows accelerometer and print a JSON report in g and m/s^2.
 
-Uses the Windows PowerShell WinRT projection already present in Windows 10.
-It neither changes ReportInterval nor opens HID/input device handles. Samples
-are diagnostic records, not engine-clock samples or evidence of mode execution.
+The probe uses WinRT through Windows PowerShell. It leaves the sensor
+reporting interval unchanged and never opens input devices.
 """
 import argparse
 import base64
@@ -106,8 +105,10 @@ def probe(*, samples: int = 5, interval_ms: int = 200) -> list[dict]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--samples', type=int, default=5)
-    parser.add_argument('--interval-ms', type=int, default=200)
+    parser.add_argument('--samples', type=int, default=5,
+                        help='number of readings, 1 to 100 (default: %(default)s)')
+    parser.add_argument('--interval-ms', type=int, default=200,
+                        help='delay between readings in milliseconds, 10 to 1000 (default: %(default)s)')
     options = parser.parse_args(argv)
     try:
         readings = probe(samples=options.samples, interval_ms=options.interval_ms)

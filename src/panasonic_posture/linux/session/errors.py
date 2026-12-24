@@ -1,16 +1,11 @@
-"""Stable error codes, localized user-facing text and session error types.
+"""Translate stable service errors for the Linux session and UI.
 
-The privileged daemon reports a machine readable :class:`protocol.ErrorCode`
-plus a free-form ``detail`` that is meant for logs only.  This module is the
-shared code -> message mapping used by both the session adapter and Python UI.  ``tests/check_i18n.py`` extracts every
-translatable literal from this file and verifies the gettext catalog covers
-them.
+Only the error code selects a message. Free-form details belong in the
+diagnostic log. The translation check verifies that both platforms map
+each code to the same English source string.
 
-The translation catalog is resolved at import time.  Installed systems have
-``/usr/share/locale/<lang>/LC_MESSAGES/panasonic-posture-manager.mo``; a
-source checkout falls back to ``<repo>/locale`` (the directory ``make``
-builds).  Japanese and Simplified Chinese locale variants are normalized
-centrally. Traditional Chinese falls back to the English source text.
+At import time, prefer the explicit locale override, then the installed
+catalogs, then the catalogs built by ``make`` in the checkout.
 """
 
 from __future__ import annotations
@@ -75,47 +70,47 @@ def get_translator() -> Translator:
 
 # msgids are user visible: keep them short, neutral and free of details.
 ERROR_MESSAGES: dict[str, str] = {
-    ErrorCode.INVALID_MODE: _("This mode is not available right now."),
-    ErrorCode.ACCESS_DENIED: _("Please switch back to the local desktop and try again."),
-    ErrorCode.UNSUPPORTED_MODEL: _("This model does not support automatic mode changes."),
-    ErrorCode.HARDWARE_PRIORITY: _("The tablet switch currently controls the mode."),
+    ErrorCode.INVALID_MODE: _("This mode is currently unavailable."),
+    ErrorCode.ACCESS_DENIED: _("Return to the desktop on this device and try again."),
+    ErrorCode.UNSUPPORTED_MODEL: _("This device does not support automatic mode switching."),
+    ErrorCode.HARDWARE_PRIORITY: _("Unfold the screen before choosing a mode."),
     ErrorCode.EXPIRED_CONFIRMATION: _(
-        "The posture prompt has expired. Wait for it to appear again."
+        "This prompt has expired. Wait for a new prompt before confirming."
     ),
-    ErrorCode.CONFIG_WRITE: _("The setting could not be saved. Please try again."),
+    ErrorCode.CONFIG_WRITE: _("Could not save the settings. Try again."),
     ErrorCode.RELAY_START: _(
-        "The internal keyboard and touchpad could not be controlled. Please try again."
+        "Could not take control of the built-in keyboard and touchpad. Try again."
     ),
-    ErrorCode.RELAY_EXITED: _("Internal input control stopped. Please try again."),
+    ErrorCode.RELAY_EXITED: _("Keyboard and touchpad control stopped. Try again."),
     ErrorCode.RELAY_HEARTBEAT: _(
-        "Internal input control stopped responding. Please try again."
+        "Keyboard and touchpad control stopped responding. Try again."
     ),
     ErrorCode.RELAY_INPUT: _(
-        "The internal keyboard and touchpad could not be disabled. Please try again."
+        "Could not disable the built-in keyboard and touchpad. Try again."
     ),
-    ErrorCode.NATIVE_RECOVERY: _("The tablet switch state could not be restored. Restart the service if input behaves unexpectedly."),
-    ErrorCode.SENSOR_TIMEOUT: _("No posture data is available right now."),
+    ErrorCode.NATIVE_RECOVERY: _("Could not restore the tablet switch. If the keyboard or touchpad stops working, restart the background service."),
+    ErrorCode.SENSOR_TIMEOUT: _("Cannot detect the current posture. Keep the device still and try again."),
     ErrorCode.CALIBRATION_NOT_READY: _(
-        "Place the device in laptop form on a flat desk and hold it still for about two seconds, then try again."
+        "Open the device like a laptop on a level desk. Leave it still for about two seconds and try again."
     ),
     ErrorCode.DISPLAY_MIRRORED: _(
-        "This screen arrangement cannot be rotated. Please adjust the display settings."
+        "Check that the built-in display is on and screen mirroring is off."
     ),
     ErrorCode.DISPLAY_LAYOUT: _(
-        "The external display arrangement does not allow this mode."
+        "Check the display arrangement in system settings and try again."
     ),
     ErrorCode.DISPLAY_TRANSFORM: _(
-        "The screen rotation could not be applied. Please try again."
+        "Could not rotate the screen. Try again."
     ),
     ErrorCode.DISPLAY_LOCK: _(
-        "The rotation lock could not be changed. Please try again."
+        "Could not change the rotation lock. Try again."
     ),
-    ErrorCode.DISPLAY_UNAVAILABLE: _("Screen rotation is not available right now."),
+    ErrorCode.DISPLAY_UNAVAILABLE: _("Screen rotation is temporarily unavailable."),
     ErrorCode.DISPLAY_UNKNOWN_MODE: _("This display mode is not supported."),
     ErrorCode.DISPLAY_IDENTITY: _(
-        "The internal screen changed while applying the mode. Please try again."
+        "Could not identify the built-in display. Check the display settings and try again."
     ),
-    ErrorCode.INTERNAL: _("Something went wrong. Please try again."),
+    ErrorCode.INTERNAL: _("An unexpected error occurred. Try again."),
 }
 
 

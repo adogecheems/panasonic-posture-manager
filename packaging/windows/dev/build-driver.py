@@ -1,8 +1,8 @@
-"""Compile the development KMDF filter using explicitly supplied local tools.
+"""Build an unsigned KMDF filter for development and inspection only.
 
-Produces an UNSIGNED image for inspection, not an installable driver package.
-Does not download tools, install services, enroll devices or change Windows
-boot/security settings. SDK/WDK headers and WDF libraries must already exist.
+Supply local copies of Zig, the Windows SDK and WDK 26100, and KMDF 1.31.
+This script leaves Windows services, devices and boot settings unchanged.
+Do not install the generated driver.
 """
 import argparse
 from pathlib import Path
@@ -69,11 +69,12 @@ def main():
     parser.add_argument('--compiler', type=Path, required=True, help='local Zig executable with clang/lld-link')
     parser.add_argument('--sdk', type=Path, required=True, help='extracted Microsoft.Windows.SDK.CPP package')
     parser.add_argument('--wdk', type=Path, required=True, help='extracted Microsoft.Windows.WDK.x64 package')
-    parser.add_argument('--output', type=Path, default=ROOT / 'build/windows-driver')
+    parser.add_argument('--output', type=Path, default=ROOT / 'build/windows-driver',
+                        help='output folder (default: build/windows-driver)')
     parser.add_argument('--control-fixture', action='store_true', help='also build a pure C user-mode DLL for ABI tests')
     options = parser.parse_args()
     if sys.platform != 'win32':
-        parser.error('run this explicit development build on Windows')
+        parser.error('run this development build on Windows')
     print(build(options.compiler, options.sdk, options.wdk, options.output, control_fixture=options.control_fixture))
 
 

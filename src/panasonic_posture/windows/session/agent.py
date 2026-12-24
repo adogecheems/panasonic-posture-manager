@@ -247,9 +247,13 @@ class WindowsSessionAgent:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--journal', type=Path, required=True, help='explicit per-user display recovery journal')
-    parser.add_argument('--stop-event', help='SYSTEM-owned stop signal from the trusted launcher')
+    parser = argparse.ArgumentParser(
+        description='Manage display rotation for the local Windows session. '
+                    'The installed hardware service launches and authorizes this process.'
+    )
+    parser.add_argument('--journal', type=Path, required=True,
+                        help='path to the display recovery journal for the current user')
+    parser.add_argument('--stop-event', help='name of the SYSTEM-owned stop event supplied by the service')
     options = parser.parse_args(argv)
     if sys.platform != 'win32':
         parser.error('native session agent requires Windows')

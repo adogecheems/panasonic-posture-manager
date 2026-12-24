@@ -13,7 +13,7 @@ output_dir=${1:-"$repo_root/dist/packages"}
 version=$(python3 "$repo_root/packaging/common/release_version.py")
 arch=$(uname -m)
 if [[ $arch != x86_64 ]]; then
-  echo "error: this project currently publishes only x86_64 RPMs, not $arch" >&2
+  echo "error: building the RPM requires x86_64 (detected $arch)" >&2
   exit 1
 fi
 

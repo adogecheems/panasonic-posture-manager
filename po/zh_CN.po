@@ -28,11 +28,11 @@ msgstr "设置"
 msgid "Panasonic 2-in-1 Tablet Posture Management Tool"
 msgstr "松下二合一平板电脑姿态管理工具"
 
-msgid "Connecting to background service…"
+msgid "Connecting to the background service…"
 msgstr "正在连接后台服务…"
 
 msgid "Background service unavailable"
-msgstr "后台服务未连接"
+msgstr "无法连接后台服务"
 
 msgid "Enter tent mode"
 msgstr "进入帐篷模式"
@@ -43,41 +43,41 @@ msgstr "进入支架模式"
 msgid "Retry"
 msgstr "重试"
 
-msgid "Tablet switch state is unavailable. Restart the background service or check the tablet device configuration."
-msgstr "无法取得平板开关状态。请重启后台服务或检查平板设备配置。"
+msgid "Cannot tell if the screen is folded back. Open the device like a laptop and try again."
+msgstr "无法判断屏幕是否已折回。请将电脑展开成笔记本形态后重试。"
 
-msgid "No posture data is available. Keep the device still; switching will resume automatically."
-msgstr "暂时没有姿态数据，请将设备静置，恢复后会自动继续切换。"
+msgid "Waiting for sensor readings. Keep the device still. Switching will resume automatically."
+msgstr "请将电脑放稳。收到传感器数据后，应用会自动恢复切换。"
 
-msgid "Switching is taking longer than usual. Please wait or choose another mode in Settings."
-msgstr "切换耗时较长，请稍候，或到设置中选择其他模式。"
+msgid "Switching is taking longer than usual. Wait a moment or choose another mode in Settings."
+msgstr "切换时间比平时长。请稍候，或在“设置”中选择其他模式。"
 
 msgid "Retrying…"
 msgstr "正在重试…"
 
-msgid "Mode change failed"
-msgstr "模式切换失败"
+msgid "Mode change failed. {reason}"
+msgstr "模式切换失败。{reason}"
 
-msgid "Unable to change settings"
-msgstr "无法修改设置"
+msgid "Could not change settings. {reason}"
+msgstr "无法更改设置。{reason}"
 
 msgid "Automatic mode"
 msgstr "自动模式"
 
-msgid "You can still select tent mode manually when this is off."
+msgid "You can still select tent mode manually."
 msgstr "关闭后仍可手动选择帐篷模式。"
 
-msgid "Tent mode notification"
-msgstr "帐篷模式提示"
+msgid "Confirm tent mode"
+msgstr "帐篷模式确认"
 
-msgid "Ask before switching to tent mode when the base is upright"
-msgstr "底座立起时，询问是否进入帐篷模式"
+msgid "Ask before switching from laptop to tent mode."
+msgstr "从笔记本模式切换到帐篷模式时需要确认。"
 
-msgid "Stand mode notification"
-msgstr "支架模式提示"
+msgid "Confirm stand mode"
+msgstr "支架模式确认"
 
-msgid "Ask before switching to stand mode when the base is folded back"
-msgstr "底座倒置平放时，先询问是否进入支架模式"
+msgid "Ask before switching from laptop to stand mode."
+msgstr "从笔记本模式切换到支架模式时需要确认。"
 
 msgid "Sensor"
 msgstr "传感器"
@@ -85,11 +85,11 @@ msgstr "传感器"
 msgid "Sensor calibration"
 msgstr "传感器校准"
 
-msgid "Place the device in laptop form on a flat desk, then calibrate."
-msgstr "将设备以笔记本形态平放在桌面上，然后进行校准。"
+msgid "Open the laptop and place its base flat on a level desk."
+msgstr "展开成笔记本，放在水平桌面上。"
 
-msgid "A custom flat-desk reference is in use."
-msgstr "当前使用自定义的桌面水平基准。"
+msgid "Using your last calibration as the level reference."
+msgstr "正在使用上次校准的水平基准。"
 
 msgid "Calibrate"
 msgstr "校准"
@@ -97,11 +97,11 @@ msgstr "校准"
 msgid "Calibrate sensor"
 msgstr "校准传感器"
 
-msgid "Calibrate sensor?"
-msgstr "校准传感器？"
+msgid "Calibrate the sensor?"
+msgstr "要校准传感器吗？"
 
-msgid "Place the device in laptop form on a flat, stable desk and wait about two seconds before confirming. Its current direction will become the level reference."
-msgstr "请将设备以笔记本形态平放在稳定的桌面上，静置约两秒后再确认。当前方向将作为水平基准。"
+msgid "Open the laptop and rest the base on a level, stable desk. Wait about two seconds without moving it, then select Calibrate. The sensor will treat this position as level."
+msgstr "将电脑展开成笔记本，底座平放在水平、稳固的桌面上。静置约两秒后，点击“校准”。应用会将此时的角度作为水平基准。"
 
 msgid "Cancel"
 msgstr "取消"
@@ -110,25 +110,25 @@ msgid "Calibrating…"
 msgstr "正在校准…"
 
 msgid "Resetting…"
-msgstr "正在恢复…"
+msgstr "正在恢复默认值…"
 
 msgid "Reset"
 msgstr "恢复默认"
 
 msgid "Reset sensor calibration"
-msgstr "恢复默认传感器校准"
+msgstr "将传感器校准恢复为默认值"
 
-msgid "Sensor direction calibrated."
-msgstr "传感器方向已校准。"
+msgid "Sensor calibrated."
+msgstr "传感器已校准。"
 
-msgid "Sensor direction reset."
-msgstr "传感器校准已恢复默认。"
+msgid "Sensor calibration reset to default."
+msgstr "传感器校准已恢复为默认值。"
 
-msgid "Unable to calibrate sensor"
-msgstr "无法校准传感器"
+msgid "Could not calibrate the sensor. {reason}"
+msgstr "传感器校准失败。{reason}"
 
-msgid "Unable to reset sensor calibration"
-msgstr "无法恢复传感器校准默认值"
+msgid "Could not reset calibration. {reason}"
+msgstr "无法恢复默认校准值。{reason}"
 
 msgid "Mode selection"
 msgstr "模式选择"
@@ -136,17 +136,17 @@ msgstr "模式选择"
 msgid "Automatic"
 msgstr "自动"
 
-msgid "Switch automatically with the current posture"
-msgstr "根据当前形态自动切换"
+msgid "Switch modes as you reposition the device."
+msgstr "根据电脑的摆放方式自动切换模式。"
 
-msgid "Best for typing and precise work"
-msgstr "适合打字和精细操作"
+msgid "Landscape view with the keyboard facing up."
+msgstr "键盘朝上，画面保持正常横屏。"
 
-msgid "Designed for use in tent form"
-msgstr "适合帐篷形态使用"
+msgid "Rotate the screen 180° for an inverted V."
+msgstr "将电脑立成倒 V 形，画面翻转 180°。"
 
-msgid "Designed for viewing in stand form"
-msgstr "适合支架形态观看"
+msgid "Landscape view with the keyboard facing down."
+msgstr "键盘朝下平放，画面保持正常横屏。"
 
 msgid "About"
 msgstr "关于"
@@ -160,86 +160,86 @@ msgstr "版本"
 msgid "GitHub"
 msgstr "GitHub"
 
-msgid "Visit repository"
-msgstr "访问仓库"
+msgid "Open repository"
+msgstr "打开项目仓库"
 
-msgid "Let's note is a trademark of Panasonic Corporation. The author does not claim any rights to the trademark and is not associated with it."
-msgstr "Let's note 是松下电器株式会社（Panasonic Corporation）的商标；本项目作者不主张该商标的任何权利，亦与该商标无关联。"
+msgid "Let's note is a trademark of Panasonic Corporation. The author is independent of Panasonic and claims no rights to the trademark."
+msgstr "Let's note 是松下电器株式会社（Panasonic Corporation）的商标。本项目作者与松下无关联，也不主张对该商标享有任何权利。"
 
-msgid "Confirm on the app’s home page."
-msgstr "请在应用主页确认切换。"
+msgid "Open the app and confirm on the Current posture page."
+msgstr "请打开应用，在“当前姿态”页面确认切换。"
 
-msgid "Tap to enable tent mode"
-msgstr "轻触以启用帐篷模式"
+msgid "Tap to rotate the screen 180°."
+msgstr "点击通知，将画面翻转 180°。"
 
-msgid "Tap to enable stand mode"
-msgstr "轻触以启用支架模式"
+msgid "Tap to keep the screen in landscape."
+msgstr "点击通知，让画面保持正常横屏。"
 
-msgid "Waiting for the desktop to get ready…"
-msgstr "正在等待桌面功能就绪…"
+msgid "Waiting for the desktop…"
+msgstr "正在等待桌面就绪…"
 
-msgid "This model does not support automatic mode changes."
-msgstr "当前机型不支持自动切换模式。"
+msgid "This device does not support automatic mode switching."
+msgstr "此设备不支持自动切换模式。"
 
-msgid "This mode is not available right now."
-msgstr "当前无法选择该模式。"
+msgid "This mode is currently unavailable."
+msgstr "暂时无法使用此模式。"
 
-msgid "Please switch back to the local desktop and try again."
-msgstr "请切回本机桌面后重试。"
+msgid "Return to the desktop on this device and try again."
+msgstr "请回到这台电脑的本地桌面后重试。"
 
-msgid "The tablet switch currently controls the mode."
-msgstr "当前模式由平板开关控制。"
+msgid "Unfold the screen before choosing a mode."
+msgstr "请先将屏幕从机身背面展开，再选择模式。"
 
-msgid "The posture prompt has expired. Wait for it to appear again."
-msgstr "姿态提示已失效，请等待提示再次出现。"
+msgid "This prompt has expired. Wait for a new prompt before confirming."
+msgstr "这次切换提示已失效。请等新提示出现后再确认。"
 
-msgid "The setting could not be saved. Please try again."
-msgstr "设置保存失败，请重试。"
+msgid "Could not save the settings. Try again."
+msgstr "无法保存设置，请重试。"
 
-msgid "The internal keyboard and touchpad could not be controlled. Please try again."
-msgstr "暂时无法控制内置键盘和触控板，请重试。"
+msgid "Could not take control of the built-in keyboard and touchpad. Try again."
+msgstr "无法控制内置键盘和触控板，请重试。"
 
-msgid "Internal input control stopped. Please try again."
-msgstr "内置输入控制已停止，请重试。"
+msgid "Keyboard and touchpad control stopped. Try again."
+msgstr "内置键盘和触控板的控制已中断，请重试。"
 
-msgid "Internal input control stopped responding. Please try again."
-msgstr "内置输入控制无响应，请重试。"
+msgid "Keyboard and touchpad control stopped responding. Try again."
+msgstr "控制内置键盘和触控板时没有收到响应，请重试。"
 
-msgid "The internal keyboard and touchpad could not be disabled. Please try again."
-msgstr "暂时无法停用内置键盘和触控板，请重试。"
+msgid "Could not disable the built-in keyboard and touchpad. Try again."
+msgstr "无法停用内置键盘和触控板，请重试。"
 
-msgid "The tablet switch state could not be restored. Restart the service if input behaves unexpectedly."
-msgstr "平板开关状态恢复失败；如键盘或触控板异常，请重启服务。"
+msgid "Could not restore the tablet switch. If the keyboard or touchpad stops working, restart the background service."
+msgstr "无法恢复平板开关状态。如果键盘或触控板异常，请重启后台服务。"
 
-msgid "No posture data is available right now."
-msgstr "当前无法获取姿态数据。"
+msgid "Cannot detect the current posture. Keep the device still and try again."
+msgstr "暂时无法识别当前姿态。请将电脑放稳后重试。"
 
-msgid "Place the device in laptop form on a flat desk and hold it still for about two seconds, then try again."
-msgstr "请将设备以笔记本形态平放在桌面上，静置约两秒后再试。"
+msgid "Open the device like a laptop on a level desk. Leave it still for about two seconds and try again."
+msgstr "请将电脑展开成笔记本，平放在水平桌面上，静置约两秒后重试。"
 
-msgid "This screen arrangement cannot be rotated. Please adjust the display settings."
-msgstr "当前屏幕布局无法旋转，请调整显示设置。"
+msgid "Check that the built-in display is on and screen mirroring is off."
+msgstr "请在显示设置中启用内屏，并关闭屏幕镜像或复制显示。"
 
-msgid "The external display arrangement does not allow this mode."
-msgstr "当前外接显示器布局不允许该模式。"
+msgid "Check the display arrangement in system settings and try again."
+msgstr "请在系统设置中检查显示器排列，然后重试。"
 
-msgid "The screen rotation could not be applied. Please try again."
-msgstr "屏幕方向调整失败，请重试。"
+msgid "Could not rotate the screen. Try again."
+msgstr "无法旋转屏幕，请重试。"
 
-msgid "The rotation lock could not be changed. Please try again."
-msgstr "旋转锁定切换失败，请重试。"
+msgid "Could not change the rotation lock. Try again."
+msgstr "无法更改屏幕旋转锁定设置，请重试。"
 
-msgid "Screen rotation is not available right now."
-msgstr "暂时无法调整屏幕方向。"
+msgid "Screen rotation is temporarily unavailable."
+msgstr "暂时无法旋转屏幕。"
 
 msgid "This display mode is not supported."
 msgstr "不支持该显示模式。"
 
-msgid "The internal screen changed while applying the mode. Please try again."
-msgstr "应用模式时内屏发生变化，请重试。"
+msgid "Could not identify the built-in display. Check the display settings and try again."
+msgstr "无法识别内屏。请检查显示设置后重试。"
 
-msgid "Something went wrong. Please try again."
-msgstr "操作失败，请重试。"
+msgid "An unexpected error occurred. Try again."
+msgstr "发生意外错误，请重试。"
 
 msgid "Laptop"
 msgstr "笔记本"
@@ -259,20 +259,20 @@ msgstr "请重试。"
 msgid "System"
 msgstr "跟随系统"
 
-msgid "Unable to complete the operation"
-msgstr "操作未能完成"
+msgid "Action failed"
+msgstr "操作失败"
 
-msgid "The background service is not connected yet."
-msgstr "后台服务尚未连接。"
+msgid "The app is not connected to the background service."
+msgstr "应用尚未连接到后台服务。"
 
-msgid "The background service could not start. Please try again."
-msgstr "后台服务未能启动，请重试。"
+msgid "Could not start posture control. Reopen the app and try again."
+msgstr "无法启动姿态控制。请重新打开应用后重试。"
 
-msgid "Return to automatic"
-msgstr "返回自动"
+msgid "Return to automatic mode"
+msgstr "恢复自动模式"
 
 msgid "Detect tent mode automatically"
-msgstr "自动识别帐篷模式"
+msgstr "自动识别帐篷姿态"
 
 msgid "Open app"
 msgstr "打开应用"
@@ -280,38 +280,50 @@ msgstr "打开应用"
 msgid "Quit"
 msgstr "退出"
 
-msgid "The system tray is unavailable. Closing this window will stop the app."
-msgstr "系统托盘不可用，关闭此窗口将停止程序。"
+msgid "The system tray is unavailable. Closing this window will quit the app."
+msgstr "系统托盘不可用。关闭此窗口将退出应用。"
 
-msgid "Tent mode is available"
-msgstr "可以切换到帐篷模式"
+msgid "Switch to tent mode?"
+msgstr "要切换到帐篷模式吗？"
 
-msgid "Stand mode is available"
-msgstr "可以切换到支架模式"
+msgid "Switch to stand mode?"
+msgstr "要切换到支架模式吗？"
 
-msgid "Tap to enable the current posture."
-msgstr "点击即可切换到当前姿态。"
+msgid "Could not confirm the mode change"
+msgstr "无法确认模式切换"
 
-msgid "Hardware mode is unavailable"
-msgstr "硬件模式不可用"
+msgid "Open the app and check the Current posture page."
+msgstr "请打开应用，查看“当前姿态”页面。"
 
-msgid "Run from the active local desktop with a normal user account."
-msgstr "请从当前活动的本地桌面使用普通用户账户运行。"
+msgid "Could not quit the app"
+msgstr "无法退出应用"
 
-msgid "Background"
+msgid "The app is still running. Wait a moment and try quitting again."
+msgstr "应用仍在运行，请稍后再试一次。"
+
+msgid "Could not open the window"
+msgstr "无法打开主窗口"
+
+msgid "Could not start the app"
+msgstr "无法启动应用"
+
+msgid "Sign in directly on this PC and open the app without administrator privileges."
+msgstr "请直接在这台电脑上登录，以普通权限打开应用。"
+
+msgid "Background activity"
 msgstr "后台运行"
 
 msgid "Start at login"
 msgstr "登录时启动"
 
-msgid "A login startup entry already points to another app or location."
-msgstr "已有登录启动项指向其他应用或位置。"
+msgid "The existing startup entry points to another app or location. It was left unchanged."
+msgstr "登录启动项指向其他应用或位置，已保留原设置。"
 
-msgid "Login startup is unavailable from this location."
-msgstr "当前位置不支持登录时启动。"
+msgid "Start at login is currently unavailable."
+msgstr "暂时无法设置登录时启动。"
 
 msgid "Start in the system tray when you sign in."
-msgstr "登录后在系统托盘运行。"
+msgstr "登录后在系统托盘中运行，不打开主窗口。"
 
 msgid "Check for updates"
 msgstr "检查更新"
@@ -319,11 +331,11 @@ msgstr "检查更新"
 msgid "Checking…"
 msgstr "正在检查…"
 
-msgid "New version available: {version}"
-msgstr "发现新版本：{version}"
+msgid "Version {version} is available"
+msgstr "可更新至 {version}"
 
 msgid "Up to date"
 msgstr "已是最新版本"
 
 msgid "Unable to check for updates. Try again later."
-msgstr "无法检查更新，请稍后再试。"
+msgstr "无法检查更新，请稍后重试。"

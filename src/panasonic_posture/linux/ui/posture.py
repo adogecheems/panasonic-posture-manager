@@ -44,7 +44,7 @@ class PosturePage:
         self.confirm_button.connect('clicked', self._confirm)
         self.retry_button = Gtk.Button(label=_('Retry'), visible=False, halign=Gtk.Align.CENTER)
         self.retry_button.connect('clicked', self._retry)
-        self.auto_button = Gtk.Button(label=_('Return to automatic'), visible=False, halign=Gtk.Align.CENTER)
+        self.auto_button = Gtk.Button(label=_('Return to automatic mode'), visible=False, halign=Gtk.Align.CENTER)
         self.auto_button.connect('clicked', self._return_auto)
         for child in (self.drawing, self.heading, self.detail, self.confirm_button, self.retry_button, self.auto_button):
             self.widget.append(child)
@@ -82,17 +82,17 @@ class PosturePage:
             return
         text = ''
         if self._model.detail == Detail.ERROR:
-            text = f"{_('Mode change failed')}: {error_text(state['error_code'])}"
+            text = _('Mode change failed. {reason}').format(reason=error_text(state['error_code']))
         elif self._model.detail == Detail.SESSION:
-            text = _('Waiting for the desktop to get ready…')
+            text = _('Waiting for the desktop…')
         elif self._model.detail == Detail.UNSUPPORTED:
-            text = _('This model does not support automatic mode changes.')
+            text = _('This device does not support automatic mode switching.')
         elif self._model.detail == Detail.SWITCH:
-            text = _('Tablet switch state is unavailable. Restart the background service or check the tablet device configuration.')
+            text = _('Cannot tell if the screen is folded back. Open the device like a laptop and try again.')
         elif self._model.detail == Detail.SENSOR:
-            text = _('No posture data is available. Keep the device still; switching will resume automatically.')
+            text = _('Waiting for sensor readings. Keep the device still. Switching will resume automatically.')
         elif self._model.detail == Detail.SLOW:
-            text = _('Switching is taking longer than usual. Please wait or choose another mode in Settings.')
+            text = _('Switching is taking longer than usual. Wait a moment or choose another mode in Settings.')
         elif self._model.detail == Detail.COMPATIBLE:
             text = ''
         self.detail.set_label(text)

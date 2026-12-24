@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Validate a built AUR -bin package against its source Arch package."""
+"""Compare the AUR -bin package with the Arch release archive and generated
+metadata without installing either package."""
 
 from __future__ import annotations
 
@@ -186,9 +187,18 @@ def check_binary(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True, type=Path)
-    parser.add_argument("--binary", required=True, type=Path)
-    parser.add_argument("--metadata", required=True, type=Path)
+    parser.add_argument(
+        "--source", required=True, type=Path,
+        help="original panasonic-posture-manager .pkg.tar.zst release archive",
+    )
+    parser.add_argument(
+        "--binary", required=True, type=Path,
+        help="panasonic-posture-manager-bin .pkg.tar.zst built from that archive",
+    )
+    parser.add_argument(
+        "--metadata", required=True, type=Path,
+        help="directory containing the generated SRCINFO or .SRCINFO and its install script",
+    )
     return parser.parse_args()
 
 

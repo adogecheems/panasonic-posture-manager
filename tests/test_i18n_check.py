@@ -74,8 +74,8 @@ class I18nCheckTests(unittest.TestCase):
             check_i18n.placeholders('Hello %(name)s {version}'),
             (Counter({'%(name)s': 1}), Counter({'version': 1})),
         )
-        source = check_i18n.placeholders('New version available: {version}')
-        translated = check_i18n.placeholders('发现新版本：')
+        source = check_i18n.placeholders('Version {version} is available')
+        translated = check_i18n.placeholders('可更新到新版本')
         self.assertNotEqual(source, translated)
 
     def test_repository_metadata_and_catalog_pass(self):

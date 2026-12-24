@@ -28,8 +28,8 @@ msgstr "設定"
 msgid "Panasonic 2-in-1 Tablet Posture Management Tool"
 msgstr "パナソニック 2-in-1 タブレット姿勢管理ツール"
 
-msgid "Connecting to background service…"
-msgstr "バックグラウンドサービスに接続しています…"
+msgid "Connecting to the background service…"
+msgstr "バックグラウンドサービスに接続中…"
 
 msgid "Background service unavailable"
 msgstr "バックグラウンドサービスに接続できません"
@@ -43,92 +43,92 @@ msgstr "スタンドモードに切り替える"
 msgid "Retry"
 msgstr "再試行"
 
-msgid "Tablet switch state is unavailable. Restart the background service or check the tablet device configuration."
-msgstr "タブレット切り替えスイッチの状態を取得できません。バックグラウンドサービスを再起動するか、タブレットデバイスの設定を確認してください。"
+msgid "Cannot tell if the screen is folded back. Open the device like a laptop and try again."
+msgstr "画面が背面まで折り返されているか確認できません。ノートパソコンの形に開いて、もう一度お試しください。"
 
-msgid "No posture data is available. Keep the device still; switching will resume automatically."
-msgstr "姿勢を検出できません。本体を動かさずにお待ちください。検出が再開すると、自動で切り替わります。"
+msgid "Waiting for sensor readings. Keep the device still. Switching will resume automatically."
+msgstr "本体を動かさずにお待ちください。センサーからデータを受信すると、自動で切り替えを再開します。"
 
-msgid "Switching is taking longer than usual. Please wait or choose another mode in Settings."
-msgstr "切り替えに時間がかかっています。そのままお待ちいただくか、設定で別のモードを選んでください。"
+msgid "Switching is taking longer than usual. Wait a moment or choose another mode in Settings."
+msgstr "切り替えに時間がかかっています。しばらく待つか、「設定」で別のモードを選んでください。"
 
 msgid "Retrying…"
-msgstr "再試行しています…"
+msgstr "再試行中…"
 
-msgid "Mode change failed"
-msgstr "モードを切り替えられませんでした"
+msgid "Mode change failed. {reason}"
+msgstr "モードを切り替えられませんでした。{reason}"
 
-msgid "Unable to change settings"
-msgstr "設定を変更できませんでした"
+msgid "Could not change settings. {reason}"
+msgstr "設定を変更できませんでした。{reason}"
 
 msgid "Automatic mode"
 msgstr "自動モード"
 
-msgid "You can still select tent mode manually when this is off."
-msgstr "オフにしても、手動でテントモードに切り替えられます。"
+msgid "You can still select tent mode manually."
+msgstr "オフでも手動でテントを選べます。"
 
-msgid "Tent mode notification"
-msgstr "テントモードの通知"
+msgid "Confirm tent mode"
+msgstr "テントへの切り替え時に確認"
 
-msgid "Ask before switching to tent mode when the base is upright"
-msgstr "キーボード側を立てたときに、テントモードに切り替えるか確認します"
+msgid "Ask before switching from laptop to tent mode."
+msgstr "ノートパソコンからの切り替えが対象です。"
 
-msgid "Stand mode notification"
-msgstr "スタンドモードの通知"
+msgid "Confirm stand mode"
+msgstr "スタンドへの切り替え時に確認"
 
-msgid "Ask before switching to stand mode when the base is folded back"
-msgstr "キーボードを下にして置いたときに、スタンドモードに切り替えるか確認します"
+msgid "Ask before switching from laptop to stand mode."
+msgstr "ノートパソコンからの切り替えが対象です。"
 
 msgid "Sensor"
 msgstr "センサー"
 
 msgid "Sensor calibration"
-msgstr "センサーのキャリブレーション"
+msgstr "センサーの補正"
 
-msgid "Place the device in laptop form on a flat desk, then calibrate."
-msgstr "ノートパソコン型に開いて水平な机に置き、センサーをキャリブレーションします。"
+msgid "Open the laptop and place its base flat on a level desk."
+msgstr "ノートパソコンの形で水平な机に置きます。"
 
-msgid "A custom flat-desk reference is in use."
-msgstr "キャリブレーションで設定した水平基準を使用しています。"
+msgid "Using your last calibration as the level reference."
+msgstr "前回の補正で記録した傾きを水平の基準にしています。"
 
 msgid "Calibrate"
-msgstr "キャリブレーション"
+msgstr "補正"
 
 msgid "Calibrate sensor"
-msgstr "センサーをキャリブレーション"
+msgstr "センサーを補正"
 
-msgid "Calibrate sensor?"
-msgstr "センサーをキャリブレーションしますか？"
+msgid "Calibrate the sensor?"
+msgstr "センサーを補正しますか？"
 
-msgid "Place the device in laptop form on a flat, stable desk and wait about two seconds before confirming. Its current direction will become the level reference."
-msgstr "ノートパソコン型に開いて水平で安定した机に置き、約2秒間動かさずに待ってから確定してください。そのときの向きが水平の基準になります。"
+msgid "Open the laptop and rest the base on a level, stable desk. Wait about two seconds without moving it, then select Calibrate. The sensor will treat this position as level."
+msgstr "ノートパソコンの形に開き、水平で安定した机に置いてください。約2秒間動かさずに待ってから「補正」を選びます。そのときの傾きが水平の基準になります。"
 
 msgid "Cancel"
 msgstr "キャンセル"
 
 msgid "Calibrating…"
-msgstr "キャリブレーションしています…"
+msgstr "補正中…"
 
 msgid "Resetting…"
-msgstr "リセットしています…"
+msgstr "リセット中…"
 
 msgid "Reset"
 msgstr "リセット"
 
 msgid "Reset sensor calibration"
-msgstr "センサーのキャリブレーションをリセット"
+msgstr "センサーの補正をリセット"
 
-msgid "Sensor direction calibrated."
-msgstr "センサーのキャリブレーションが完了しました。"
+msgid "Sensor calibrated."
+msgstr "センサーを補正しました。"
 
-msgid "Sensor direction reset."
-msgstr "センサーのキャリブレーションを初期値に戻しました。"
+msgid "Sensor calibration reset to default."
+msgstr "センサーの補正値を初期値に戻しました。"
 
-msgid "Unable to calibrate sensor"
-msgstr "センサーをキャリブレーションできませんでした"
+msgid "Could not calibrate the sensor. {reason}"
+msgstr "センサーを補正できませんでした。{reason}"
 
-msgid "Unable to reset sensor calibration"
-msgstr "センサーのキャリブレーションをリセットできませんでした"
+msgid "Could not reset calibration. {reason}"
+msgstr "補正値をリセットできませんでした。{reason}"
 
 msgid "Mode selection"
 msgstr "モード選択"
@@ -136,17 +136,17 @@ msgstr "モード選択"
 msgid "Automatic"
 msgstr "自動"
 
-msgid "Switch automatically with the current posture"
-msgstr "本体の姿勢に合わせて自動で切り替えます"
+msgid "Switch modes as you reposition the device."
+msgstr "本体の置き方に合わせてモードを切り替えます。"
 
-msgid "Best for typing and precise work"
-msgstr "タイピングや細かい操作に適しています"
+msgid "Landscape view with the keyboard facing up."
+msgstr "キーボードを上にして横向きで表示します。"
 
-msgid "Designed for use in tent form"
-msgstr "テント型で使うときに適しています"
+msgid "Rotate the screen 180° for an inverted V."
+msgstr "逆 V 字に立て、画面を 180° 回転させます。"
 
-msgid "Designed for viewing in stand form"
-msgstr "スタンド型で画面を見るときに適しています"
+msgid "Landscape view with the keyboard facing down."
+msgstr "キーボードを下にして横向きで表示します。"
 
 msgid "About"
 msgstr "このアプリについて"
@@ -160,86 +160,86 @@ msgstr "バージョン"
 msgid "GitHub"
 msgstr "GitHub"
 
-msgid "Visit repository"
+msgid "Open repository"
 msgstr "リポジトリを開く"
 
-msgid "Let's note is a trademark of Panasonic Corporation. The author does not claim any rights to the trademark and is not associated with it."
-msgstr "Let's note はパナソニック株式会社（Panasonic Corporation）の商標です。作者はこの商標に関する権利を主張せず、同商標とは無関係です。"
+msgid "Let's note is a trademark of Panasonic Corporation. The author is independent of Panasonic and claims no rights to the trademark."
+msgstr "Let's note はパナソニック株式会社（Panasonic Corporation）の商標です。作者は同社とは無関係で、この商標に関する権利を主張しません。"
 
-msgid "Confirm on the app’s home page."
-msgstr "アプリのホーム画面で切り替えを確定してください。"
+msgid "Open the app and confirm on the Current posture page."
+msgstr "アプリを開き、「現在の姿勢」画面で切り替えを確定してください。"
 
-msgid "Tap to enable tent mode"
-msgstr "タップしてテントモードに切り替える"
+msgid "Tap to rotate the screen 180°."
+msgstr "通知をタップすると画面が 180° 回転します。"
 
-msgid "Tap to enable stand mode"
-msgstr "タップしてスタンドモードに切り替える"
+msgid "Tap to keep the screen in landscape."
+msgstr "通知をタップすると、通常の横向きで表示されます。"
 
-msgid "Waiting for the desktop to get ready…"
+msgid "Waiting for the desktop…"
 msgstr "デスクトップの準備を待っています…"
 
-msgid "This model does not support automatic mode changes."
+msgid "This device does not support automatic mode switching."
 msgstr "この機種はモードの自動切り替えに対応していません。"
 
-msgid "This mode is not available right now."
-msgstr "現在、このモードは利用できません。"
+msgid "This mode is currently unavailable."
+msgstr "現在、このモードは使えません。"
 
-msgid "Please switch back to the local desktop and try again."
-msgstr "ローカルのデスクトップに戻ってから、もう一度お試しください。"
+msgid "Return to the desktop on this device and try again."
+msgstr "このパソコンのデスクトップに戻って、もう一度お試しください。"
 
-msgid "The tablet switch currently controls the mode."
-msgstr "現在のモードはタブレット切り替えスイッチで制御されています。"
+msgid "Unfold the screen before choosing a mode."
+msgstr "画面をノートパソコンの位置まで開いてから、モードを選んでください。"
 
-msgid "The posture prompt has expired. Wait for it to appear again."
-msgstr "姿勢の切り替え通知は有効期限が切れました。次の通知が表示されるまでお待ちください。"
+msgid "This prompt has expired. Wait for a new prompt before confirming."
+msgstr "この通知は無効になりました。新しい通知が届いたら、もう一度お試しください。"
 
-msgid "The setting could not be saved. Please try again."
+msgid "Could not save the settings. Try again."
 msgstr "設定を保存できませんでした。もう一度お試しください。"
 
-msgid "The internal keyboard and touchpad could not be controlled. Please try again."
+msgid "Could not take control of the built-in keyboard and touchpad. Try again."
 msgstr "内蔵キーボードとタッチパッドを制御できませんでした。もう一度お試しください。"
 
-msgid "Internal input control stopped. Please try again."
-msgstr "内蔵入力デバイスの制御が停止しました。もう一度お試しください。"
+msgid "Keyboard and touchpad control stopped. Try again."
+msgstr "内蔵キーボードとタッチパッドの制御が停止しました。もう一度お試しください。"
 
-msgid "Internal input control stopped responding. Please try again."
-msgstr "内蔵入力デバイスの制御が応答しなくなりました。もう一度お試しください。"
+msgid "Keyboard and touchpad control stopped responding. Try again."
+msgstr "内蔵キーボードとタッチパッドの制御が応答しません。もう一度お試しください。"
 
-msgid "The internal keyboard and touchpad could not be disabled. Please try again."
+msgid "Could not disable the built-in keyboard and touchpad. Try again."
 msgstr "内蔵キーボードとタッチパッドを無効にできませんでした。もう一度お試しください。"
 
-msgid "The tablet switch state could not be restored. Restart the service if input behaves unexpectedly."
-msgstr "タブレット切り替えスイッチの状態を復元できませんでした。入力に問題がある場合は、サービスを再起動してください。"
+msgid "Could not restore the tablet switch. If the keyboard or touchpad stops working, restart the background service."
+msgstr "タブレット切り替えスイッチの状態を復元できませんでした。キーボードやタッチパッドが正常に動作しない場合は、バックグラウンドサービスを再起動してください。"
 
-msgid "No posture data is available right now."
-msgstr "現在、姿勢を検出できません。"
+msgid "Cannot detect the current posture. Keep the device still and try again."
+msgstr "現在の姿勢を検出できません。本体を動かさずに、もう一度お試しください。"
 
-msgid "Place the device in laptop form on a flat desk and hold it still for about two seconds, then try again."
-msgstr "ノートパソコン型に開いて水平な机に置き、約2秒間動かさずに待ってから、もう一度お試しください。"
+msgid "Open the device like a laptop on a level desk. Leave it still for about two seconds and try again."
+msgstr "ノートパソコンの形で水平な机に置きます。約2秒間動かさずに待ってから、もう一度お試しください。"
 
-msgid "This screen arrangement cannot be rotated. Please adjust the display settings."
-msgstr "現在の画面配置では回転できません。ディスプレイの設定を変更してください。"
+msgid "Check that the built-in display is on and screen mirroring is off."
+msgstr "ディスプレイ設定で内蔵画面を有効にし、ミラーリングや複製を解除してください。"
 
-msgid "The external display arrangement does not allow this mode."
-msgstr "現在の外部ディスプレイの配置では、このモードは利用できません。"
+msgid "Check the display arrangement in system settings and try again."
+msgstr "システム設定でディスプレイの配置を確認してから、もう一度お試しください。"
 
-msgid "The screen rotation could not be applied. Please try again."
-msgstr "画面の向きを変更できませんでした。もう一度お試しください。"
+msgid "Could not rotate the screen. Try again."
+msgstr "画面を回転できませんでした。もう一度お試しください。"
 
-msgid "The rotation lock could not be changed. Please try again."
-msgstr "回転ロックの設定を変更できませんでした。もう一度お試しください。"
+msgid "Could not change the rotation lock. Try again."
+msgstr "画面の回転ロックを変更できませんでした。もう一度お試しください。"
 
-msgid "Screen rotation is not available right now."
-msgstr "現在、画面の回転は利用できません。"
+msgid "Screen rotation is temporarily unavailable."
+msgstr "現在、画面を回転できません。"
 
 msgid "This display mode is not supported."
 msgstr "この表示モードには対応していません。"
 
-msgid "The internal screen changed while applying the mode. Please try again."
-msgstr "モードの適用中に内蔵画面の状態が変わりました。もう一度お試しください。"
+msgid "Could not identify the built-in display. Check the display settings and try again."
+msgstr "内蔵画面を識別できません。ディスプレイ設定を確認してから、もう一度お試しください。"
 
-msgid "Something went wrong. Please try again."
-msgstr "問題が発生しました。もう一度お試しください。"
+msgid "An unexpected error occurred. Try again."
+msgstr "予期しないエラーが発生しました。もう一度お試しください。"
 
 msgid "Laptop"
 msgstr "ノートパソコン"
@@ -257,22 +257,22 @@ msgid "Please try again."
 msgstr "もう一度お試しください。"
 
 msgid "System"
-msgstr "システム設定に合わせる"
+msgstr "システムに合わせる"
 
-msgid "Unable to complete the operation"
-msgstr "操作を完了できませんでした"
+msgid "Action failed"
+msgstr "操作に失敗しました"
 
-msgid "The background service is not connected yet."
-msgstr "バックグラウンドサービスにまだ接続されていません。"
+msgid "The app is not connected to the background service."
+msgstr "バックグラウンドサービスに接続していません。"
 
-msgid "The background service could not start. Please try again."
-msgstr "バックグラウンドサービスを起動できませんでした。もう一度お試しください。"
+msgid "Could not start posture control. Reopen the app and try again."
+msgstr "姿勢の制御を開始できませんでした。アプリを開き直してから、もう一度お試しください。"
 
-msgid "Return to automatic"
-msgstr "自動モードに戻る"
+msgid "Return to automatic mode"
+msgstr "自動モードに戻す"
 
 msgid "Detect tent mode automatically"
-msgstr "テント型を自動で検出"
+msgstr "テント型を自動検出"
 
 msgid "Open app"
 msgstr "アプリを開く"
@@ -280,47 +280,59 @@ msgstr "アプリを開く"
 msgid "Quit"
 msgstr "終了"
 
-msgid "The system tray is unavailable. Closing this window will stop the app."
+msgid "The system tray is unavailable. Closing this window will quit the app."
 msgstr "システムトレイを利用できません。このウィンドウを閉じるとアプリが終了します。"
 
-msgid "Tent mode is available"
-msgstr "テントモードに切り替えられます"
+msgid "Switch to tent mode?"
+msgstr "テントモードに切り替えますか？"
 
-msgid "Stand mode is available"
-msgstr "スタンドモードに切り替えられます"
+msgid "Switch to stand mode?"
+msgstr "スタンドモードに切り替えますか？"
 
-msgid "Tap to enable the current posture."
-msgstr "タップして現在の姿勢に合わせたモードに切り替えます。"
+msgid "Could not confirm the mode change"
+msgstr "モードの切り替えを確定できませんでした"
 
-msgid "Hardware mode is unavailable"
-msgstr "ハードウェア制御を利用できません"
+msgid "Open the app and check the Current posture page."
+msgstr "アプリを開き、「現在の姿勢」画面を確認してください。"
 
-msgid "Run from the active local desktop with a normal user account."
-msgstr "使用中のローカルデスクトップから、標準ユーザーとして起動してください。"
+msgid "Could not quit the app"
+msgstr "アプリを終了できませんでした"
 
-msgid "Background"
-msgstr "バックグラウンド実行"
+msgid "The app is still running. Wait a moment and try quitting again."
+msgstr "アプリは引き続き動作しています。しばらくしてからもう一度終了してください。"
+
+msgid "Could not open the window"
+msgstr "メイン画面を開けませんでした"
+
+msgid "Could not start the app"
+msgstr "アプリを起動できませんでした"
+
+msgid "Sign in directly on this PC and open the app without administrator privileges."
+msgstr "このパソコンに直接サインインし、管理者権限を使わずにアプリを開いてください。"
+
+msgid "Background activity"
+msgstr "バックグラウンド動作"
 
 msgid "Start at login"
 msgstr "ログイン時に起動"
 
-msgid "A login startup entry already points to another app or location."
-msgstr "既存の自動起動設定は、別のアプリまたは場所を参照しています。"
+msgid "The existing startup entry points to another app or location. It was left unchanged."
+msgstr "自動起動の設定が別のアプリや場所を指しているため、元の設定を残しました。"
 
-msgid "Login startup is unavailable from this location."
-msgstr "この場所からはログイン時に起動できません。"
+msgid "Start at login is currently unavailable."
+msgstr "現在、ログイン時の起動を設定できません。"
 
 msgid "Start in the system tray when you sign in."
-msgstr "ログイン時に起動し、システムトレイに表示します。"
+msgstr "ログイン時にメイン画面を開かず、システムトレイで起動します。"
 
 msgid "Check for updates"
 msgstr "更新を確認"
 
 msgid "Checking…"
-msgstr "確認しています…"
+msgstr "確認中…"
 
-msgid "New version available: {version}"
-msgstr "新しいバージョンを利用できます：{version}"
+msgid "Version {version} is available"
+msgstr "バージョン {version} が利用できます"
 
 msgid "Up to date"
 msgstr "最新バージョンです"

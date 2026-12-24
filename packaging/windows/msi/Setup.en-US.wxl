@@ -3,85 +3,85 @@
   <String Id="PostureInstallerFont" Value="Microsoft YaHei UI" />
   <String Id="ProductName" Value="Panasonic 2-in-1 Tablet Posture Management Tool" />
   <String Id="FeatureTitle" Value="Panasonic 2-in-1 Tablet Posture Management Tool" />
-  <String Id="ArpComments" Value="Panasonic 2-in-1 tablet posture, direction and hardware service." />
+  <String Id="ArpComments" Value="Automatically adjusts the built-in display to match the position of your 2-in-1 PC." />
   <String Id="ServiceDisplayName" Value="[ProductName] Hardware Service" />
-  <String Id="ServiceDescription" Value="Provides the authenticated LocalSystem hardware endpoint for [ProductName]." />
+  <String Id="ServiceDescription" Value="Runs as LocalSystem and detects device posture for [ProductName]." />
   <String Id="ShortcutDescription" Value="Open [ProductName]" />
-  <String Id="LaunchFrontendText" Value="Start the application" />
+  <String Id="LaunchFrontendText" Value="Open the app when setup finishes" />
   <String Id="DowngradeErrorMessage" Value="A newer version of [ProductName] is already installed." />
   <String Id="LaunchConditionMessage" Value="[ProductName] requires 64-bit Windows 10 or later." />
   <String Id="WelcomeDlgTitle" Overridable="yes"
-      Value="{\WixUI_Font_Bigger}Welcome to the [ProductName] Setup Wizard" />
+      Value="{\WixUI_Font_Bigger}Install [ProductName]" />
   <String Id="WelcomeDlgDescription"
-      Value="The Setup Wizard will help you install this app. Select Next to continue." />
+      Value="This app will be available to everyone who uses this PC. Select Next to continue." />
   <String Id="InstallDirDialogTitle" Value="[ProductName] Setup" />
   <String Id="InstallDirDlgTitle" Overridable="yes"
-      Value="{\WixUI_Font_Title}Choose install location" />
+      Value="{\WixUI_Font_Title}Choose an installation folder" />
   <String Id="InstallDirDlgDescription"
-      Value="Choose where to install this app." />
+      Value="The app will be installed in this folder." />
   <String Id="InstallDirDlgFolderLabel"
-      Value="The default location works for most users. To install somewhere else, select Change." />
+      Value="Select Next to use the default folder, or Change to choose another folder." />
   <String Id="PostureChangeFolder" Value="&amp;Change..." />
   <String Id="MainPathDialogTitle"
-      Value="{\WixUI_Font_Title}Install location unavailable" />
+      Value="{\WixUI_Font_Title}Cannot install in this folder" />
   <String Id="MainPathDialogDescription"
-      Value="Choose a different folder and try again." />
+      Value="Select Back to choose another folder." />
   <String Id="MainPathErrorFormat"
-      Value="Enter an absolute local path such as D:\Apps. Relative paths, UNC paths and invalid characters are not supported." />
+      Value="Enter a full local path such as D:\Apps. Check for invalid characters. Relative paths and network paths are not supported." />
   <String Id="MainPathErrorNetwork"
-      Value="The main application can only be installed on a local fixed drive." />
+      Value="Choose a folder on a local fixed drive." />
   <String Id="MainPathErrorProtected"
-      Value="Windows, system folders and the fixed hardware service folder cannot be selected." />
+      Value="Choose a folder outside the Windows system directories and the hardware service folder." />
   <String Id="MainPathErrorRoot"
-      Value="Choose a folder on the drive instead of the drive root." />
+      Value="Choose a folder such as D:\Apps. You cannot install directly in the root of a drive." />
   <String Id="MainPathErrorLength"
-      Value="The installation path is too long. Choose a shorter parent folder." />
+      Value="Choose a shorter path. The full path, including the app folder, must be 180 characters or fewer." />
   <String Id="MainPathErrorReparse"
-      Value="The path contains a junction, symbolic link or another reparse point. Choose an ordinary folder." />
+      Value="The path contains a junction, symbolic link or other reparse point. Choose a folder you can reach directly." />
   <String Id="MainPathErrorOccupied"
-      Value="The target folder contains unrelated files and is not an existing installation of this application. Choose another parent folder." />
+      Value="A file already uses this name, or the folder contains other files. Choose a different installation folder." />
   <String Id="VerifyReadyDlgInstallTitle" Overridable="yes"
-      Value="{\WixUI_Font_Title}Confirm installation of [ProductName]" />
+      Value="{\WixUI_Font_Title}Ready to install [ProductName]" />
   <String Id="VerifyReadyDlgInstallText"
-      Value="Select Confirm install to begin. To choose a different install location, select Back." />
-  <String Id="VerifyReadyDlgInstall" Overridable="yes" Value="&amp;Confirm install" />
+      Value="Select Confirm to install the app, or Back to change the installation folder." />
+  <String Id="VerifyReadyDlgInstall" Overridable="yes" Value="&amp;Confirm" />
   <String Id="MaintenanceWelcomeDlgTitle" Overridable="yes"
-      Value="{\WixUI_Font_Bigger}Maintain or uninstall [ProductName]" />
+      Value="{\WixUI_Font_Bigger}Repair or uninstall [ProductName]" />
   <String Id="MaintenanceWelcomeDlgDescription"
-      Value="Use this Setup Wizard to repair the current installation or remove [ProductName] from this computer. Select Next to continue." />
+      Value="Select Next to choose whether to repair or uninstall [ProductName]." />
   <String Id="MaintenanceTypeDlgTitle" Overridable="yes"
-      Value="{\WixUI_Font_Title}Choose how to continue" />
+      Value="{\WixUI_Font_Title}Choose an action" />
   <String Id="MaintenanceTypeDlgDescription"
-      Value="Repair the installed application and hardware service, or remove [ProductName] and restore its system settings." />
+      Value="Repair or uninstall [ProductName]." />
   <String Id="MaintenanceTypeDlgRepairText"
-      Value="Reinstall missing or damaged files and restore the hardware service configuration." />
+      Value="Replace missing or damaged files and restore the hardware service settings." />
   <String Id="MaintenanceTypeDlgRemoveButton" Overridable="yes"
       Value="&amp;Uninstall" />
   <String Id="MaintenanceTypeDlgRemoveButtonTooltip"
       Value="Remove [ProductName] from this computer." />
   <String Id="MaintenanceTypeDlgRemoveText"
-      Value="Remove the application and hardware service, then restore the pre-install system settings." />
+      Value="Remove the app and hardware service, then restore the previous display and tablet detection settings." />
   <String Id="VerifyReadyDlgRemoveTitle" Overridable="yes"
       Value="{\WixUI_Font_Title}Uninstall [ProductName]" />
   <String Id="VerifyReadyDlgRemoveText"
-      Value="Select Uninstall to remove the application and hardware service. Screen direction, rotation lock and tablet indicator settings will be restored. Windows may need to restart." />
+      Value="Select Uninstall to remove the app and hardware service. Setup will restore the screen orientation, rotation lock and tablet detection settings. You may need to restart Windows." />
   <String Id="VerifyReadyDlgRemove" Overridable="yes" Value="&amp;Uninstall" />
   <String Id="ProgressDlgTitleRemoving" Overridable="yes"
       Value="{\WixUI_Font_Title}Uninstalling [ProductName]" />
   <String Id="ProgressDlgTextRemoving"
-      Value="Stopping the hardware service and restoring display and tablet indicator settings. This may take a moment." />
+      Value="Stopping the hardware service and restoring display and tablet detection settings." />
   <String Id="ExitDialogInstallTitle"
       Value="{\WixUI_Font_Bigger}Panasonic 2-in-1 Tablet Posture Management Tool setup complete" />
   <String Id="ExitDialogInstallDescription"
-      Value="The application and hardware service are ready to use." />
+      Value="The app and hardware service are installed." />
   <String Id="ExitDialogRemoveTitle"
       Value="{\WixUI_Font_Bigger}Panasonic 2-in-1 Tablet Posture Management Tool uninstalled" />
   <String Id="ExitDialogRemoveDescription"
-      Value="The application and hardware service have been removed from this computer." />
+      Value="The app and hardware service have been removed." />
   <String Id="ExitDialogOptionalText"
-      Value="You may need to restart Windows after installation for the new settings to take effect." />
+      Value="You may need to restart Windows for the new settings to take effect." />
   <String Id="ExitDialogRemoveOptionalText"
-      Value="Uninstallation is complete. Restart Windows if the hardware service or tablet indicator changes do not take effect." />
+      Value="Uninstallation is complete. If prompted, save your work and restart Windows." />
   <!-- Keep all banner copy in the 220-DLU content column to the right of
        the brand panel. Ready and progress titles reserve two lines for the
        English product name while remaining inside the 44-DLU banner. -->

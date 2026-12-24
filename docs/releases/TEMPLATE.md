@@ -1,19 +1,19 @@
 ## 简体中文
 
-<版本号>：<一句话说明本版重点>。
+VERSION 版〔用一句话概括本次更新对用户最重要的变化〕。
 
-- **Windows**：<使用场景及用户可见的改善>。
-- **Linux**：<使用场景及用户可见的改善>。
-- **通用**：<两平台共有的用户可见变化>。
+- **Windows**　〔说明用户在什么情况下会注意到这项改进〕。
+- **Linux**　〔说明遇到了什么问题，以及更新后会有什么变化〕。
+- **Linux 和 Windows**　〔说明两个平台共有的改进〕。
 
-**升级**：<仅填写本版必要的额外操作；没有时写“按常规方式升级即可”>。安装方法与支持范围见[使用说明](../../README.md)。
+**升级**　〔列出本版必需的额外操作。若没有，写“按常规方式升级即可”〕。安装方法与支持范围见[使用说明](https://github.com/adogecheems/panasonic-posture-manager/blob/vVERSION/README.md)。
 
 ## English
 
-<Version>: <One sentence describing the main improvement>.
+Version VERSION [summarize the most important change for users in one sentence].
 
-- **Windows**: <When this matters and what improves for the user>.
-- **Linux**: <When this matters and what improves for the user>.
-- **Both platforms**: <A user-visible change shared by both platforms>.
+- **Windows** — [Describe when users will notice the improvement].
+- **Linux** — [Describe the problem and what users can expect after updating].
+- **Linux and Windows** — [Describe the improvement shared by both platforms].
 
-**Upgrading**: <Only extra steps required for this release; otherwise write “Upgrade as usual”>. See the [user guide](../../README.en.md) for installation and supported systems.
+**Upgrading** — [List any extra steps this release requires. If there are none, write “Upgrade as usual”]. See the [user guide](https://github.com/adogecheems/panasonic-posture-manager/blob/vVERSION/README.en.md) for installation instructions and supported systems.

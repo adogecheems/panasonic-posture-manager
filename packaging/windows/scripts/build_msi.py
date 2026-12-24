@@ -1,8 +1,8 @@
-"""Build the per-machine Windows MSI from the shared application payload.
+"""Build and validate Windows x64 MSI installers for all users on a PC.
 
-The MSI installs the protected runtime and UI, registers the LocalSystem
-hardware service, and runs the reversible CSM setup as an elevated custom
-action. A failed build never replaces an existing MSI.
+Each installer includes the app and its protected runtime, registers the
+LocalSystem hardware service and configures tablet detection. All requested
+languages must pass validation before the build replaces any existing MSI.
 """
 from __future__ import annotations
 
@@ -606,20 +606,24 @@ def check_environment(runtime: Path, wix: str, *, runner=subprocess.run) -> None
         raise ValueError('Windows Python runtime must match the build interpreter '
                          'version, bytecode format and x64 architecture')
     if shutil.which(wix) is None:
-        raise ValueError('WiX executable not found; prepare WiX 5.0.2 or pass --wix')
+        raise ValueError('WiX executable not found. Add WiX 5.0.2 to PATH or pass its path with --wix.')
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--runtime', type=Path, default=Path(sys.base_prefix))
-    parser.add_argument('--dependencies', type=Path, required=True)
-    parser.add_argument('--output', type=Path, default=ROOT / 'dist/windows')
-    parser.add_argument('--version', default=None)
+    parser.add_argument('--runtime', type=Path, default=Path(sys.base_prefix),
+                        help='Windows x64 Python directory to bundle (default: current base installation)')
+    parser.add_argument('--dependencies', type=Path, required=True,
+                        help='folder with packages from requirements-ui.txt')
+    parser.add_argument('--output', type=Path, default=ROOT / 'dist/windows',
+                        help='directory for installers and checksums (default: dist/windows)')
+    parser.add_argument('--version', default=None,
+                        help='expected project version, which must match pyproject.toml')
     parser.add_argument(
         '--culture',
         choices=(*sorted(CULTURE_FILES), 'all'),
         default=DEFAULT_MSI_CULTURE,
-        help='Windows Installer UI culture; all shares payload preparation (default: zh-CN)',
+        help='installer language (default: zh-CN). Use all to build every language in one run.',
     )
     parser.add_argument(
         '--test-build',
@@ -627,11 +631,11 @@ def main(argv=None) -> int:
         const=0,
         type=int,
         metavar='N',
-        help='build installation-test MSI as VERSION-buildN; omit N for the next number',
+        help='label the test installer VERSION-buildN. Omit N to use the next number in the output directory.',
     )
-    parser.add_argument('--wix', default='wix')
+    parser.add_argument('--wix', default='wix', help='path to the WiX executable (default: wix on PATH)')
     parser.add_argument('--check-environment', action='store_true',
-                        help='check interpreter, WiX and payload inputs without building an MSI')
+                        help='check Python, WiX and the required files without building an MSI')
     options = parser.parse_args(argv)
     try:
         check_environment(options.runtime, options.wix)

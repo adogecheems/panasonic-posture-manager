@@ -1,4 +1,9 @@
-"""Exercise only the Windows internal-display transaction on real hardware."""
+"""Test normal display recovery and recovery after a forced process exit.
+
+On an authorized Windows test PC, this changes the rotation lock, turns
+the built-in display to 180 degrees twice and kills the test worker on the
+second run. Check the display and rotation lock after any interruption.
+"""
 from dataclasses import asdict
 import argparse
 import json

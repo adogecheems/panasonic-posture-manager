@@ -184,7 +184,9 @@ import unittest
 with unittest.TestCase().assertLogs('panasonic_posture.windows.ui.resident', level='ERROR'):
     pending[-1].set_exception(OSError('recovery failed'))
 assert resident.quit_action.isEnabled() and not resident.quitting
-assert resident.tray.messages[-1][0] == 'Unable to complete the operation'
+assert resident.tray.messages[-1][:2] == (
+    'Could not quit the app', 'The app is still running. Wait a moment and try quitting again.'
+)
 resident.quit()
 pending[-1].set_result(True)
 assert client._stopped and resident.quitting
@@ -238,7 +240,7 @@ InfoBar.error = lambda title, content, **kwargs: (
 client.state['error_code'] = ErrorCode.DISPLAY_TRANSFORM
 client.refresh()
 assert window.home.detail.text() == (
-    'Mode change failed: The screen rotation could not be applied. Please try again.'
+    'Mode change failed. Could not rotate the screen. Try again.'
 )
 client.state['error_code'] = None
 client.scenario('prompt')
@@ -249,11 +251,11 @@ def fail(*args):
 client.confirm_prompt = fail
 window.home.confirm()
 assert window.home.detail.text() == (
-    'Mode change failed: The rotation lock could not be changed. Please try again.'
+    'Mode change failed. Could not change the rotation lock. Try again.'
 )
 assert errors[-1] == (
-    'Unable to complete the operation',
-    'The rotation lock could not be changed. Please try again.',
+    'Action failed',
+    'Could not change the rotation lock. Try again.',
 )
 ''')
 
@@ -269,7 +271,7 @@ with patch('panasonic_posture.windows.ui.pages.time.monotonic', return_value=100
     client.state.update(session_connected=False, error_code=ErrorCode.DISPLAY_UNAVAILABLE)
     client.refresh()
     assert home.retry_button.isHidden()
-    assert home.detail.text() == 'Waiting for the desktop to get ready…'
+    assert home.detail.text() == 'Waiting for the desktop…'
     assert home.readiness_timer.isActive()
     clock.return_value = 104
     client.refresh()
@@ -277,7 +279,7 @@ with patch('panasonic_posture.windows.ui.pages.time.monotonic', return_value=100
     clock.return_value = 105
     home.readiness_timer.timeout.emit()
     assert not home.retry_button.isHidden()
-    assert home.detail.text().startswith('Mode change failed:')
+    assert home.detail.text() == 'Mode change failed. Screen rotation is temporarily unavailable.'
     client.refresh()
     assert not home.retry_button.isHidden(), 'Repeated snapshots must not renew the wait'
     client.scenario('laptop')
@@ -351,13 +353,13 @@ InfoBar.error = lambda title, content, **kwargs: (
     errors.append((title, content)) or StubBar())
 window.settings.action_failed(RuntimeError(ErrorCode.CONFIG_WRITE))
 assert errors[-1] == (
-    'Unable to complete the operation',
-    'The setting could not be saved. Please try again.',
+    'Action failed',
+    'Could not save the settings. Try again.',
 )
 window.settings.action_failed(RuntimeError('PRIVATE diagnostic detail'))
 assert errors[-1] == (
-    'Unable to complete the operation',
-    'Something went wrong. Please try again.',
+    'Action failed',
+    'An unexpected error occurred. Try again.',
 )
 assert all('PRIVATE' not in content for _, content in errors)
 ''')
@@ -370,8 +372,8 @@ messages = []
 QMessageBox.critical = lambda parent, title, text: messages.append((title, text))
 assert hardware_start_failure('en', 'session') == 1
 assert messages[-1] == (
-    'Hardware mode is unavailable',
-    'Run from the active local desktop with a normal user account.',
+    'Could not start the app',
+    'Sign in directly on this PC and open the app without administrator privileges.',
 )
 try:
     hardware_start_failure('en', 'unknown')
@@ -424,7 +426,7 @@ assert isinstance(window.settings.calibrate_button, PrimaryPushButton)
 window.settings.update_button.click()
 assert checker.calls == 1
 assert window.settings.version_card.contentLabel.text() == (
-    f'{APP_VERSION} · New version available: {latest_version}'
+    f'{APP_VERSION} · Version {latest_version} is available'
 )
 checker.failed.emit()
 assert window.settings.version_card.contentLabel.text() == (
@@ -577,7 +579,7 @@ from PyQt6.QtWidgets import QLabel
 FakeTray.available = False
 resident = ResidentTray(window, tray_factory=FakeTray)
 assert not resident.enabled and window.isVisible()
-assert any('Closing this window will stop the app' in label.text() for label in window.findChildren(QLabel))
+assert any('Closing this window will quit the app' in label.text() for label in window.findChildren(QLabel))
 window.close()
 QTest.qWait(50)
 assert client._stopped
@@ -605,7 +607,7 @@ resident = ResidentTray(window, tray_factory=FakeTray)
 window.hide()
 client.scenario('prompt')
 assert len(resident.tray.messages) == 1
-assert resident.tray.messages[0][0] == 'Tent mode is available'
+assert resident.tray.messages[0][0] == 'Switch to tent mode?'
 assert isinstance(resident.tray.messages[0][2], QIcon)
 assert resident.tray.messages[0][2].cacheKey() == resident.icon.cacheKey()
 notice = resident.tray.messages[0][2].pixmap(256, 256).toImage()
@@ -658,7 +660,7 @@ window.hide()
 client.scenario('prompt')
 first, = banners
 assert not resident.tray.messages
-assert first.text == ('Tent mode is available', 'Tap to enable the current posture.')
+assert first.text == ('Switch to tent mode?', 'Tap to rotate the screen 180°.')
 client.state['pending_notification'] += 1
 client.refresh()
 second = banners[-1]
@@ -824,12 +826,20 @@ resident.open_notice()
 assert client.confirmations == [('tent', 7)]
 assert resident.notice is None and made == []
 state['pending_notification'] = 8
+state['pending_prompt'] = 'stand'
+state['pose'] = 'stand'
 client.fail_confirmation = True
 client.on_state(state)
+assert resident.tray.messages[-1][:2] == (
+    'Switch to stand mode?', 'Tap to keep the screen in landscape.'
+)
 resident._notice_click_until = 0
 resident.open_notice()
+assert client.confirmations == [('tent', 7), ('stand', 8)]
 assert resident.notice is not None
-assert resident.tray.messages[-1][0] == 'Unable to complete the operation'
+assert resident.tray.messages[-1][:2] == (
+    'Could not confirm the mode change', 'Open the app and check the Current posture page.'
+)
 assert made == []
 resident.show_window()
 assert len(made) == 1 and resident.window._last_state == state
@@ -890,9 +900,10 @@ window.show()
 QTest.qWait(50)
 assert window.settings.radios['tent'].isEnabled()
 assert 'tablet' not in window.settings.radios
-assert window.settings.mode_cards['laptop'].contentLabel.text() == 'Best for typing and precise work'
-assert window.settings.mode_cards['tent'].contentLabel.text() == 'Designed for use in tent form'
-assert window.settings.mode_cards['stand'].contentLabel.text() == 'Designed for viewing in stand form'
+assert window.settings.mode_cards['auto'].contentLabel.text() == 'Switch modes as you reposition the device.'
+assert window.settings.mode_cards['laptop'].contentLabel.text() == 'Landscape view with the keyboard facing up.'
+assert window.settings.mode_cards['tent'].contentLabel.text() == 'Rotate the screen 180° for an inverted V.'
+assert window.settings.mode_cards['stand'].contentLabel.text() == 'Landscape view with the keyboard facing down.'
 assert not any('Windows' in label.text() or 'screen rotation' in label.text().lower()
                for label in window.findChildren(QLabel))
 assert not any('Compatibility mode' in label.text() for label in window.findChildren(QLabel))
@@ -1201,7 +1212,7 @@ client = UnavailableClient()
 client.startup_failure = 'backend-startup-failed'
 hardware = Window(client=client, language='en')
 assert hardware.home.detail.text() == (
-    'The background service could not start. Please try again.'
+    'Could not start posture control. Reopen the app and try again.'
 )
 hardware.close()
 ''')
@@ -1262,25 +1273,41 @@ assert second_selector.currentText() == 'System'
 second.close()
 ''')
 
-    def test_chinese_dark_and_minimum_layout(self):
-        self.run_ui('''
+    def test_localized_dark_and_minimum_layout(self):
+        for language, laptop, calibrate, error in (
+            ('zh_CN', '笔记本', '校准', '模式切换失败。无法旋转屏幕，请重试。'),
+            ('ja', 'ノートパソコン', '補正', 'モードを切り替えられませんでした。画面を回転できませんでした。もう一度お試しください。'),
+        ):
+            with self.subTest(language=language):
+                self.run_ui(f'''
 from qfluentwidgets import setTheme, Theme
-translated = Window(client=SyntheticClient(QTimer.singleShot), language='zh_CN')
+from panasonic_posture.contracts import ErrorCode
+translated = Window(client=SyntheticClient(QTimer.singleShot), language={language!r})
 translated.resize(500, 660)
 translated.show()
 setTheme(Theme.DARK)
 QTest.qWait(100)
-assert translated.home.heading.text() == '笔记本'
+assert translated.home.heading.text() == {laptop!r}
+translated.client.state['error_code'] = ErrorCode.DISPLAY_TRANSFORM
+translated.client.refresh()
+assert translated.home.detail.text() == {error!r}
 assert translated.home.horizontalScrollBar().maximum() == 0
+translated.client.state['error_code'] = None
+translated.client.refresh()
 translated.switchTo(translated.settings)
 QTest.qWait(100)
+assert translated.settings.calibrate_button.text() == {calibrate!r}
 assert translated.settings.horizontalScrollBar().maximum() == 0
 assert translated.grab().width() == 500
 translated.resize(420, 560)
 QTest.qWait(150)
+assert translated.settings.horizontalScrollBar().maximum() == 0
 for card, controls in translated.settings.cards:
     if not card.contentLabel.isHidden():
         assert card.contentLabel.height() >= card.contentLabel.heightForWidth(card.contentLabel.width())
+    for control in controls:
+        if control.isVisibleTo(card):
+            assert card.rect().contains(control.mapTo(card, control.rect().bottomRight()))
 translated.close()
 ''')
 

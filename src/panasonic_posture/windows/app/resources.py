@@ -1,4 +1,4 @@
-"""Windows source and installed resources and gettext without Linux configuration."""
+"""Locate Windows artwork and translations in a checkout or an installed app."""
 import ast
 import ctypes
 import gettext

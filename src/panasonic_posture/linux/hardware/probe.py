@@ -1,10 +1,8 @@
-"""Read-only hardware probe.
+"""Report hardware capabilities using sysfs and JSON profiles.
 
-The probe only reads sysfs and JSON profile files: it never opens
-``/dev/input`` nodes, never grabs devices and never writes to the kernel.  It
-can therefore run as an unprivileged user and is safe to attach to a hardware
-adaptation report.  Output includes the DMI identities, the resolved profile,
-every input device with parsed capabilities and the IIO accelerometers.
+An ordinary user can run this probe. It never opens ``/dev/input``, grabs
+devices or writes to the kernel. The report includes the manufacturer,
+model, selected profile, input capabilities and IIO accelerometers.
 """
 
 from __future__ import annotations
@@ -67,11 +65,7 @@ def _summary(
     input_devices: Sequence[Mapping[str, object]],
     iio_devices: Sequence[Mapping[str, object]],
 ) -> dict[str, object]:
-    """Human-readable booleans so a report can be skimmed without parsing hex.
-
-    Candidate counts exclude the relay's own virtual switch: while the relay
-    runs the probe must not count the program's output as a hardware switch.
-    """
+    """Count candidates without treating the relay's virtual switch as hardware."""
     real_devices = [
         entry for entry in input_devices if not entry.get("virtual")
     ]
@@ -111,6 +105,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments in (["--help"], ["-h"]):
         print(_USAGE)
+        print("\nPrint a read-only JSON report of the computer model, posture profile,")
+        print("input devices and accelerometers. No administrator privileges are required.")
+        print("Running without arguments produces the same report as --probe.")
         return 0
     if arguments and arguments != ["--probe"]:
         print(_USAGE, file=sys.stderr)

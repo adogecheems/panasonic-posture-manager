@@ -16,6 +16,8 @@ from typing import Any, Protocol, runtime_checkable
 
 from ..contracts import SensorSource
 
+# Intel-ISH reads on the CFQV8 take 0.57-0.66 s. Allow normal jitter before
+# treating a slow sysfs read as a source failure.
 SYSFS_SLOW_READ_SECONDS = 1.8
 IIO_DEVICE_GLOB = "iio:device*"
 DEFAULT_ACCEL_NAME = "accel_3d"

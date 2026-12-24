@@ -13,7 +13,7 @@ output_dir=${1:-"$repo_root/dist/packages"}
 version=$(python3 "$repo_root/packaging/common/release_version.py")
 arch=$(dpkg --print-architecture)
 if [[ $arch != amd64 ]]; then
-  echo "error: this project currently publishes only amd64 packages, not $arch" >&2
+  echo "error: building the Debian package requires amd64 (detected $arch)" >&2
   exit 1
 fi
 
@@ -43,7 +43,7 @@ cp -R "$repo_root/src/panasonic_posture" "$wheel_root/src/"
 
 wheels=("$wheel_root"/dist/panasonic_posture_manager-"$version"-*.whl)
 if [[ ${#wheels[@]} -ne 1 || ! -f ${wheels[0]} ]]; then
-  echo "error: expected exactly one wheel for $version in dist/" >&2
+  echo "error: expected exactly one wheel for $version in $wheel_root/dist/" >&2
   exit 1
 fi
 

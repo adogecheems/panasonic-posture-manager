@@ -66,10 +66,14 @@ class HardwareServiceRunnerTests(unittest.TestCase):
         self.assertIn('$uiCulture = [Globalization.CultureInfo]::CurrentUICulture.Name', source)
         self.assertIn("$simplifiedChinese = $uiCulture -match '^zh-(CN|SG|Hans)(-|$)'", source)
         self.assertIn('松下二合一平板电脑姿态管理工具 硬件服务', source)
-        self.assertIn('提供经过身份验证的 LocalSystem 硬件端点', source)
+        self.assertIn('以 LocalSystem 身份运行，为松下二合一平板电脑姿态管理工具检测电脑的摆放姿态。', source)
         self.assertIn("$japanese = $uiCulture -match '^ja(-|$)'", source)
         self.assertIn('パナソニック 2-in-1 タブレット姿勢管理ツール ハードウェアサービス', source)
-        self.assertIn('認証付きハードウェアインターフェイスを LocalSystem で提供', source)
+        self.assertIn(
+            'LocalSystem として動作し、検出した本体の姿勢をパナソニック 2-in-1 タブレット姿勢管理ツールに伝えます。',
+            source,
+        )
+        self.assertIn(SERVICE_DESCRIPTION, source)
 
     def test_manual_installer_checks_the_restructured_service_module(self):
         source = (

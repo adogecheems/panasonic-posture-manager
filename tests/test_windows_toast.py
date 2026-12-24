@@ -12,7 +12,7 @@ from panasonic_posture.windows.ui.toast import toast_xml
 class ToastTests(unittest.TestCase):
     def test_plain_banner_keeps_original_artwork_and_literal_text(self):
         title = '帐篷 & <支架>'
-        body = 'Tap to enable the current posture.'
+        body = 'Tap to rotate the screen 180°.'
         root = ET.fromstring(toast_xml(title, body))
         self.assertEqual(root.tag, 'toast')
         self.assertEqual(root.attrib, {})

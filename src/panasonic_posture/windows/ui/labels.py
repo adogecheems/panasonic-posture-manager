@@ -12,7 +12,7 @@ def mode_label(mode, _):
         return _('Stand')
     if mode == 'tablet':
         return _('Tablet')
-    return _('Waiting for the desktop to get ready…')
+    return _('Waiting for the desktop…')
 
 
 __all__ = ['mode_label']

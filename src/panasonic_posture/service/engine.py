@@ -286,11 +286,9 @@ class Engine:
     def retry(self) -> bool:
         """Explicitly recover from a backend error (UI Retry / ``Retry()``).
 
-        Clears the relay error latch, the controller/agent error state and
-        bumps the generation so the display transaction is replayed on the
-        next tick.  Unlike ``set_mode`` this is not idempotent: it is the
-        dedicated recovery action for errors that ``SetMode`` cannot clear
-        because the manual mode did not change (review Q-02).
+        Clear the error state and advance the generation so the next tick
+        can retry the transaction. Even if the selected mode is unchanged,
+        each explicit retry starts a new attempt.
         """
         if not self.supported:
             raise ServiceError(ErrorCode.UNSUPPORTED_MODEL)
@@ -836,9 +834,8 @@ class Engine:
                 self._handoff_until = None
                 self._last_release_key = None
                 state = self._actuator.state
-                # ``keep`` may spawn the relay and can block for a moment: only
-                # acknowledge success if the session lease is still valid
-                # against the fresh clock (review Q-03).
+                # Starting the relay may outlast the lease. Check the clock
+                # again before acknowledging the current generation.
                 lease = self._lease_active(self._monotonic())
                 prepared = self._prepared(lease, generation)
                 if state is not None and state.error is None and state.satisfies(target):

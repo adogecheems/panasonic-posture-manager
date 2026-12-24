@@ -324,7 +324,7 @@ class AuthorizationTests(unittest.TestCase):
 
 
 class SessionAdapterVerificationTests(unittest.TestCase):
-    """Four-step SessionUpdate identity chain (review Q-01)."""
+    """Check all four identity requirements for SessionUpdate."""
 
     SENDER = ":1.42"
     PID = 4242

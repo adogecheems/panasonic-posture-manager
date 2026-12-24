@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw 'This command requires an elevated administrator token.'
+    throw 'Run this command in PowerShell as an administrator.'
 }
 
 $controlKey = 'SYSTEM\CurrentControlSet\Control\Windows'
@@ -64,7 +64,7 @@ if ($Action -eq 'Install') {
     }
     New-ItemProperty -LiteralPath $controlPath -Name $valueName `
         -PropertyType DWord -Value 0 -Force | Out-Null
-    Write-Output 'Convertible-slate non-exclusive access configured. Restart Windows before Hardware.cmd can use it.'
+    Write-Output 'Shared access to the tablet mode indicator is configured. Restart Windows to apply the change.'
     exit 0
 }
 
@@ -80,4 +80,4 @@ if ($null -ne $setup -and $setup.SlateExclusiveConfigured -eq 1) {
     Remove-ItemProperty -LiteralPath $setupPath -Name SlateExclusiveOriginalPresent -ErrorAction SilentlyContinue
     Remove-ItemProperty -LiteralPath $setupPath -Name SlateExclusiveOriginalValue -ErrorAction SilentlyContinue
 }
-Write-Output 'Convertible-slate configuration removed. Restart Windows to restore exclusive device access.'
+Write-Output 'Tablet mode indicator setup removed. Restart Windows to apply the previous access settings.'

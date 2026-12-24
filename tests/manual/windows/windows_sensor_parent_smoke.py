@@ -1,4 +1,4 @@
-"""Read-only native proof that a killed parent cannot orphan its WinRT helper."""
+"""Read sensor data, terminate the test process and check that its WinRT helper exits."""
 import argparse
 import ctypes as C
 import json

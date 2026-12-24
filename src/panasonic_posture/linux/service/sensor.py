@@ -1,30 +1,15 @@
-"""Accelerometer acquisition with IIO/sysfs source selection.
+"""Select a continuous accelerometer stream from the IIO buffer or sysfs.
 
-The worker thread prefers the IIO buffer (native ~10 Hz stream) and falls back
-to polling the IIO raw sysfs attributes when the buffer is unavailable or stops
-delivering samples.  The IIO path is retried every ``SENSOR_RETRY_SECONDS`` so a
-temporary failure (buffer busy, device re-enumerated) does not degrade the
-service permanently.
+Normally the worker prefers buffered IIO and falls back to sysfs if the
+buffer is busy or stops delivering samples. During fallback, a helper tests
+IIO periodically while sysfs keeps supplying readings. Some firmware stalls
+after a single frame, so only a sustained stream qualifies for handover.
 
-When the hardware reports tablet mode, or a software posture takeover is
-active, awaiting confirmation, or settling after hardware release
-(``prefer_shared``), the sysfs source is
-preferred.  This lets ``iio-sensor-proxy``/GNOME own the buffer for automatic
-rotation, and keeps the software takeover fed by a source that this firmware
-does not repeatedly stop.  While shared mode is active no periodic IIO probing
-happens; leaving it wakes the worker and retries IIO immediately.  If sysfs
-itself is unavailable, IIO is still used as a fallback.
-
-While the sysfs fallback is running, the periodic IIO retry is a *shadow*
-trial (review Q-04): a helper thread opens the IIO buffer while sysfs keeps
-publishing samples.  The manager only switches to IIO after a sustained sample
-window, not after the first frame.  Some firmware delivers one frame and then
-stalls; treating that as healthy used to stop sysfs for the full IIO timeout,
-trip policy staleness and release the software tablet takeover.
-
-The old ``ClaimAccelerometer`` D-Bus call is deliberately *not* used: taking
-the buffer directly and claiming the proxy at the same time is what caused the
-previous sensor conflicts.
+In shared mode, prefer sysfs and suspend periodic IIO probes to leave the
+buffer available to the desktop for automatic rotation. IIO remains a
+fallback if sysfs fails. Leaving shared mode triggers an immediate retry.
+Claiming the accelerometer through the desktop proxy as well as opening
+the buffer directly would make the two readers compete.
 """
 
 from __future__ import annotations
@@ -52,18 +37,11 @@ from .sensor_sources import (
 LOG = logging.getLogger(__name__)
 
 SYSFS_RETRY_SECONDS = 1.0
-#: Real Intel-ISH sysfs reads on the supported CFQV8 take 0.57-0.66 s.
-#: Keep the watchdog comfortably above that normal jitter while staying well
-#: below the policy's stale window.
-#: Minimum spacing between source reads.  Most sources block naturally, but a
-#: source that returns ``None`` immediately must not turn the worker into a
-#: busy loop; 20 Hz is also a hard upper bound for duplicate samples.
+#: Limit polling to 20 Hz even if the source returns no sample immediately.
 SENSOR_MIN_READ_INTERVAL_SECONDS = 0.05
 #: Bound shutdown waits for a source stuck in an uninterruptible sysfs read.
 SENSOR_CLOSE_TIMEOUT_SECONDS = 2.0
-#: How long a shadow IIO trial waits for its first sample before giving up.
-#: It runs on a helper thread while sysfs keeps feeding samples, so a silent
-#: firmware costs no data gap at all (review Q-04).
+#: The trial requires samples spanning at least half of this interval.
 IIO_TRIAL_SECONDS = 1.0
 
 

@@ -1,15 +1,10 @@
-"""Unprivileged desktop session adapter process shell.
+"""Run the unprivileged Linux desktop session adapter.
 
-Responsibilities:
-
-* own the per-uid system-bus name **before** touching the display or the first
-  transaction, which makes the adapter a single instance per user and lets the
-  daemon authenticate it (P2-13);
-* install the 100 ms GLib tick and exception guard, then delegate display,
-  lease and notification reconciliation to :class:`runtime.SessionRuntime`;
-* subscribe to notification actions and forward them to the runtime (P2-15);
-* on SIGTERM close the notification, restore the display and release the bus
-  name.
+Acquire the per-user system bus name before accessing the display. The name
+identifies the adapter to the daemon and prevents concurrent instances.
+The GLib loop forwards ticks and notification actions to SessionRuntime.
+On shutdown, close the notification and restore the display before releasing
+the bus name.
 """
 
 from __future__ import annotations

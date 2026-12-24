@@ -1,8 +1,9 @@
 """D-Bus authorization helpers for the privileged service.
 
-The daemon accepts a method call only when it comes from the active local
-graphical session of ``seat0``; state-changing calls additionally require the
-polkit action configured for this project.
+Configuration requests require an active local graphical session on
+``seat0`` and approval for the project's polkit action. The daemon serves
+cached ``GetState`` reads separately. Session updates and wake requests use
+the adapter identity checks below.
 
 ``SessionUpdate`` is authenticated by :meth:`AccessControl.verify_session_adapter`
 through four independent checks:
@@ -59,10 +60,8 @@ SESSION_TYPES = ("wayland",)
 #: systemd *user* unit that runs the unprivileged session adapter.
 SESSION_UNIT = "panasonic-posture-manager-session.service"
 
-# Tightened timeouts (review Q-03): every one of these runs synchronously on the
-# daemon main loop, so a slow logind/polkit must not stall the 100 ms tick for
-# several seconds.  The previous 1500/3000 ms values could block ~7.5 s for a
-# cold authorization.
+# Bound each synchronous D-Bus call so a slow logind or polkit response
+# cannot occupy an authorization worker indefinitely.
 LOGIND_TIMEOUT_MS = 800
 POLKIT_TIMEOUT_MS = 1500
 CACHE_LIMIT = 64

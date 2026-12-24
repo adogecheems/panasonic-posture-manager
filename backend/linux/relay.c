@@ -714,11 +714,9 @@ static int run_recover(const struct options *options) {
     int result = RELAY_EXIT_OK;
 
     /*
-     * Read the hardware exactly once, *before* creating the virtual device.
-     * A second read after UI_DEV_CREATE could observe the relay's own output,
-     * which is exactly what the old recovery code did (it inverted the
-     * repaired state).  A missing/unreadable/ambiguous switch is repaired to
-     * OFF: GNOME must not keep a stale software tablet mode.
+     * Read the hardware once before UI_DEV_CREATE so the relay cannot
+     * mistake its own output for physical state. Default to OFF when the
+     * switch is missing, unreadable or ambiguous to clear stale tablet mode.
      */
     if (switch_read_hardware(options->switch_name, &hardware) != 0) {
         relay_log("recovery: cannot enumerate physical switches; emitting OFF");
@@ -736,15 +734,9 @@ static int run_recover(const struct options *options) {
         return RELAY_EXIT_UINPUT;
     }
     /*
-     * Emit a known ON transition first, then settle on the real final state.
-     * A fresh uinput switch starts with SW_TABLET_MODE off; consumers are not
-     * required to deliver a synthetic event for the initial state and may
-     * coalesce an event whose value equals the state they already assume.
-     * The 0.2.x recovery relied on an unconditional ON→final transition
-     * exactly for this reason: without it, repairing a stale software-ON
-     * residue when the physical switch is OFF/absent (final OFF) could be a
-     * no-op on the GNOME side.  ON→ON (physical folded) is a harmless
-     * duplicate; ON→OFF forces the required visible transition.
+     * A new uinput switch starts OFF. Consumers may coalesce a second OFF,
+     * leaving GNOME in tablet mode. Emit ON first to make the transition to
+     * OFF observable. For a folded device the repeated ON is harmless.
      */
     if (uinput_emit_switch(virtual_fd, 1) < 0) {
         result = RELAY_EXIT_EMIT;
