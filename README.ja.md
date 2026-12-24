@@ -10,7 +10,7 @@
 
 パナソニックの Let's note をテント型やスタンド型にすると、画面が思いどおりの向きにならないことがあります。そこで、テント型では画面を 180° 回転させ、スタンド型では通常の横向きに保てるよう、このアプリを作りました。
 
-**現在のバージョン：3.2.2** · [ダウンロード](https://github.com/adogecheems/panasonic-posture-manager/releases)
+**現在のバージョン：3.2.3** · [ダウンロード](https://github.com/adogecheems/panasonic-posture-manager/releases)
 
 ## 対応機種とインストール
 

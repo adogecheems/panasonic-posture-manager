@@ -10,7 +10,7 @@
 
 松下 Let's note 立成帐篷或用作支架时，系统有时会把画面转错方向。为了让画面在帐篷模式下翻转 180°、在支架模式下保持正常横屏，我写了这款应用。
 
-**当前版本：3.2.2** · [下载安装包](https://github.com/adogecheems/panasonic-posture-manager/releases)
+**当前版本：3.2.3** · [下载安装包](https://github.com/adogecheems/panasonic-posture-manager/releases)
 
 ## 适用设备与安装
 

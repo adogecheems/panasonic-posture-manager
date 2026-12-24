@@ -10,7 +10,7 @@ On **Windows and Linux**, this app automatically adjusts the built-in screen ori
 
 The display on a Panasonic Let's note can turn the wrong way in tent or stand mode. I built this app to rotate the picture 180° in tent mode and keep it in normal landscape orientation in stand mode.
 
-**Current version: 3.2.2** · [Download the app](https://github.com/adogecheems/panasonic-posture-manager/releases)
+**Current version: 3.2.3** · [Download the app](https://github.com/adogecheems/panasonic-posture-manager/releases)
 
 ## Supported devices and installation
 

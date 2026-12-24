@@ -24,16 +24,16 @@ Get-FileHash -Algorithm SHA256 -Path .\*.msi | Format-List Path, Hash
 
 ### 安装软件包
 
-下表以 3.2.2 为例。请使用实际下载的文件名。Ubuntu 和 Debian 需要 GTK 4.12 及以上版本、libadwaita 1.4 及以上版本，由包管理器安装依赖。
+下表以 3.2.3 为例。请使用实际下载的文件名。Ubuntu 和 Debian 需要 GTK 4.12 及以上版本、libadwaita 1.4 及以上版本，由包管理器安装依赖。
 
 | 平台 | 安装方法 |
 | --- | --- |
-| Arch Linux | `sudo pacman -U ./panasonic-posture-manager-3.2.2-1-x86_64.pkg.tar.zst` |
-| Ubuntu / Debian | `sudo apt install ./panasonic-posture-manager_3.2.2-1_amd64.deb` |
-| Fedora | `sudo dnf install ./panasonic-posture-manager-3.2.2-1.x86_64.rpm` |
-| Windows（简体中文） | 双击 `panasonic-posture-manager-3.2.2-zh-CN-windows-x64.msi`，按提示重启 |
-| Windows（英文） | 双击 `panasonic-posture-manager-3.2.2-en-US-windows-x64.msi`，按提示重启 |
-| Windows（日语） | 双击 `panasonic-posture-manager-3.2.2-ja-JP-windows-x64.msi`，按提示重启 |
+| Arch Linux | `sudo pacman -U ./panasonic-posture-manager-3.2.3-1-x86_64.pkg.tar.zst` |
+| Ubuntu / Debian | `sudo apt install ./panasonic-posture-manager_3.2.3-1_amd64.deb` |
+| Fedora | `sudo dnf install ./panasonic-posture-manager-3.2.3-1.x86_64.rpm` |
+| Windows（简体中文） | 双击 `panasonic-posture-manager-3.2.3-zh-CN-windows-x64.msi`，按提示重启 |
+| Windows（英文） | 双击 `panasonic-posture-manager-3.2.3-en-US-windows-x64.msi`，按提示重启 |
+| Windows（日语） | 双击 `panasonic-posture-manager-3.2.3-ja-JP-windows-x64.msi`，按提示重启 |
 
 Arch Linux 也可通过 AUR 安装，按需选择其中一种方式。
 
@@ -347,7 +347,7 @@ wix extension add -g WixToolset.Util.wixext/5.0.2
 
 ## 发布
 
-1. **核对版本。** 同步 `pyproject.toml`、`__version__`、三种语言的 README、AUR 配方和翻译文件头。运行 `python packaging/common/release_version.py --tag v3.2.2`，将示例标签换成本次版本。
+1. **核对版本。** 同步 `pyproject.toml`、`__version__`、三种语言的 README、AUR 配方和翻译文件头。运行 `python packaging/common/release_version.py --tag v3.2.3`，将示例标签换成本次版本。
 2. **准备发布说明。** 将[双语模板](docs/releases/TEMPLATE.md)复制为 `docs/releases/v<版本>.md`。整理上次发布以来的用户可见变化，按下方规则核对中英文内容。
 3. **发布新版本。** 审核双语正文、通过完整检查并取得发布授权后，推送版本标签。工作流用该文件创建 Release，上传 Arch、Deb、RPM、三种语言的 Windows MSI 和 `SHA256SUMS`，随后更新两个 AUR 包。
 
