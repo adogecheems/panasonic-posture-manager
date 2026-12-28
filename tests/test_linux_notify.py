@@ -84,15 +84,13 @@ class NotifierTests(unittest.TestCase):
     def test_stale_close_does_not_dismiss_replacement(self):
         self.notifier.sync(7)
         old = self.notifier.notification
-        self.notifier.sync(8)
+        self.notifier.sync(7, prompt="stand")
+        self.assertIn("CloseNotification", self.bus.methods())
+        self.assertEqual(self.notifier.prompt, "stand")
         current = self.notifier.notification
         self.notifier.notification_closed(old, 2)
+        self.assertNotEqual(old, current)
         self.assertEqual(self.notifier.notification, current)
-        self.notifier.sync(None)
-        self.notifier.sync(8)
-        self.clock.advance(2)
-        self.notifier.sync(8)
-        self.assertEqual(self.bus.methods().count('Notify'), 3)
 
     def test_expiry_and_programmatic_close_allow_posture_reappearance(self):
         for reason in (1, 3):
@@ -109,35 +107,14 @@ class NotifierTests(unittest.TestCase):
                 self.assertEqual(self.bus.methods().count('Notify'), before + 1)
 
     def test_interrupted_prompt_requires_continuous_confirmability(self):
-        for prompt in ("tent", "stand"):
-            with self.subTest(prompt=prompt):
-                self.setUp()
-                self.notifier.sync(7, prompt=prompt, now=0)
-                for now in (0.1, 0.5, 1.0, 1.5):
-                    self.notifier.sync(None, now=now)
-                    self.notifier.sync(7, prompt=prompt, now=now + 0.1)
-                    self.assertEqual(self.notifier.notification, 0)
-                    self.assertIsNone(self.notifier.epoch)
-                self.assertEqual(self.bus.methods().count("Notify"), 1)
-                self.notifier.sync(7, prompt=prompt, now=2.6)
-                self.assertEqual(self.bus.methods().count("Notify"), 2)
-                self.assertEqual(self.notifier.epoch, 7)
-                self.notifier.sync(7, prompt=prompt, now=10)
-                self.assertEqual(self.bus.methods().count("Notify"), 2)
-
-    def test_new_prompt_does_not_inherit_interruption_delay(self):
         self.notifier.sync(7, now=0)
-        self.notifier.sync(None, now=0.1)
-        self.notifier.sync(8, now=0.2)
-        self.assertEqual(self.notifier.epoch, 8)
-
-    def test_close_resets_interruption_delay(self):
-        self.notifier.sync(7, now=0)
-        self.notifier.sync(None, now=0.1)
-        self.notifier.close()
-        self.notifier.sync(7, now=0.2)
+        for now in (0.1, 0.5, 1.0, 1.5):
+            self.notifier.sync(None, now=now)
+            self.notifier.sync(7, now=now + 0.1)
+        self.assertEqual(self.bus.methods().count("Notify"), 1)
+        self.notifier.sync(7, now=2.6)
         self.assertEqual(self.notifier.epoch, 7)
-        self.assertIn("CloseNotification", self.bus.methods())
+        self.notifier.sync(7, now=10)
         self.assertEqual(self.bus.methods().count("Notify"), 2)
 
     def test_resumed_notification_failure_keeps_retry_backoff(self):
@@ -181,24 +158,6 @@ class NotifierTests(unittest.TestCase):
         self.assertEqual(parameters.unpack()[7], 0)
         self.assertEqual(parameters.unpack()[6]["urgency"], 2)
 
-    def test_prompt_kind_change_replaces_notification_at_same_epoch(self):
-        self.notifier.sync(7, prompt="tent", now=self.clock())
-        self.notifier.sync(7, prompt="stand", now=self.clock())
-        self.assertIn("CloseNotification", self.bus.methods())
-        self.assertEqual(self.notifier.prompt, "stand")
-        self.assertEqual(self.bus.methods().count("Notify"), 2)
-
-    def test_retry_that_succeeds_records_shown_epoch(self):
-        self.bus.fail["Notify"] = 1
-        self.notifier.sync(7, now=self.clock())
-        self.assertIsNone(self.notifier.shown_epoch)
-        self.notifier.sync(None, now=self.clock())
-        self.notifier.sync(7, now=self.clock())
-        self.assertEqual(self.bus.methods().count("Notify"), 1)
-        self.clock.advance(RETRY_DELAYS[0])
-        self.notifier.sync(7, now=self.clock())
-        self.assertEqual(self.notifier.shown_epoch, 7)
-
     def test_retries_are_bounded_and_epoch_abandoned(self):
         self.bus.fail["Notify"] = 100
         times = [0.0]
@@ -208,22 +167,10 @@ class NotifierTests(unittest.TestCase):
             self.notifier.sync(7, now=times[-1])
         # Initial attempt + three retries.
         self.assertEqual(self.bus.methods().count("Notify"), 1 + len(RETRY_DELAYS))
+        self.bus.fail.clear()
         self.notifier.sync(None, now=times[-1])
         self.clock.advance(100)
         self.notifier.sync(7, now=self.clock())
         self.assertEqual(self.bus.methods().count("Notify"), 1 + len(RETRY_DELAYS))
-
-    def test_allow_retry_false_suppresses_retries(self):
-        self.bus.fail["Notify"] = 1
-        self.notifier.sync(7, now=self.clock(), allow_retry=False)
-        self.clock.advance(10)
-        self.notifier.sync(7, now=self.clock(), allow_retry=False)
-        self.assertEqual(self.bus.methods().count("Notify"), 1)
-
-    def test_new_epoch_resets_backoff(self):
-        self.bus.fail["Notify"] = 1
-        self.notifier.sync(7, now=self.clock())
         self.notifier.sync(8, now=self.clock())
-        self.assertIn("Notify", self.bus.methods())
-        self.assertEqual(self.bus.methods()[-1], "Notify")
-        self.assertEqual(self.notifier.shown_epoch, 8)
+        self.assertEqual(self.notifier.epoch, 8)

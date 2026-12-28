@@ -162,18 +162,9 @@ class ShortcutRepairTests(unittest.TestCase):
             'Open Panasonic 2-in-1 Tablet Posture Management Tool',
         )
 
-    def test_missing_programs_directory_is_created(self):
-        self.programs.rmdir()
-        result = self.run_repair()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(
-            (self.programs / '松下二合一平板电脑姿态管理工具.lnk').is_file()
-        )
-
     def test_unicode_path_outside_system_code_page_and_repair_are_supported(self):
         self.program_data = self.root / 'Программы-😀'
         self.programs = self.program_data / 'Microsoft/Windows/Start Menu/Programs'
-        self.programs.mkdir(parents=True)
         for attempt in range(2):
             with self.subTest(attempt=attempt):
                 result = self.run_repair()

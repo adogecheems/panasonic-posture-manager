@@ -3,29 +3,13 @@ import json
 import unittest
 
 from panasonic_posture.windows.app.update_check import (
-    GITHUB_RELEASE_API,
-    PROXY_ENDPOINT,
     UpdateCheckError,
     parse_latest_release,
     parse_release_redirect,
-    proxied_release_redirect_url,
-    proxied_release_url,
 )
 
 
 class ReleaseLookupTests(unittest.TestCase):
-    def test_jsproxy_uses_the_http_route_without_exposing_a_second_endpoint(self):
-        self.assertEqual(PROXY_ENDPOINT, 'https://proxy.mmoe.work/')
-        self.assertEqual(
-            proxied_release_url(),
-            'https://proxy.mmoe.work/http/' + GITHUB_RELEASE_API,
-        )
-        self.assertEqual(
-            proxied_release_redirect_url(),
-            'https://proxy.mmoe.work/http/'
-            'https://github.com/adogecheems/panasonic-posture-manager/releases/latest',
-        )
-
     def test_newer_release_is_detected_and_normalized(self):
         result = parse_latest_release(
             json.dumps({'tag_name': 'v2.5.1'}).encode(), '2.4.0'

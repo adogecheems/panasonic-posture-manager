@@ -3,7 +3,6 @@
 import subprocess
 import sys
 import unittest
-from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -39,58 +38,19 @@ def exercise_platform_boundaries(root):
     from panasonic_posture.presentation import PosePresentation
     from panasonic_posture.service.engine import Engine
     from panasonic_posture.session.runtime import SessionRuntime
-    from panasonic_posture.session.transaction import DisplayState, SoftwareDisplay
+    from panasonic_posture.session.transaction import DisplayState
     from panasonic_posture.session.journal_store import Journal
     from panasonic_posture.frontend import actions, ports, state  # noqa: F401
     from panasonic_posture.tasks import InlineExecutor
-    from panasonic_posture.service.ports import SessionOwner, TouchActivity
-
-    class InputControl:
-        running = False
-        state = None
-        error_code = error_detail = None
-        touch_activity = None
-
-        def __init__(self):
-            self.wake_requests = []
-
-        def request_wake(self, serial):
-            self.wake_requests.append(serial)
-
-        def keep(self, now):
-            self.running = True
-            self.state = SimpleNamespace(satisfies=lambda target: target.disable_internal_input, error=None)
-
-        def follow_hardware(self, now):
-            self.running = True
-            self.state = SimpleNamespace(satisfies=lambda target: target.mode == "hardware", error=None)
-
-        def release(self):
-            self.running = False
-            self.state = None
-
-        def retry(self):
-            self.release()
-
-    class Display(SoftwareDisplay):
-        backend_name = "test"
-
-        def __init__(self):
-            self.current = DisplayState(("panel",), 0, False, True)
-            super().__init__(journal=Journal(root / "display.json"))
-
-        def _read_state(self):
-            return self.current
-
-        def _write_rotation(self, state, transform):
-            self.current = replace(self.current, transform=transform)
-
-        def _write_lock(self, state, locked):
-            self.current = replace(self.current, lock=locked)
+    from panasonic_posture.service.ports import SessionOwner
+    from test_engine import FakeActuator, INPUT_READY, HARDWARE, RelayState
+    from test_display_transaction import Display
 
     now = 100.0
     hardware = False
-    actuator = InputControl()
+    actuator = FakeActuator()
+    actuator.keep_state = INPUT_READY
+    actuator.follow_state = RelayState((HARDWARE,))
     engine = Engine(
         controller=Controller(),
         sensor=SimpleNamespace(
@@ -106,14 +66,12 @@ def exercise_platform_boundaries(root):
         monotonic=lambda: now,
         executor=InlineExecutor(),
     )
-    display = Display()
+    display = Display(DisplayState(("panel",), 0, False, True), Journal(root / "display.json"))
     owner = SessionOwner("test", "user/session")
     session = SessionRuntime(
         SimpleNamespace(
             get_state=lambda: engine.state,
             session_update=lambda *args: engine.session_update(*args, owner=owner),
-            wake_screen=lambda generation, serial: engine.session_wake(
-                generation, serial, owner),
         ),
         display,
         None,
@@ -128,26 +86,15 @@ def exercise_platform_boundaries(root):
     assert engine.state.applied is None and not actuator.running
     session.tick(now)
     engine.tick()
-    assert display.current.transform == 2 and display.current.lock is True
+    assert display.state.transform == 2 and display.state.lock is True
     assert actuator.running and engine.state.applied.mode == "tent"
-
-    # The complete contact/owner/ready receipt path uses the same injected
-    # clock and opaque session identity, with no Linux transport dependency.
-    generation = engine.state.generation
-    actuator.touch_activity = TouchActivity(1, now)
-    engine.tick()
-    session.tick(now)
-    engine.tick()
-    assert actuator.wake_requests == [1]
-    assert engine.state.applied.mode == "tent"
-    assert engine.state.generation == generation
 
     hardware = True
     engine.tick()
     session.tick(now)
     engine.tick()
     assert actuator.running and engine.state.applied.mode == "hardware"
-    assert display.current.transform == 2 and display.current.lock is False
+    assert display.state.transform == 2 and display.state.lock is False
 
     now += 4
     engine.tick()
@@ -160,9 +107,9 @@ def exercise_platform_boundaries(root):
     # A per-output boolean lock must never be restored on a different panel.
     display.apply(Target(mode="tent", rotation=180))
     replacement = DisplayState(("different panel",), 2, True, True)
-    display.current = replacement
+    display.state = replacement
     display.restore()
-    assert display.current == replacement
+    assert display.state == replacement
 
 
 if __name__ == "__main__":

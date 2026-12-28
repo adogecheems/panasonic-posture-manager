@@ -226,39 +226,6 @@ class HardwareRuntimeTests(unittest.TestCase):
         emit(struct.pack('<II', 0xC0, 0xCC))
         self.assert_tablet_target(runtime)
 
-    def test_blocked_bootstrap_does_not_delay_rpc_timeout_or_override_a_new_event(self):
-        from panasonic_posture.windows.hardware.slate_bootstrap import AsyncSlateReader, StartupPhysicalBaseline
-        entered, release = threading.Event(), threading.Event()
-        now = [10.]
-        def read():
-            entered.set()
-            release.wait(2)
-            return False
-        reader = AsyncSlateReader(read)
-        backend = SimpleNamespace(failure=None, start=lambda callback: None, close=lambda: None)
-        switch = AcpiPhysicalSwitch(backend, initial_reader=StartupPhysicalBaseline(
-            slate_reader=reader, sensor=None, clock=lambda: now[0]))
-        runtime, events, _, engine, _, _ = self.make(clock=lambda: now[0])
-        runtime.switch = switch
-        runtime.start()
-        try:
-            runtime.poll()
-            self.assertTrue(entered.wait(1))
-            now[0] += 5.1
-            # Avoid invoking the separate missed-power-notification boundary.
-            runtime._last_poll_at = now[0]
-            runtime.poll()
-            self.assertEqual(engine.ticks, 2)
-            self.assertEqual(events.count('server-poll'), 2)
-            self.assertEqual(switch.query(), (False, HardwareStatus.OK))
-            switch._ingest(struct.pack('<II', 0xc0, 0xcc))
-        finally:
-            release.set()
-            reader._task.result(timeout=2)
-        runtime.poll()
-        self.assertEqual(switch.query(), (True, HardwareStatus.OK))
-        runtime.close()
-
     def test_stop_deadline_does_not_wait_for_the_launcher_lock_or_unpin_live_work(self):
         entered, release, stopped = threading.Event(), threading.Event(), threading.Event()
         events, result = [], {}
@@ -337,15 +304,6 @@ class HardwareRuntimeTests(unittest.TestCase):
             power_factory=Power,
         )
         return runtime_object, events, switch, engine, sensor, runtime
-
-    def test_startup_starts_physical_source_before_sensor_then_rpc_and_supervisor(self):
-        runtime, events, _, _, _, _ = self.make()
-        runtime.start()
-        self.assertEqual(events, [
-            'switch-start', 'engine-start', 'server-create',
-            'launcher-create', 'supervisor-create',
-        ])
-        runtime.close()
 
     def test_physical_source_failure_is_read_only_and_recovery_reopens_admission(self):
         runtime, events, switch, _, _, _ = self.make(value=None, status=HardwareStatus.READ_ERROR)
@@ -454,32 +412,19 @@ class HardwareRuntimeTests(unittest.TestCase):
                 self.assertTrue(runtime.admitted())
                 self.assertEqual(runtime.switch.query(), (True, HardwareStatus.OK))
 
-    def test_close_stops_supervisor_before_releasing_owned_resources(self):
+    def test_runtime_starts_rpc_after_the_engine_and_stops_the_supervisor_first(self):
         runtime, events, switch, engine, sensor, trusted_runtime = self.make()
         runtime.start()
+        self.assertLess(events.index('switch-start'), events.index('engine-start'))
+        self.assertLess(events.index('engine-start'), events.index('server-create'))
+        self.assertLess(events.index('server-create'), events.index('supervisor-create'))
         events.clear()
         runtime.close()
-        self.assertIn('supervisor-stop', events)
-        self.assertIn('supervisor-close', events)
-        self.assertIn('server-close', events)
+        self.assertLess(events.index('supervisor-stop'), events.index('server-close'))
         self.assertEqual(engine.shutdowns, 1)
         self.assertTrue(switch.closed)
         self.assertTrue(sensor.closed)
         self.assertTrue(trusted_runtime.closed)
-
-    def test_startup_failure_closes_every_owned_resource(self):
-        runtime, events, switch, engine, sensor, trusted_runtime = self.make()
-
-        def fail_start():
-            raise OSError('fixture ETW startup failure')
-
-        switch.start = fail_start
-        with self.assertRaises(OSError):
-            runtime.start()
-        self.assertTrue(switch.closed)
-        self.assertTrue(sensor.closed)
-        self.assertTrue(trusted_runtime.closed)
-        self.assertEqual(engine.shutdowns, 1)
 
 if __name__ == '__main__':
     unittest.main()

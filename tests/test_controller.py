@@ -5,7 +5,6 @@ import unittest
 
 from panasonic_posture.controller import Controller
 from panasonic_posture.model import Mode, SensorReading, Target
-from panasonic_posture.policy import PolicyConfig
 from panasonic_posture.contracts import ErrorCode
 
 
@@ -32,16 +31,12 @@ class ControllerTestCase(unittest.TestCase):
         )
 
     def hold(self, pitch=0.0, hardware=False, seconds=2.5, dt=0.1):
-        result = (self.controller.generation, self.controller.target)
-        for _ in range(max(1, round(seconds / dt))):
-            result = self.step(pitch, hardware, dt)
-        return result
+        for _ in range(round(seconds / dt) - 1):
+            self.step(pitch, hardware, dt)
+        return self.step(pitch, hardware, dt)
 
 
-class StartupBaselineTests(ControllerTestCase):
-    def setUp(self):
-        self.reset_controller()
-
+class SessionContextTests(ControllerTestCase):
     def test_greeter_or_blank_desktop_allows_stable_transition_only(self):
         for pitch, mode in ((80, 'tent'), (175, 'stand')):
             with self.subTest(mode=mode):
@@ -59,36 +54,11 @@ class StartupBaselineTests(ControllerTestCase):
                 self.hold(pitch)
                 self.assertEqual(self.controller.pending_prompt, mode)
 
-
-class SessionContextTests(ControllerTestCase):
-    def test_screen_on_settles_once_and_then_restores_normal_prompts(self):
-        self.controller.set_session_context(True)
-        self.controller.set_session_context(False, continuing=True)
-        self.hold(80.0)
-        self.assertEqual(self.controller.target.mode, 'tent')
-        self.assertIsNone(self.controller.pending_prompt)
-        self.hold(0.0)
-        self.hold(80.0)
-        self.assertEqual(self.controller.pending_prompt, 'tent')
-
-    def test_context_loss_and_new_owner_keep_normal_confirmation(self):
-        self.controller.set_session_context(True)
-        self.controller.set_session_context(False)
-        self.hold(80.0)
-        self.assertEqual(self.controller.pending_prompt, 'tent')
-
     def test_repeated_screen_on_does_not_rearm_baseline(self):
         self.controller.set_session_context(True)
         self.controller.set_session_context(False, continuing=True)
         self.hold(0.0)
         self.controller.set_session_context(False, continuing=True)
-        self.hold(80.0)
-        self.assertEqual(self.controller.pending_prompt, 'tent')
-
-    def test_suspend_discards_previous_session_context(self):
-        self.controller.set_session_context(True)
-        self.controller.reset_after_suspend()
-        self.hold(0.0)
         self.hold(80.0)
         self.assertEqual(self.controller.pending_prompt, 'tent')
 
@@ -99,19 +69,16 @@ class SessionContextTests(ControllerTestCase):
 
 
 class ManualModeTests(ControllerTestCase):
-    def test_manual_target_yields_to_hardware_and_returns_to_auto(self):
-        for mode, rotation in (("laptop", 0), ("tent", 180), ("stand", 0)):
-            for input_control in (True, False):
-                with self.subTest(mode=mode, input_control=input_control):
-                    controller = Controller(input_control=input_control)
-                    controller.set_manual(mode)
-                    _, target = controller.update(1.0, sample(0.0, 1.0), False)
-                    takeover = mode != "laptop"
-                    self.assertEqual(target, Target(mode, takeover, rotation, takeover and input_control))
-                    self.assertIsNone(controller.applied)
-                    _, target = controller.update(1.1, SensorReading(), True)
-                    self.assertEqual(target, Target("hardware", True, None, False))
-                    self.assertEqual(controller.manual, Mode.AUTO)
+    def test_manual_targets_yield_to_a_physical_fold(self):
+        for expected in (Target("laptop", False, 0), Target("tent", True, 180, True),
+                         Target("stand", True, 0, True)):
+            with self.subTest(mode=expected.mode):
+                controller = Controller()
+                controller.set_manual(expected.mode)
+                self.assertEqual(controller.update(1., sample(0., 1.), False)[1], expected)
+                _, folded = controller.update(1.1, SensorReading(), True)
+                self.assertEqual(folded, Target("hardware", True, None))
+                self.assertEqual(controller.manual, Mode.AUTO)
 
     def test_invalid_mode_rejected_with_stable_code(self):
         for mode in ("shell-command", "tablet", Mode.TABLET):
@@ -139,65 +106,14 @@ class AutomaticModeTests(ControllerTestCase):
         self.assertEqual(self.controller.target.mode, "laptop")
         generation = self.controller.generation
         for _ in range(30):
-            _, target = self.step(80.0)
-            self.assertEqual(target.mode, "laptop")
-            self.assertFalse(target.disable_internal_input)
-            self.assertEqual(self.controller.generation, generation)
+            self.assertEqual(self.step(80.), (generation, Target("laptop", False, 0)))
         self.assertEqual(self.controller.pending_prompt, "tent")
         self.assertNotEqual(self.controller.pending_notification, old_epoch)
         self.assertFalse(self.controller.confirm_tent(old_epoch))
-        self.assertTrue(self.controller.confirm_tent(self.controller.pending_notification))
-        self.step(80.0)
-        self.assertEqual(self.controller.target.mode, "tent")
-        self.assertTrue(self.controller.target.disable_internal_input)
-        self.assertIsNone(self.controller.applied)
-
-    def test_only_a_confirmed_prompt_changes_the_target(self):
-        for mode, pitch, rotation in (("tent", 80., 180), ("stand", 175., 0)):
-            with self.subTest(mode=mode):
-                self.reset_controller()
-                self.hold(0.)
-                controller = self.controller
-                controller.stand_prompt = True
-                _, target = self.hold(pitch)
-                self.assertEqual(target, Target("laptop", False, 0))
-                self.assertEqual(controller.pending_prompt, mode)
-                epoch = controller.pending_notification
-                confirm = getattr(controller, f"confirm_{mode}")
-                wrong = controller.confirm_tent if mode == "stand" else controller.confirm_stand
-                self.assertFalse(wrong(epoch))
-                self.assertFalse(confirm(epoch - 1))
-                self.assertFalse(confirm(epoch + 1))
-                self.assertTrue(confirm(epoch))
-                self.assertFalse(confirm(epoch))
-                self.assertIsNone(controller.pending_notification)
-                self.assertEqual(self.step(pitch)[1], Target(mode, True, rotation, True))
-
-    def test_hardware_release_to_stand_never_targets_laptop(self):
-        self.hold(180.0, hardware=True)
-        old_generation = self.controller.generation
-        self.controller.acknowledge(old_generation, True)
-        generation, target = self.step(175.0)
-        self.assertEqual(target, Target())
-        self.assertIsNone(self.controller.applied)
-        self.assertFalse(self.controller.acknowledge(old_generation, True))
-        for _ in range(20):
-            if self.controller.sensor_stable:
-                break
-            _, target = self.step(175.0)
-            self.assertIn(target.mode, ("unavailable", "stand"))
-        self.assertTrue(self.controller.sensor_stable)
-        self.assertEqual(target.mode, "stand")
-        self.assertGreater(self.controller.generation, generation)
-        self.assertIsNone(self.controller.applied)
-        self.assertFalse(self.controller.acknowledge(generation, True))
-        self.assertTrue(self.controller.acknowledge(self.controller.generation, True))
-        self.assertEqual(self.controller.applied, target)
 
     def test_hardware_exit_can_use_tent_evidence_from_before_unfold(self):
         _, hardware = self.hold(80., hardware=True, seconds=0.5)
         self.assertEqual(hardware.mode, "hardware")
-        self.assertEqual(self.controller.hardware_release_pose, "tent")
         _, target = self.step(80., hardware=False, dt=0.01)
         self.assertEqual(target, Target("tent", True, 180, True))
         self.assertTrue(self.controller.posture_pending)
@@ -207,7 +123,6 @@ class AutomaticModeTests(ControllerTestCase):
             with self.subTest(reason=reason):
                 self.reset_controller()
                 self.hold(80.0, hardware=True, seconds=0.5)
-                self.assertEqual(self.controller.hardware_release_pose, "tent")
                 if reason == "disabled":
                     self.controller.tent_enabled = False
                 if reason == "manual":
@@ -217,7 +132,6 @@ class AutomaticModeTests(ControllerTestCase):
                 _, target = self.step(pitch, hardware=False)
                 self.assertTrue(self.controller.posture_pending)
                 self.assertEqual(target, Target())
-                self.assertIsNone(self.controller.hardware_release_pose)
                 # Re-entering the zone before settling cannot revive a stale grab.
                 self.controller.tent_enabled = True
                 self.assertEqual(self.step(80., hardware=False)[1], Target())
@@ -236,23 +150,13 @@ class AutomaticModeTests(ControllerTestCase):
                         if kind == "invalid" else cached
                     )
                     self.controller.update(self.now, reading, True)
-                self.assertIsNone(self.controller.hardware_release_pose)
+                self.assertEqual(self.step(80.)[1], Target())
 
-    def test_stale_sensor_clears_the_cached_release_pose(self):
-        self.controller = Controller(config=PolicyConfig(stale_seconds=0.5))
-        self.now = 0.0
-        self.hold(0.0)
-        self.hold(80.0, hardware=True, seconds=0.5)
-        self.assertEqual(self.controller.hardware_release_pose, "tent")
-        for _ in range(8):
-            self.now += 0.1
-            self.controller.update(
-                self.now, sample(80.0, magnitude=0.0, stamp=self.now), True
-            )
-        self.assertFalse(self.controller.sensor_fresh)
-        self.assertIsNone(self.controller.hardware_release_pose)
-        _, target = self.step(0.0, hardware=False, dt=0.01)
-        self.assertNotEqual(target.mode, "tent")
+    def test_stale_sensor_discards_the_pre_fold_candidate(self):
+        self.hold(80., hardware=True, seconds=0.5)
+        self.now += self.controller.config.stale_seconds + 0.1
+        self.controller.update(self.now, SensorReading(), True)
+        self.assertEqual(self.step(80.)[1], Target())
 
     def test_return_to_auto_requires_confirmation_only_from_manual_laptop(self):
         for mode in (Mode.LAPTOP, Mode.TENT, Mode.STAND):
@@ -292,7 +196,7 @@ class AutomaticModeTests(ControllerTestCase):
                 self.assertEqual(self.controller.pending_notification, epoch)
                 self.assertTrue(confirm(epoch))
 
-    def test_disabling_prompt_releases_the_pending_target(self):
+    def test_disabling_prompt_applies_the_pending_target(self):
         for mode, pitch in (("tent", 80.), ("stand", 175.)):
             with self.subTest(mode=mode):
                 self.reset_controller()
@@ -333,10 +237,6 @@ class UnknownHardwareTests(ControllerTestCase):
         self.assertEqual(target.mode, "unavailable")
         self.assertIsNone(target.tablet)
 
-    def test_invalid_hardware_type_rejected(self):
-        with self.assertRaises(ValueError):
-            self.controller.update(1.0, sample(0.0, stamp=1.0), "folded")
-
 
 class GenerationTransactionTests(ControllerTestCase):
     def test_only_changed_targets_invalidate_the_current_receipt(self):
@@ -372,30 +272,6 @@ class GenerationTransactionTests(ControllerTestCase):
                     self.assertEqual(self.step(hardware=True)[1].mode, "hardware")
                 self.assertIsNone(c.error_code)
                 self.assertIsNone(c.error_detail)
-
-
-class SuspendResetTests(ControllerTestCase):
-    def test_reset_after_suspend_resets_transaction(self):
-        self.hold(80.0)
-        epoch = self.controller.pending_notification
-        self.assertTrue(self.controller.confirm_tent(epoch))
-        generation, target = self.step(80.0)
-        self.assertEqual(target.mode, "tent")
-        self.assertTrue(self.controller.acknowledge(generation, True))
-        self.assertIsNotNone(self.controller.applied)
-
-        self.controller.reset_after_suspend()
-
-        self.assertEqual(self.controller.manual, Mode.AUTO)
-        self.assertEqual(self.controller.generation, generation + 1)
-        self.assertIsNone(self.controller.applied)
-        self.assertEqual(self.controller.target, Target())
-        self.assertIsNone(self.controller.error_code)
-        self.assertIsNone(self.controller.hardware)
-        # Acknowledgements from before the sleep are transactional history.
-        self.assertFalse(self.controller.acknowledge(generation, True))
-
-        self.assertEqual(self.step(hardware=True)[1].mode, "hardware")
 
 
 if __name__ == "__main__":

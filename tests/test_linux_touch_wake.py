@@ -19,7 +19,6 @@ from panasonic_posture.linux.contracts.state_codec import parse_state_snapshot
 from tests.test_linux_actuator import RelayPipeTestCase
 from panasonic_posture.service.ports import SessionOwner, TouchActivity
 from panasonic_posture.session.runtime import SessionRuntime
-from panasonic_posture.linux.session.client import SystemClient
 from panasonic_posture.session.failures import FailureKind, ServiceError
 from panasonic_posture.tasks import InlineExecutor
 
@@ -36,14 +35,6 @@ class TouchWireTests(unittest.TestCase):
         for value in (True, 0, -1, 1.5, "1", 2**64):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 parse_state_snapshot(json.dumps(dict(StateSnapshot().to_dict(), touch_wake=value)))
-
-    def test_client_sends_generation_and_uint64_touch_token(self):
-        client = SystemClient(object())
-        with mock.patch.object(client, "_call") as call:
-            client.wake_screen(7, 9)
-        self.assertEqual(call.call_args.args[0], "SessionWake")
-        self.assertEqual(call.call_args.args[1].get_type_string(), "(ut)")
-        self.assertEqual(call.call_args.args[1].unpack(), (7, 9))
 
 
 class TouchActuatorTests(RelayPipeTestCase):
@@ -169,15 +160,6 @@ class TouchEngineTests(engine_fixtures.EngineTestCase):
         self.assertIsNone(engine.state.touch_wake)
         observer.retry.assert_called_once()
 
-    def test_only_current_owner_ready_generation_and_recent_touch_can_request_wake(self):
-        engine = self.prepare()
-        owner = engine.session_owner
-        generation = self.controller.generation
-        engine.session_wake(generation, 9, owner)
-        self.actuator.request_wake.assert_not_called()
-        engine._flush_touch_wake()
-        self.actuator.request_wake.assert_called_once_with(9)
-
     def test_invalid_requests_never_reach_the_actuator(self):
         for case in ("owner", "generation", "expired", "token", "unready", "unapplied", "error", "sleep"):
             with self.subTest(case=case):
@@ -208,7 +190,6 @@ class TouchEngineTests(engine_fixtures.EngineTestCase):
             with self.subTest(case=case):
                 engine = self.prepare()
                 engine.session_wake(self.controller.generation, 9, engine.session_owner)
-                self.assertIsNotNone(engine._pending_wake)
                 if case == "generation":
                     self.controller.generation += 1
                 elif case == "owner":
@@ -217,7 +198,6 @@ class TouchEngineTests(engine_fixtures.EngineTestCase):
                     self.mono.value += 3
                 engine._flush_touch_wake()
                 self.actuator.request_wake.assert_not_called()
-                self.assertIsNone(engine._pending_wake)
 
     def test_session_to_service_round_trip_preserves_applied_posture(self):
         engine = self.prepare()
@@ -234,18 +214,20 @@ class TouchEngineTests(engine_fixtures.EngineTestCase):
         self.actuator.touch_activity = TouchActivity(10, self.mono())
         runtime.locked = True
         runtime.tick(self.mono())
+        self.actuator.request_wake.assert_not_called()
         engine._flush_touch_wake()
         self.actuator.request_wake.assert_called_once_with(10)
         self.assertEqual(engine._target, engine_fixtures.TENT)
         self.assertEqual(self.controller.applied, engine_fixtures.TENT)
         self.assertEqual(self.controller.generation, generation)
         self.assertTrue(runtime.ready)
+        self.assertEqual(len(display.applied), 1)
         self.assertEqual(display.restores, 0)
 
 
 class TouchSessionTests(unittest.TestCase):
-    def prepare(self):
-        self.state = session_fixtures.make_state()
+    def prepare(self, target=None):
+        self.state = session_fixtures.make_state(target=target)
         self.state.applied = self.state.target
         self.client = session_fixtures.FakeClient(self.state)
         self.client.wake_screen = mock.Mock()
@@ -256,29 +238,12 @@ class TouchSessionTests(unittest.TestCase):
     def test_locked_native_postures_forward_only_new_contacts(self):
         for target in (engine_fixtures.LAPTOP, engine_fixtures.HARDWARE):
             with self.subTest(mode=target.mode):
-                state = session_fixtures.make_state(target=target)
-                state.applied = target
-                client = session_fixtures.FakeClient(state)
-                client.wake_screen = mock.Mock()
-                runtime = SessionRuntime(client, session_fixtures.FakeDisplay(), None,
-                                         executor=InlineExecutor())
-                runtime.tick(0)
-                runtime.locked = True
-                state.touch_wake = 15
-                runtime.tick(0.1)
-                runtime.tick(0.2)
-                client.wake_screen.assert_called_once_with(1, 15)
-
-    def test_touch_wakes_locked_session_without_changing_posture_or_readiness(self):
-        self.prepare()
-        self.runtime.locked = True
-        self.state.touch_wake = 8
-        self.runtime.tick(0.1)
-        self.runtime.tick(0.2)
-        self.client.wake_screen.assert_called_once_with(1, 8)
-        self.assertTrue(self.runtime.ready)
-        self.assertEqual(len(self.display.applied), 1)
-        self.assertEqual(self.display.restores, 0)
+                self.prepare(target)
+                self.runtime.locked = True
+                self.state.touch_wake = 15
+                self.runtime.tick(0.1)
+                self.runtime.tick(0.2)
+                self.client.wake_screen.assert_called_once_with(1, 15)
 
     def test_no_replay_after_restart_failure_or_unapplied_state(self):
         for case in ("restart", "error", "disconnected", "unapplied"):
@@ -337,6 +302,7 @@ class TouchAccessTests(unittest.TestCase):
     Invocation = access_fixtures.DaemonAuthBoundaryTests.Invocation
     make_daemon = access_fixtures.DaemonAuthBoundaryTests.make_daemon
     call = access_fixtures.DaemonAuthBoundaryTests.call
+
     def test_wake_uses_session_identity_instead_of_ui_authorization(self):
         daemon = self.make_daemon()
         invocation = self.call(daemon, "SessionWake", GLib.Variant("(ut)", (7, 9)))

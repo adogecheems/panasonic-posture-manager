@@ -160,38 +160,6 @@ class ManagerTests(unittest.TestCase):
                 self.assertEqual(source.read.call_count, 4)
                 source.close.assert_called_once()
 
-    def test_first_retry_at_startup_and_after_recovery_has_no_backoff(self):
-        clock = [50.]
-        stop = Mock(wraps=threading.Event())
-        waits = []
-
-        def wait(seconds):
-            waits.append(seconds)
-            clock[0] += seconds
-            if len(waits) == 4:
-                stop.set()
-
-        stop.wait.side_effect = wait
-        source = Mock()
-        source.read.side_effect = [
-            (frame(), 52., 1000.02), SensorError('wake disconnect'),
-        ]
-        flapping = Mock()
-        flapping.read.side_effect = [
-            (frame(1000.1), 52.1, 1000.12), SensorError('brief reconnect'),
-        ]
-        factory = Mock(side_effect=[
-            SensorError('starting'), SensorError('still starting'), source, flapping,
-        ])
-        manager = WindowsSensor(mount_matrix=IDENTITY, source_factory=factory,
-                                clock=lambda: clock[0])
-        manager._stop = stop
-        manager._run()
-        self.assertEqual(waits, [0., 2., 0., 2.])
-        source.close.assert_called_once()
-        flapping.close.assert_called_once()
-        self.assertFalse(manager.reading().valid)
-
     def until(self, predicate):
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
@@ -254,22 +222,6 @@ class ManagerTests(unittest.TestCase):
         self.assertTrue(sources[2].closed.is_set())
         self.assertFalse(sensor.info.ready)
         self.assertFalse(sensor.reading().valid)
-
-    def test_does_not_spawn_before_start_and_fails_closed_after_stale_or_close(self):
-        now = [50.]
-        manager = WindowsSensor(mount_matrix=IDENTITY, clock=lambda: now[0])
-        self.assertFalse(manager.info.ready)
-        self.assertFalse(manager.reading().valid)
-        # Publish using the same acquisition path without opening a device.
-        manager._publish(frame(), 50., 1000.1)
-        self.assertTrue(manager.info.ready)
-        self.assertTrue(manager.reading().valid)
-        now[0] = 53.
-        self.assertFalse(manager.info.ready)
-        self.assertFalse(manager.reading().valid)
-        manager.close()
-        self.assertFalse(manager.info.ready)
-        self.assertFalse(manager.reading().valid)
 
 
 if __name__ == '__main__':

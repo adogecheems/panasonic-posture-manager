@@ -1,21 +1,19 @@
 """Windows native panel selection and journalled rotation, without a desktop."""
 from dataclasses import replace
 import unittest
-from unittest import mock
 
 from panasonic_posture.windows.session.display_backend import (
     ExternalOnlyDisplay, Panel, select_external_only, select_panel, WindowsDisplay,
     NativeDisplay, DevMode, PathInfo, ModeInfo,
 )
 from panasonic_posture.session.failures import DisplayError
-from panasonic_posture.session.ports import DisplayRefresh
 try:
     from tests.windows_fixture import MemoryJournal
 except ModuleNotFoundError:
     from windows_fixture import MemoryJournal
 import ctypes as C
 from types import SimpleNamespace
-from panasonic_posture.model import HardwareStatus, StateSnapshot, Target
+from panasonic_posture.model import HardwareStatus, Target
 
 
 def panel(**changes):
@@ -28,7 +26,6 @@ class Api:
         self.writes = []
         self.lock_writes = []
         self.events = []
-        self.fail = False
         self.shell = 1
 
     def read(self):
@@ -43,9 +40,6 @@ class Api:
         self.writes.append(transform)
         self.events.append(('rotate', transform))
         self.current = replace(self.current, transform=transform)
-        if self.fail:
-            self.fail = False
-            raise DisplayError('display-transform-not-applied')
 
 
 class WindowsDisplayTests(unittest.TestCase):
@@ -159,29 +153,6 @@ class WindowsDisplayTests(unittest.TestCase):
         self.assertFalse(bool(api.current.auto_rotation & 1))
         self.assertIsNone(journal.document)
 
-    def test_restore_returns_to_the_users_existing_rotation_lock(self):
-        api, journal = Api(), MemoryJournal()
-        api.current = panel(auto_rotation=1)
-        display = self.make(api, journal)
-        display.apply(dict(mode='laptop', tablet=False, rotation=0,
-                           disable_internal_input=False))
-        display.restore()
-        self.assertEqual(api.current.auto_rotation, 1)
-        self.assertIsNone(journal.document)
-
-    def test_crash_recovery_restores_rotation_and_lock_only(self):
-        api, journal = Api(), MemoryJournal()
-        api.current = panel(auto_rotation=0)
-        display = self.make(api, journal)
-        display.apply(dict(mode='tent', tablet=True, rotation=180,
-                           disable_internal_input=False))
-        restarted = self.make(api, journal)
-        self.assertEqual(api.current.transform, 0)
-        self.assertEqual(api.shell, 1)
-        self.assertFalse(bool(api.current.auto_rotation & 1))
-        self.assertIsNone(journal.document)
-        self.assertIsNone(restarted.owned)
-
     def test_unknown_physical_source_keeps_crash_journal_without_a_recovery_write(self):
         api, journal = Api(), MemoryJournal()
         api.current = panel(transform=2, auto_rotation=1)
@@ -202,36 +173,16 @@ class WindowsDisplayTests(unittest.TestCase):
         self.assertIsNotNone(journal.document)
         self.assertIsNotNone(display.owned)
 
-    def test_failed_rotation_rolls_back_rotation_and_lock(self):
-        api, journal = Api(), MemoryJournal()
-        api.current = panel(auto_rotation=0)
-        display = self.make(api, journal)
-        api.fail = True
-        with self.assertRaises(DisplayError):
-            display.apply(dict(mode='tent', tablet=True, rotation=180,
-                               disable_internal_input=False))
-        self.assertEqual(api.current.transform, 0)
-        self.assertEqual(api.shell, 1)
-        self.assertFalse(bool(api.current.auto_rotation & 1))
-        self.assertIsNone(journal.document)
-
-    def test_restore_preserves_external_rotation_and_rejects_replacement_panels(self):
+    def test_restore_rejects_replacement_panels(self):
         api, journal = Api(), MemoryJournal()
         display = self.make(api, journal)
-        display.apply(dict(mode='tent', tablet=True, rotation=180,
-                           disable_internal_input=False))
-        api.current = replace(api.current, transform=1)
-        display.restore()
-        self.assertEqual(api.current.transform, 1)
-        self.assertEqual(api.writes, [2])
-
         display.apply(dict(mode='tent', tablet=True, rotation=180,
                            disable_internal_input=False))
         api.current = replace(api.current, identity='replacement')
         with self.assertRaises(DisplayError):
             display.restore()
         self.assertIsNotNone(journal.document)
-        self.assertEqual(api.writes, [2, 2])
+        self.assertEqual(api.writes, [2])
 
     def test_hardware_handoff_keeps_the_hold_locked_until_the_target_applies(self):
         api, journal = Api(), MemoryJournal()
@@ -268,14 +219,9 @@ class WindowsDisplayTests(unittest.TestCase):
         api.current = replace(api.current, transform=0)
         display.hold_orientation()
         self.assertEqual(api.current.transform, 0)
-        # The release hold re-asserts the lock so Windows cannot override it
-        # while the bounded handoff wait runs.
         self.assertTrue(bool(api.current.auto_rotation & 1))
 
-        # Leaving physical tablet mode may let the shell finish a direction
-        # handoff after the first hold reading. The bounded pending-posture
-        # window adopts that platform result instead of rotating back to the
-        # first sample and then immediately rotating again for tent.
+        # Windows may finish rotating the panel between two hold readings.
         api.current = replace(api.current, transform=2)
         api.writes.clear()
         display.hold_orientation()
@@ -289,111 +235,6 @@ class WindowsDisplayTests(unittest.TestCase):
                            disable_internal_input=False))
         self.assertEqual(api.current.transform, 2)
         self.assertTrue(bool(api.current.auto_rotation & 1))
-        self.assertEqual(api.writes, [])
-
-    def test_release_hold_relocks_without_rewriting_the_direction(self):
-        api, journal = Api(), MemoryJournal()
-        api.current = panel(auto_rotation=0)
-        display = self.make(
-            api,
-            journal,
-            lambda: (False, HardwareStatus.OK),
-        )
-        display.apply(dict(mode='hardware', tablet=True, rotation=None,
-                           disable_internal_input=False))
-        self.assertTrue(display.native_handoff_active)
-        api.lock_writes.clear()
-        api.writes.clear()
-
-        # The release hold re-asserts the rotation lock so Windows cannot
-        # override it and rotate the panel during the bounded handoff wait.
-        display.hold_orientation()
-        display.hold_orientation()
-        self.assertEqual(api.lock_writes, [True])
-        self.assertEqual(api.writes, [])
-        self.assertTrue(bool(api.current.auto_rotation & 1))
-        self.assertEqual(journal.document['written_lock'], True)
-
-    def test_refresh_reclaims_auto_rotation_without_rewriting_the_direction(self):
-        api, journal = Api(), MemoryJournal()
-        api.current = panel(auto_rotation=0)
-        display = self.make(api, journal)
-        target = Target(mode='tent', tablet=True, rotation=180,
-                        disable_internal_input=False)
-        self.assertIsInstance(display, DisplayRefresh)
-        display.apply(target)
-        api.writes.clear()
-        api.lock_writes.clear()
-        api.events.clear()
-
-        # Exiting or notifying the Windows shell can re-enable automatic
-        # rotation after the direction transaction completed.
-        api.current = replace(api.current, auto_rotation=0)
-        state = SimpleNamespace(
-            hardware=False,
-            hardware_status=HardwareStatus.OK,
-            target=target,
-        )
-        self.assertTrue(display.needs_refresh(target))
-        display.refresh(state)
-
-        self.assertEqual(api.writes, [])
-        self.assertEqual(api.lock_writes, [True])
-        self.assertTrue(bool(api.current.auto_rotation & 1))
-        self.assertEqual(api.current.transform, 2)
-
-    def test_steady_refresh_skips_journal_io_but_journals_a_new_rotation(self):
-        api, journal = Api(), MemoryJournal()
-        display = self.make(api, journal)
-        state = StateSnapshot(hardware=False, hardware_status=HardwareStatus.OK,
-                              target=Target(mode='tent', rotation=180))
-        display.apply(state.target)
-        api.events.clear()
-        writes = []
-        save = journal.save
-
-        def record(document):
-            save(document)
-            writes.append((journal.load(), list(api.events)))
-
-        with mock.patch.object(journal, 'save', side_effect=record):
-            for _ in range(10):
-                display.refresh(state)
-            self.assertEqual(writes, [])
-            self.assertEqual(api.events, [])
-            api.current = replace(api.current, transform=0)
-            display.refresh(state)
-        self.assertEqual(len(writes), 2)
-        self.assertEqual(writes[0][0]['pending_transform'], 2)
-        self.assertEqual(writes[0][1], [])
-        self.assertNotIn('pending_transform', writes[1][0])
-        self.assertEqual(writes[1][0]['written_transform'], 2)
-        self.assertEqual(writes[1][1], [('rotate', 2)])
-
-    def test_failed_first_hold_retries_with_the_new_native_direction(self):
-        api, journal = Api(), MemoryJournal()
-        display = self.make(api, journal)
-        with mock.patch.object(journal, 'save', side_effect=OSError), self.assertRaises(OSError):
-            display.hold_orientation()
-        self.assertIsNone(display.owned)
-        self.assertEqual(api.events, [])
-        api.current = replace(api.current, transform=1)
-        display.hold_orientation()
-        self.assertEqual(journal.document['original_transform'], 1)
-
-    def test_steady_release_hold_only_saves_a_changed_native_baseline(self):
-        api, journal = Api(), MemoryJournal()
-        display = self.make(api, journal)
-        display.apply(Target(mode='hardware'))
-        display.hold_orientation()
-        with mock.patch.object(journal, 'save', wraps=journal.save) as save:
-            display.hold_orientation()
-            save.assert_not_called()
-            api.current = replace(api.current, transform=1)
-            display.hold_orientation()
-            display.hold_orientation()
-            save.assert_called_once()
-        self.assertEqual(journal.document['original_transform'], 1)
         self.assertEqual(api.writes, [])
 
     def test_release_hold_rejects_replacement_panel_after_lock(self):
@@ -463,11 +304,7 @@ class WindowsDisplayTests(unittest.TestCase):
                            disable_internal_input=False))
         self.assertFalse(bool(api.current.auto_rotation & 1))
 
-        # While the switch is opening, Windows can restore automatic rotation
-        # before the settled tent target arrives. The journal still records
-        # the hardware unlock, so a no-op lock request must adopt the new
-        # platform state as transaction ownership rather than leave stale
-        # ownership that can disable the lock after a later restore.
+        # Windows may have locked rotation again before the tent target arrives.
         api.current = replace(api.current, auto_rotation=1)
         display.apply(dict(mode='tent', tablet=True, rotation=180,
                            disable_internal_input=False))

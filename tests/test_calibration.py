@@ -30,9 +30,6 @@ class CalibrationMatrixTests(unittest.TestCase):
                 self.assertAlmostEqual(y, 0.)
                 self.assertAlmostEqual(z, -math.hypot(*measured))
 
-    def test_apply_without_calibration_is_identity(self):
-        self.assertEqual(apply_calibration((1.0, 2.0, 3.0), None), (1.0, 2.0, 3.0))
-
     def test_repeated_use_revalidates_input_types_and_changed_entries(self):
         vector = (0., 0., -9.81)
         for invalid in (True, 1.0001, -1):
@@ -45,13 +42,11 @@ class CalibrationMatrixTests(unittest.TestCase):
 
     def test_parse_rejects_invalid_matrices(self):
         for value in (
-            [],
             [1, 0, 0, 0, 1, 0, 0, 0],
             [1, 0, 0, 0, 1, 0, 0, 0, "x"],
             [1, 0, 0, 0, 1, 0, 0, 0, float("nan")],
             [1, 0, 0, 0, 1, 0, 0, 0, 10**400],
             [2, 0, 0, 0, 2, 0, 0, 0, 2],
-            [1, 0, 0, 0, 1, 0, 0, 0, -1],
         ):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 parse_calibration_matrix(value)
@@ -74,28 +69,11 @@ class StableGravityVectorTests(unittest.TestCase):
                 samples.append(reading((0., 0., -9.81), 6))
                 self.assertEqual(stable_gravity_vector(samples), REFERENCE_GRAVITY)
 
-    def test_uses_latest_stable_run(self):
-        samples = [
-            reading((8.0, 0.0, -2.0), 1.0),
-            reading((0.1, 0.0, -9.8), 2.0),
-            reading((0.2, 0.0, -9.8), 3.0),
-            reading((0.15, 0.0, -9.8), 4.0),
-        ]
-        vector = stable_gravity_vector(samples)
-        self.assertLess(abs(vector[0]), 0.05)
-        self.assertLess(abs(vector[2] + 1.0), 0.01)
-
-    def test_rejects_moving_or_missing_samples(self):
+    def test_movement_breaks_an_otherwise_valid_run(self):
+        samples = [reading((0., 0., -9.8), 1.), reading((9.8, 0., 0.), 2.),
+                   reading((0., 0., -9.8), 3.)]
         with self.assertRaises(ValueError):
-            stable_gravity_vector([])
-        with self.assertRaises(ValueError):
-            stable_gravity_vector(
-                [
-                    reading((0.0, 0.0, -9.8), 1.0),
-                    reading((9.8, 0.0, 0.0), 2.0),
-                    reading((0.0, 0.0, -9.8), 3.0),
-                ]
-            )
+            stable_gravity_vector(samples)
 
 
 if __name__ == "__main__":

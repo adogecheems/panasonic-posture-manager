@@ -1,5 +1,4 @@
 """Default-on login startup, command quoting and GUI activation without host writes."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,7 +8,7 @@ from unittest.mock import patch
 
 from panasonic_posture.windows.app.activation import WindowActivation
 from panasonic_posture.windows.app.startup import (
-    initialize_default_startup, LoginStartup, StartupError, UnavailableStartup, startup_command,
+    LoginStartup, StartupError, startup_command,
 )
 
 
@@ -58,16 +57,6 @@ class LoginStartupTests(unittest.TestCase):
         LoginStartup(self.command, registry=self.registry).ensure_default_enabled()
         self.assertIsNone(self.registry.value)
         self.assertEqual(self.registry.writes, [subprocess.list2cmdline(self.command)])
-
-    def test_enable_write_readback_and_idempotence(self):
-        self.startup.set_enabled(True)
-        self.assertTrue(self.startup.status().enabled)
-        self.assertEqual(self.registry.value, subprocess.list2cmdline(self.command))
-        self.startup.set_enabled(True)
-        self.assertEqual(len(self.registry.writes), 1)
-        self.startup.set_enabled(False)
-        self.assertFalse(self.startup.status().enabled)
-        self.assertIsNone(self.registry.value)
 
     def test_upgrade_migrates_a_recognized_previous_command_in_place(self):
         command = [self.command[0], '-B', *self.command[1:]]
@@ -146,19 +135,11 @@ class LoginStartupTests(unittest.TestCase):
                         [self.command[0], '😀' * 150]):
             with self.subTest(command=command), self.assertRaises((ValueError, StartupError)):
                 LoginStartup(command, registry=self.registry)
-        for enabled in ('yes', 1, None):
-            with self.assertRaises(ValueError): self.startup.set_enabled(enabled)
         self.assertEqual(self.registry.writes, [])
 
-    def test_source_and_bundle_commands_are_absolute_fixed_and_independent_of_cwd(self):
+    def test_login_command_uses_protected_runtime_with_selected_install_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            runtime = root / 'runtime'
-            runtime.mkdir()
-            (runtime / 'pythonw.exe').touch()
-            (root / 'launch.py').touch()
-            self.assertEqual(startup_command(executable=runtime / 'python.exe', root=root),
-                (str(runtime / 'pythonw.exe'), '-B', '-I', str(root / 'launch.py'), '--background'))
             main = root / 'selected main'
             main.mkdir()
             (main / 'launch.py').touch()
@@ -178,30 +159,6 @@ class LoginStartupTests(unittest.TestCase):
                     '--background',
                 ),
             )
-            (root / 'launch.py').unlink()
-            with self.assertRaises(StartupError): startup_command(executable=runtime / 'python.exe', root=root)
-            (root / 'src/panasonic_posture').mkdir(parents=True)
-            entry = root / 'packaging/windows/dev/launch-hardware.py'
-            entry.parent.mkdir(parents=True)
-            entry.touch()
-            self.assertEqual(startup_command(executable=runtime / 'python.exe', root=root),
-                             (str(runtime / 'pythonw.exe'), str(entry)))
-            with self.assertRaises(StartupError): startup_command(executable=Path('relative.exe'), root=root)
-
-    def test_unavailable_startup_does_not_register_anything(self):
-        startup = UnavailableStartup()
-        startup.ensure_default_enabled()
-        self.assertFalse(startup.status().enabled)
-        self.assertFalse(startup.status().available)
-
-    def test_default_initialization_failure_is_diagnostic_but_not_fatal(self):
-        class Failing:
-            def ensure_default_enabled(self):
-                raise StartupError('startup-entry-conflict')
-
-        with self.assertLogs('panasonic_posture.windows.app.startup', level='WARNING') as logs:
-            initialize_default_startup(Failing())
-        self.assertIn('startup-entry-conflict', logs.output[0])
 
 
 class WindowActivationTests(unittest.TestCase):

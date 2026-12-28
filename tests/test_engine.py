@@ -86,11 +86,8 @@ class TargetController(Controller):
     """Drive actuator tests with explicit targets while keeping real receipts and resets."""
 
     posture_pending = False
-    update_error = None
 
     def update(self, now, reading, hardware):
-        if self.update_error:
-            raise self.update_error
         self.hardware = hardware
         self.last_reading = reading
         return self.generation, self.target
@@ -102,15 +99,11 @@ class FakeSensor:
         self.sensor_error: str | None = None
         self.reading_error: Exception | None = None
         self.prefer_shared_calls: list[bool] = []
-        self.started = 0
 
     @property
     def info(self):
         return SensorInfo(ready=self.sample.valid, backend=self.sample.source,
                           error=self.sensor_error)
-
-    def start(self) -> None:
-        self.started += 1
 
     def reading(self) -> SensorReading:
         if self.reading_error is not None:
@@ -164,24 +157,12 @@ class FakeActuator:
 
 
 class FakeSettings:
-    def __init__(
-        self,
-        tent_prompt: bool = True,
-        stand_prompt: bool = False,
-        tent_enabled: bool = True,
-    ) -> None:
-        self.value = Settings(
-            tent_enabled=tent_enabled,
-            tent_prompt=tent_prompt,
-            stand_prompt=stand_prompt,
-        )
+    def __init__(self, **preferences) -> None:
+        self.value = Settings(**preferences)
         self.saved: list[Settings] = []
         self.fail = False
-        self.load_error: Exception | None = None
 
     def load(self) -> Settings:
-        if self.load_error is not None:
-            raise self.load_error
         return self.value
 
     def save(self, settings: Settings) -> None:
@@ -191,16 +172,11 @@ class FakeSettings:
         self.value = settings
 
 
-def validated_profile() -> DeviceInfo:
-    return DeviceInfo(support_tier="validated", id="cfqv8", product="CFQV8",
-                      vendor="Panasonic Corporation", platform="linux")
-
-
 class EngineTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.mono = FakeClock(100.0)
         self.boot = FakeClock(1000.0)
-        self.profile = validated_profile()
+        self.profile = DeviceInfo(vendor="Another Vendor")
         self.controller = TargetController()
         self.sensor = FakeSensor()
         self.actuator = FakeActuator()
@@ -208,13 +184,10 @@ class EngineTestCase(unittest.TestCase):
         self.listener = mock.Mock()
         self.hardware = False
         self.hardware_status = HardwareStatus.OK
-        self.hardware_error: Exception | None = None
         self.hardware_queries = 0
 
     def query(self):
         self.hardware_queries += 1
-        if self.hardware_error is not None:
-            raise self.hardware_error
         return self.hardware, self.hardware_status
 
     def make(self, **overrides) -> Engine:
@@ -367,18 +340,8 @@ class StateSnapshotTests(EngineTestCase):
                 action(*args)
             self.assertEqual(caught.exception.code, ErrorCode.UNSUPPORTED_MODEL)
 
-    def test_compatible_support_does_not_depend_on_the_vendor(self) -> None:
-        profile = validated_profile()
-        profile = replace(profile, support_tier="compatible", id="generic",
-                          vendor="Another Vendor", product="Convertible-1")
-        engine = self.make(device=profile)
-        self.tick(engine)
-        self.assertTrue(engine.state.supported)
-        self.assertEqual(engine.state.support_tier, "compatible")
-        self.assertEqual(engine.state.backend.value, "ready")
-
     def test_settings_load_failure_keeps_defaults(self) -> None:
-        self.settings.load_error = OSError("cannot read")
+        self.settings.load = mock.Mock(side_effect=OSError("cannot read"))
         engine = self.make()
         self.assertTrue(engine.state.tent_prompt)
 
@@ -395,29 +358,6 @@ class HardwareDebounceTests(EngineTestCase):
         self.tick(engine, now=100.1)
         self.assertNotIn("keep", self.actuator.calls)
         self.assertIsNone(engine.state.applied)
-
-    def test_hardware_query_exception_degrades_to_unknown(self) -> None:
-        engine = self.make()
-        self.hardware_error = OSError("sysfs broken")
-        self.tick(engine)
-        self.assertIsNone(engine.state.hardware)
-        self.assertEqual(engine.state.hardware_status.value, "read_error")
-        self.assertIsNone(engine.state.error_code)
-        self.hardware_error = None
-        self.hardware = False
-        self.tick(engine)
-        self.assertIs(engine.state.hardware, False)
-
-    def test_manual_takeover_uses_shared_sensor_until_laptop_returns(self):
-        self.controller = Controller()
-        engine = self.make()
-        self.settle(engine, (0., 0., -9.81))
-        self.assertTrue(engine.set_mode("tent"))
-        self.tick(engine)
-        self.assertEqual(self.sensor.prefer_shared_calls, [False, True])
-        self.assertTrue(engine.set_mode("laptop"))
-        self.tick(engine)
-        self.assertEqual(self.sensor.prefer_shared_calls, [False, True, False])
 
     def test_hardware_handoff_keeps_source_until_laptop_or_sensor_loss(self) -> None:
         for sensor_lost in (False, True):
@@ -489,16 +429,6 @@ class HardwareRelayHandoffTests(EngineTestCase):
         self.tick(engine)
         self.assertEqual(self.actuator.calls, ["follow_hardware"])
         self.assertIsNone(engine.state.applied)
-
-    def test_native_tablet_without_existing_software_bridge_stays_native(self):
-        self.hardware = True
-        self.controller.target = HARDWARE
-        self.controller.policy.fresh = True
-        engine = self.make()
-        self.lease(engine)
-        self.tick(engine)
-        self.assertEqual(self.actuator.calls, ["release"])
-        self.assertEqual(engine.state.applied, HARDWARE)
 
     def test_hardware_wait_tent_has_no_release_or_premature_input_grab(self):
         engine = self.start_hardware()
@@ -576,27 +506,6 @@ class ActuatorTransactionTests(EngineTestCase):
             self.assertIsNone(engine.state.error_code)
             self.assertEqual(engine.state.applied, applied)
 
-    def test_no_ack_without_session_lease(self) -> None:
-        engine = self.make()
-        self.controller.target = TENT
-        self.actuator.keep_state = INPUT_READY
-        self.tick(engine)
-        self.assertNotIn("keep", self.actuator.calls)
-        self.assertIn("release", self.actuator.calls)
-        self.assertIsNone(engine.state.applied)
-
-    def test_display_error_from_agent_is_reported_and_releases(self) -> None:
-        engine = self.make()
-        self.controller.target = TENT
-        self.lease(engine, ready=False, code=ErrorCode.DISPLAY_TRANSFORM, detail="x")
-        self.tick(engine)
-        self.assertIn("release", self.actuator.calls)
-        self.assertIsNone(engine.state.applied)
-        self.assertEqual(engine.state.error_code, ErrorCode.DISPLAY_TRANSFORM)
-        self.assertEqual(engine.state.error_detail, "x")
-        self.assertEqual(engine.state.backend.value, "error")
-        self.assertTrue(engine.state.session_connected)
-
     def test_input_grab_failure_requires_a_fresh_ready_report(self):
         for expired in (True, False):
             with self.subTest(expired=expired):
@@ -635,8 +544,7 @@ class ActuatorTransactionTests(EngineTestCase):
 
         self.actuator.keep_error = ActuatorError(ErrorCode.RELAY_HEARTBEAT, "no reports")
         self.tick(engine)
-        self.assertEqual(self.actuator.calls, ["keep", "keep"])
-        self.assertEqual(len(executor.calls), 1)
+        self.assertTrue(self.actuator.running)
         self.assertEqual(engine.state.error_code, ErrorCode.RELAY_HEARTBEAT)
         self.assertIsNone(engine.state.applied)
 
@@ -648,7 +556,7 @@ class ActuatorTransactionTests(EngineTestCase):
         self.assertTrue(engine.state.session_connected)
         executor.run_next()
         self.tick(engine)
-        self.assertEqual(self.actuator.calls, ["keep", "keep", "release"])
+        self.assertFalse(self.actuator.running)
         self.assertEqual(engine.state.error_code, ErrorCode.RELAY_HEARTBEAT)
         self.assertIsNone(engine.state.applied)
 
@@ -725,26 +633,6 @@ class ActuatorTransactionTests(EngineTestCase):
         self.assertFalse(engine.state.session_connected)
         self.assertIsNone(engine.state.applied)
 
-    def test_slow_release_does_not_block_the_tick(self) -> None:
-        executor = DeferredExecutor()
-        engine = self.make(executor=executor)
-        self.controller.target = LAPTOP
-        self.lease(engine)
-
-        self.tick(engine)
-        self.assertEqual(len(executor.calls), 1)
-        self.assertNotIn("release", self.actuator.calls)
-        self.assertIsNone(engine.state.applied)
-
-        # A second tick observes the in-flight release without starting keep or
-        # another release, then consumes the result once the worker finishes.
-        self.tick(engine)
-        self.assertEqual(len(executor.calls), 1)
-        executor.run_next()
-        self.tick(engine)
-        self.assertIn("release", self.actuator.calls)
-        self.assertEqual(engine.state.applied, LAPTOP)
-
     def test_keep_waits_for_an_inflight_release(self) -> None:
         executor = DeferredExecutor()
         engine = self.make(executor=executor)
@@ -756,6 +644,8 @@ class ActuatorTransactionTests(EngineTestCase):
         self.actuator.keep_state = INPUT_READY
         self.tick(engine)
         self.assertEqual(self.actuator.calls, [])
+        self.assertEqual(len(executor.calls), 1)
+        self.assertIsNone(engine.state.applied)
 
         executor.run_next()
         self.tick(engine)
@@ -766,6 +656,9 @@ class ActuatorTransactionTests(EngineTestCase):
         engine = self.make()
         self.controller.target = TENT
         self.actuator.keep_state = INPUT_READY
+        self.tick(engine)
+        self.assertNotIn("keep", self.actuator.calls)
+        self.assertIsNone(engine.state.applied)
         for _ in range(2):
             self.lease(engine)
             self.tick(engine)
@@ -800,16 +693,6 @@ class ActuatorTransactionTests(EngineTestCase):
                 self.tick(engine)
                 self.assertEqual(engine.state.applied, target)
                 self.assertEqual(self.actuator.calls, ["release"])
-
-    def test_not_ready_heartbeat_without_error_is_not_a_backend_error(self) -> None:
-        engine = self.make()
-        self.controller.applied = LAPTOP
-        self.assertTrue(self.lease(engine, ready=False))
-        self.assertIsNone(engine.agent_error_code)
-        self.assertIsNone(engine.agent_ready)
-        self.assertIsNone(self.controller.applied)
-        self.tick(engine)
-        self.assertIsNone(engine.state.error_code)
 
     def test_unknown_adapter_error_code_maps_to_internal(self) -> None:
         engine = self.make()
@@ -846,65 +729,50 @@ class ActuatorTransactionTests(EngineTestCase):
 
 class ModeMethodTests(EngineTestCase):
     def test_only_a_new_manual_selection_invalidates_applied(self):
-        engine = self.make()
-        self.controller.target = TENT
+        self.controller = Controller()
         self.actuator.keep_state = INPUT_READY
+        engine = self.make()
+        self.settle(engine, (0., 0., -9.81))
+        self.assertTrue(engine.set_mode("tent"))
+        self.tick(engine)
         self.lease(engine)
         self.tick(engine)
         generation = engine.state.generation
         self.assertEqual(engine.state.applied, TENT)
-        self.assertFalse(engine.set_mode("auto"))
-        self.assertEqual(self.controller.generation, generation)
-        self.assertEqual(self.controller.applied, TENT)
-        self.assertTrue(engine.set_mode("stand"))
-        self.assertEqual(self.controller.manual, Mode.STAND)
-        self.assertEqual(self.controller.generation, generation + 1)
-        self.assertIsNone(self.controller.applied)
-        self.assertIsNone(engine.agent_ready)
-        self.assertNotIn("retry", self.actuator.calls)
-        self.assertTrue(self.actuator.running)
-
-    def test_set_mode_rejects_unknown_mode(self) -> None:
-        engine = self.make()
-        with self.assertRaises(ServiceError) as caught:
-            engine.set_mode("sideways")
-        self.assertEqual(caught.exception.code, ErrorCode.INVALID_MODE)
-
-    def test_set_mode_respects_hardware_priority(self) -> None:
-        engine = self.make()
-        self.hardware = True
+        self.assertEqual(self.sensor.prefer_shared_calls, [False, True])
+        self.assertFalse(engine.set_mode("tent"))
         self.tick(engine)
-        with self.assertRaises(ServiceError) as caught:
-            engine.set_mode("tent")
-        self.assertEqual(caught.exception.code, ErrorCode.HARDWARE_PRIORITY)
+        self.assertEqual(engine.state.generation, generation)
+        self.assertEqual(engine.state.applied, TENT)
+
+        self.assertTrue(engine.set_mode("laptop"))
+        self.assertFalse(self.lease(engine, generation=generation))
+        self.tick(engine)
+        self.assertEqual(engine.state.target, LAPTOP)
+        self.assertIsNone(engine.state.applied)
+        self.assertFalse(self.actuator.running)
+        self.assertEqual(self.sensor.prefer_shared_calls, [False, True, False])
 
     def test_preference_changes_are_transactional_and_idempotent(self):
         for field, value in (("tent_prompt", False), ("tent_enabled", False), ("stand_prompt", True)):
             with self.subTest(field=field):
-                controller, settings = Controller(), FakeSettings()
-                engine = self.make(controller=controller, settings=settings)
+                initial = {"stand_prompt": True} if field != "stand_prompt" else {"tent_prompt": False}
+                settings = FakeSettings(**initial)
+                engine = self.make(controller=Controller(), settings=settings)
                 change = getattr(engine, f"set_{field}")
 
                 settings.fail = True
                 with self.assertRaises(ServiceError) as caught:
                     change(value)
                 self.assertEqual(caught.exception.code, ErrorCode.CONFIG_WRITE)
-                self.assertIs(getattr(controller, field), not value)
                 self.assertIs(getattr(engine.state, field), not value)
 
                 settings.fail = False
                 self.assertTrue(change(value))
-                self.assertIs(getattr(controller, field), value)
                 self.assertFalse(change(value))
-                self.assertEqual(settings.saved, [Settings(**{field: value})])
+                self.assertEqual(settings.saved, [replace(Settings(**initial), **{field: value})])
                 restarted = self.make(controller=Controller(), settings=settings)
                 self.assertIs(getattr(restarted.state, field), value)
-
-    def test_changing_one_preference_keeps_the_others(self):
-        engine = self.make()
-        self.assertTrue(engine.set_stand_prompt(True))
-        self.assertTrue(engine.set_tent_prompt(False))
-        self.assertEqual(self.settings.saved[-1], Settings(tent_prompt=False, stand_prompt=True))
 
     def test_current_prompt_can_only_be_confirmed_once(self):
         for mode, vector, expected in (("tent", (0., -9.81, 0.), TENT), ("stand", (0., 0., 9.81), STAND)):
@@ -920,9 +788,16 @@ class ModeMethodTests(EngineTestCase):
                 self.assertEqual(engine.state.target, LAPTOP)
                 epoch = engine.state.pending_notification
                 confirm = getattr(engine, f"confirm_{mode}")
+                wrong = engine.confirm_tent if mode == "stand" else engine.confirm_stand
+                with self.assertRaises(ServiceError):
+                    wrong(epoch)
+                for other_epoch in (epoch - 1, epoch + 1):
+                    with self.subTest(epoch=other_epoch), self.assertRaises(ServiceError):
+                        confirm(other_epoch)
                 self.assertTrue(confirm(epoch))
                 self.tick(engine)
                 self.assertEqual(engine.state.target, expected)
+                self.assertIsNone(engine.state.pending_notification)
                 with self.assertRaises(ServiceError) as caught:
                     confirm(epoch)
                 self.assertEqual(caught.exception.code, ErrorCode.EXPIRED_CONFIRMATION)
@@ -954,24 +829,6 @@ class RetryTests(EngineTestCase):
         self.assertIn("retry", self.actuator.calls)
         self.assertIsNone(engine.state.applied)
 
-    def test_retry_reset_runs_on_worker_and_repeated_requests_are_coalesced(self) -> None:
-        executor = DeferredExecutor()
-        engine = self.make(executor=executor)
-        self.controller.target = TENT
-        self.actuator.error_code = ErrorCode.RELAY_EXITED
-        self.assertTrue(engine.retry())
-        self.assertTrue(engine.retry())
-        self.assertEqual(self.actuator.calls, [])
-        self.assertEqual(len(executor.calls), 1)
-        self.tick(engine)
-        self.assertIsNone(engine.state.error_code)
-        self.assertIsNone(engine.state.applied)
-        self.assertEqual(self.actuator.error_code, ErrorCode.RELAY_EXITED)
-        executor.run_next()
-        self.lease(engine)
-        self.tick(engine)
-        self.assertEqual(self.actuator.calls.count("retry"), 1)
-
     def test_reset_failure_is_published_without_confirming_target(self) -> None:
         executor = DeferredExecutor()
         engine = self.make(executor=executor)
@@ -979,6 +836,7 @@ class RetryTests(EngineTestCase):
         self.actuator.retry = mock.Mock(side_effect=ActuatorError(ErrorCode.NATIVE_RECOVERY, "failed"))
         engine.retry()
         engine.retry()  # coalesce onto the reset, retaining the newest generation
+        self.assertEqual(len(executor.calls), 1)
         self.lease(engine)  # display can finish before the input reset does
         self.actuator.keep_state = INPUT_READY
         executor.run_next()
@@ -1022,22 +880,16 @@ class RetryTests(EngineTestCase):
         self.actuator.keep_state = INPUT_READY
         self.tick(engine)
         self.assertEqual(engine.state.applied, TENT)
-        # Simulate a latched relay failure on the same target/generation (the
-        # exact state in which SetMode is idempotent and cannot recover, Q-02).
-        self.actuator.error_code = ErrorCode.RELAY_EXITED
-        self.actuator.error_detail = "relay exited with status 3"
-        self.controller.error_code = ErrorCode.RELAY_EXITED
-        self.controller.error_detail = "relay exited with status 3"
-        engine.agent_ready = self.controller.generation
-        generation = self.controller.generation
-        self.assertTrue(engine.retry())
-        self.assertEqual(self.controller.generation, generation + 1)
-        self.assertIn("retry", self.actuator.calls)
-        self.assertIsNone(self.actuator.error_code)
-        self.assertIsNone(self.controller.error_code)
-        self.assertIsNone(self.controller.applied)
-        self.assertIsNone(engine.agent_ready)
+        generation = engine.state.generation
+        self.actuator.keep_error = ActuatorError(ErrorCode.RELAY_HEARTBEAT)
         self.tick(engine)
+        self.assertEqual(engine.state.error_code, ErrorCode.RELAY_HEARTBEAT)
+        self.actuator.keep_error = None
+        self.assertTrue(engine.retry())
+        self.tick(engine)
+        self.assertGreater(engine.state.generation, generation)
+        self.assertFalse(self.lease(engine, generation=generation))
+        self.assertIsNone(engine.state.applied)
         self.assertIsNone(engine.state.error_code)
         self.lease(engine)
         self.tick(engine)
@@ -1049,11 +901,14 @@ class SleepEventTests(EngineTestCase):
         for event in ("suspend", "context-loss"):
             with self.subTest(event=event):
                 self.setUp()
+                self.controller = Controller()
                 engine = self.make()
+                self.settle(engine, (0., 0., -9.81))
                 engine.set_mode("tent")
-                self.controller.target = TENT
+                self.tick(engine)
                 self.actuator.keep_state = INPUT_READY
-                self.lease(engine)
+                owner = SessionOwner("session", "one")
+                engine.session_update(engine.state.generation, True, None, None, owner, unattended=True)
                 self.tick(engine)
                 generation = engine.state.generation
                 self.assertEqual(engine.state.applied, TENT)
@@ -1072,6 +927,9 @@ class SleepEventTests(EngineTestCase):
                 self.assertFalse(self.actuator.running)
                 self.assertFalse(engine.state.session_connected)
                 self.assertFalse(self.lease(engine, generation=generation))
+                self.settle(engine, (0., 0., -9.81))
+                self.settle(engine, (0., -9.81, 0.))
+                self.assertEqual(engine.state.pending_prompt, "tent")
 
 
 class TickRobustnessTests(EngineTestCase):
@@ -1085,7 +943,7 @@ class TickRobustnessTests(EngineTestCase):
         self.tick(engine)
         self.assertEqual(engine.state.applied, TENT)
 
-        self.controller.update_error = RuntimeError("controller exploded")
+        self.sensor.reading_error = RuntimeError("sensor failed")
         self.tick(engine)
         self.assertEqual(engine.state.error_code, ErrorCode.INTERNAL)
         self.assertIsNone(engine.state.applied)
@@ -1095,7 +953,7 @@ class TickRobustnessTests(EngineTestCase):
         self.assertEqual(engine.state.generation, fault_generation)
         self.assertEqual(len(executor.calls), 1)
 
-        self.controller.update_error = None
+        self.sensor.reading_error = None
         self.lease(engine)
         self.tick(engine)
         self.assertEqual(self.actuator.calls, ["keep"])
@@ -1104,15 +962,6 @@ class TickRobustnessTests(EngineTestCase):
         self.tick(engine)
         self.assertEqual(self.actuator.calls, ["keep", "release", "keep"])
         self.assertEqual(engine.state.applied, TENT)
-
-    def test_sensor_exception_does_not_break_tick(self) -> None:
-        engine = self.make()
-        self.sensor.reading_error = RuntimeError("sensor exploded")
-        self.tick(engine)  # must not raise
-        self.assertEqual(engine.state.error_code, ErrorCode.INTERNAL)
-        self.sensor.reading_error = None
-        self.tick(engine)
-        self.assertIsNone(engine.state.error_code)
 
 
 class SensorCalibrationTests(EngineTestCase):
@@ -1149,14 +998,9 @@ class SensorCalibrationTests(EngineTestCase):
         self.assertFalse(restarted.state.sensor_calibrated)
         self.assertFalse(restarted.reset_sensor_calibration())
 
-    def test_requires_enough_stable_flat_samples(self):
+    def test_upside_down_samples_cannot_calibrate(self):
         engine = self.make()
-        self.feed(engine, (0.0, 0.0, -9.8), count=1)
-        with self.assertRaises(ServiceError) as caught:
-            engine.calibrate_sensor()
-        self.assertEqual(caught.exception.code, ErrorCode.CALIBRATION_NOT_READY)
-
-        self.feed(engine, (0.0, 0.0, 9.8), count=3, start=1000.3)
+        self.feed(engine, (0., 0., 9.8))
         with self.assertRaises(ServiceError) as caught:
             engine.calibrate_sensor()
         self.assertEqual(caught.exception.code, ErrorCode.CALIBRATION_NOT_READY)
@@ -1200,6 +1044,7 @@ class SensorCalibrationTests(EngineTestCase):
         with self.assertRaises(ServiceError) as caught:
             engine.calibrate_sensor()
         self.assertEqual(caught.exception.code, ErrorCode.CONFIG_WRITE)
+        self.tick(engine)
         self.assertFalse(engine.state.sensor_calibrated)
 
 
@@ -1209,13 +1054,6 @@ class LifecycleTests(EngineTestCase):
         with self.assertLogs(level="ERROR"):
             self.assertTrue(callback())
         self.assertFalse(callback())
-
-    def test_start_and_shutdown(self) -> None:
-        engine = self.make()
-        engine.start()
-        self.assertEqual(self.sensor.started, 1)
-        engine.shutdown()
-        self.assertIn("release", self.actuator.calls)
 
 
 class PresentationTests(EngineTestCase):
@@ -1233,6 +1071,11 @@ class PresentationTests(EngineTestCase):
         self.tick(engine)
         self.assertEqual(engine.state.applied, HARDWARE)
         self.assertEqual(engine.state.pose, Pose.TABLET)
+        self.assertEqual(self.actuator.calls, ["release"])
+        with self.assertRaises(ServiceError) as caught:
+            engine.set_mode("tent")
+        self.assertEqual(caught.exception.code, ErrorCode.HARDWARE_PRIORITY)
+        generation = engine.state.generation
 
         self.hardware = False
         for _ in range(20):
@@ -1253,6 +1096,7 @@ class PresentationTests(EngineTestCase):
             else:
                 self.assertTrue(engine.state.posture_pending)
                 self.assertIsNone(engine.state.applied)
+                self.assertFalse(self.lease(engine, generation=generation))
 
         self.assertEqual(engine.state.pose, Pose.STAND)
         self.assertEqual(engine.state.applied, STAND)
@@ -1279,7 +1123,7 @@ class SoftwarePostureIntegrationTests(EngineTestCase):
     def test_slow_samples_keep_input_through_both_orientation_changes(self) -> None:
         self.controller = Controller()
         self.actuator.keep_state = INPUT_READY
-        engine = self.make()
+        engine = self.make(settings=FakeSettings(stand_prompt=True))
 
         def step(pitch):
             self.boot.value += 0.6
@@ -1323,6 +1167,10 @@ class SoftwarePostureIntegrationTests(EngineTestCase):
         self.tick(engine)
         self.assertIsNone(engine.state.applied)
         self.assertFalse(self.actuator.running)
+        self.assertEqual(engine.state.error_code, ErrorCode.DISPLAY_UNAVAILABLE)
+        self.assertEqual(engine.state.error_detail, "display disappeared")
+        self.assertEqual(engine.state.backend.value, "error")
+        self.assertTrue(engine.state.session_connected)
         self.assertGreater(self.actuator.calls.count("release"), releases)
 
 

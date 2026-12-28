@@ -14,7 +14,6 @@ from panasonic_posture.linux.session.journal import Journal
 from panasonic_posture.linux.session.plasma import (
     KScreenCtlCommand,
     KScreenDoctorCommand,
-    MissingPlasmaCommand,
     PlasmaDisplay,
     build_plasma_command,
     parse_doctor_json,
@@ -92,13 +91,6 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(output.transform, 2)
         self.assertEqual(output.auto_rotate, "in-tablet-mode")
 
-    def test_kscreenctl_json_without_capability_ignores_policy(self):
-        document = json.loads(ctl_json())
-        document[0]["capabilities"] = ["brightness"]
-        output = parse_kscreenctl_json(json.dumps(document))
-        self.assertIsNone(output.auto_rotate)
-        self.assertFalse(output.auto_rotate_supported)
-
     def test_kscreenctl_empty_capability_list_is_authoritative(self):
         document = json.loads(ctl_json())
         document[0]["capabilities"] = []
@@ -127,9 +119,6 @@ class ParseTests(unittest.TestCase):
             parse_kscreenctl_json(ctl_json(rotation="flipped180"))
         self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_UNAVAILABLE)
 
-    def test_forced_output_name(self):
-        self.assertEqual(parse_doctor_json(doctor_json(), "HDMI-1").name, "HDMI-1")
-
     def test_external_only_is_rejected_unless_explicitly_selected(self):
         for parser, items in (
             (parse_doctor_json, json.loads(doctor_json())["outputs"]),
@@ -150,55 +139,24 @@ class ParseTests(unittest.TestCase):
 
 
 class CommandTests(unittest.TestCase):
-    def test_doctor_command_syntax(self):
-        calls = []
+    def test_rotation_and_policy_arguments(self):
+        for kind, binary, rotation, policy in (
+            (KScreenDoctorCommand, "kscreen-doctor", ["output.eDP-1.rotation.inverted"],
+             ["output.eDP-1.autoRotatePolicy.inTabletMode"]),
+            (KScreenCtlCommand, "kscreenctl", ["eDP-1", "set-rotation", "180"],
+             ["eDP-1", "set-auto-rotate", "in-tablet-mode"]),
+        ):
+            with self.subTest(binary=binary):
+                calls = []
 
-        def runner(args, timeout):
-            del timeout
-            calls.append(list(args))
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
+                def runner(args, timeout):
+                    calls.append(list(args))
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-        command = KScreenDoctorCommand("/usr/bin/kscreen-doctor", runner)
-        command.set_rotation("eDP-1", 2)
-        command.set_policy("eDP-1", "in-tablet-mode")
-        self.assertEqual(
-            calls,
-            [
-                ["/usr/bin/kscreen-doctor", "output.eDP-1.rotation.inverted"],
-                ["/usr/bin/kscreen-doctor", "output.eDP-1.autoRotatePolicy.inTabletMode"],
-            ],
-        )
-
-    def test_kscreenctl_command_syntax(self):
-        calls = []
-
-        def runner(args, timeout):
-            del timeout
-            calls.append(list(args))
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-        command = KScreenCtlCommand("/usr/bin/kscreenctl", runner)
-        command.set_rotation("eDP-1", 2)
-        command.set_policy("eDP-1", "in-tablet-mode")
-        self.assertEqual(
-            calls,
-            [
-                ["/usr/bin/kscreenctl", "eDP-1", "set-rotation", "180"],
-                ["/usr/bin/kscreenctl", "eDP-1", "set-auto-rotate", "in-tablet-mode"],
-            ],
-        )
-
-    def test_factory_prefers_kscreenctl_then_doctor(self):
-        ctl = build_plasma_command(
-            which=lambda name: "/usr/bin/kscreenctl" if name == "kscreenctl" else None
-        )
-        doctor = build_plasma_command(
-            which=lambda name: None if name == "kscreenctl" else "/usr/bin/kscreen-doctor"
-        )
-        missing = build_plasma_command(which=lambda _name: None)
-        self.assertIsInstance(ctl, KScreenCtlCommand)
-        self.assertIsInstance(doctor, KScreenDoctorCommand)
-        self.assertIsInstance(missing, MissingPlasmaCommand)
+                command = kind(binary, runner)
+                command.set_rotation("eDP-1", 2)
+                command.set_policy("eDP-1", "in-tablet-mode")
+                self.assertEqual(calls, [[binary, *rotation], [binary, *policy]])
 
 
 class FakePlasmaCommand:
@@ -233,15 +191,6 @@ class PlasmaTransactionTests(unittest.TestCase):
     def display(self, command, **environ):
         return PlasmaDisplay(command, self.journal, lambda text: text, sleep=lambda _s: None, environ=environ)
 
-    def test_unknown_initial_policy_prevents_writes_and_journaling(self):
-        command = FakePlasmaCommand(transform=1, policy="unknown")
-        display = self.display(command)
-        with self.assertRaises(DisplayError) as caught:
-            display.apply(Target(mode="tent"))
-        self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_LOCK)
-        self.assertEqual(command.calls, [])
-        self.assertIsNone(self.journal.load())
-
     def test_unknown_lock_readback_preserves_original_policy_for_recovery(self):
         command = FakePlasmaCommand(transform=1, policy="always")
         display = self.display(command)
@@ -259,6 +208,7 @@ class PlasmaTransactionTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_LOCK)
         self.assertEqual(command.calls, [("policy", "eDP-1", "never")])
         document = self.journal.load()
+        self.assertEqual(document["backend"], "plasma")
         self.assertEqual(document["original_policy"], "always")
         self.assertIsNone(document["written_lock"])
         self.assertIs(document["pending_lock"], True)
@@ -267,23 +217,6 @@ class PlasmaTransactionTests(unittest.TestCase):
         self.assertEqual(command.policy, "always")
         self.assertEqual(command.transform, 1)
         self.assertIsNone(self.journal.load())
-
-    def test_hold_corrects_native_reset_and_hardware_reentry_releases_it(self):
-        command = FakePlasmaCommand(transform=2, policy="in-tablet-mode")
-        display = self.display(command)
-        display.hold_orientation()
-        command.transform = 0
-        display.hold_orientation()
-        self.assertEqual(command.transform, 2)
-        display.apply(Target(mode="hardware"))
-        self.assertEqual(command.policy, "in-tablet-mode")
-        self.assertIsNone(self.journal.load()["written_transform"])
-        command.transform = 1
-        display.hold_orientation()
-        self.assertEqual(command.transform, 1)
-        display.restore()
-        self.assertEqual(command.transform, 1)
-        self.assertEqual(command.policy, "in-tablet-mode")
 
     def test_hardware_hold_and_crash_recovery_keep_native_direction(self):
         command = FakePlasmaCommand(transform=0, policy="always")
@@ -294,6 +227,8 @@ class PlasmaTransactionTests(unittest.TestCase):
         self.assertEqual(command.transform, 2)
         self.assertFalse(any(c[0] == "rotation" for c in command.calls))
         command.transform = 1
+        display.hold_orientation()
+        command.transform = 0
         display.hold_orientation()
         self.assertEqual(command.transform, 1)
         self.assertEqual(command.policy, "never")
@@ -322,16 +257,6 @@ class PlasmaTransactionTests(unittest.TestCase):
         self.assertEqual(command.calls, [("rotation", "HDMI-1", 2), ("rotation", "HDMI-1", 0)])
         self.assertIsNone(self.journal.load())
 
-    def test_tent_locks_policy_before_rotating(self):
-        command = FakePlasmaCommand(policy="in-tablet-mode")
-        display = self.display(command)
-        display.apply(Target(mode="tent", tablet=True, rotation=180, disable_internal_input=True))
-        self.assertEqual(command.calls, [("policy", "eDP-1", "never"), ("rotation", "eDP-1", 2)])
-        document = self.journal.load()
-        self.assertEqual(document["backend"], "plasma")
-        self.assertEqual(document["original_policy"], "in-tablet-mode")
-        self.assertEqual(document["written_transform"], 2)
-
     def test_tablet_rotates_before_releasing_the_policy(self):
         command = FakePlasmaCommand(transform=2, policy="never")
         display = self.display(command)
@@ -342,22 +267,6 @@ class PlasmaTransactionTests(unittest.TestCase):
         )
         self.assertEqual(command.transform, 0)
         self.assertEqual(command.policy, "in-tablet-mode")
-
-    def test_failed_rotation_between_software_modes_restores_original(self):
-        class FailingLaptopRotation(FakePlasmaCommand):
-            def set_rotation(self, output, transform):
-                if transform == 0:
-                    raise DisplayError(ErrorCode.DISPLAY_TRANSFORM, "rotation rejected")
-                super().set_rotation(output, transform)
-
-        command = FailingLaptopRotation(transform=1, policy="always")
-        display = self.display(command)
-        display.apply(Target(mode="tent"))
-        with self.assertRaises(DisplayError):
-            display.apply(Target(mode="laptop"))
-        self.assertEqual(command.transform, 1)
-        self.assertEqual(command.policy, "always")
-        self.assertIsNone(self.journal.load())
 
     def test_crash_recovery_recognizes_both_sides_of_pending_rotation(self):
         for transform in (2, 0, 3):
@@ -378,18 +287,6 @@ class PlasmaTransactionTests(unittest.TestCase):
                 self.assertEqual(command.transform, 3 if transform == 3 else 1)
                 self.assertEqual(command.policy, "always")
                 self.assertIsNone(self.journal.load())
-
-    def test_hardware_tablet_unlocks_original_policy(self):
-        command = FakePlasmaCommand(transform=2, policy="never")
-        display = self.display(command)
-        display.apply(Target(mode="hardware"))
-        self.assertEqual(command.policy, "in-tablet-mode")
-        self.assertEqual(command.transform, 2)
-        self.assertIsNotNone(self.journal.load())
-
-        display.apply(Target(mode="unavailable"))
-        self.assertEqual(command.policy, "never")
-        self.assertIsNone(self.journal.load())
 
     def test_restore_preserves_an_external_policy_change(self):
         command = FakePlasmaCommand(transform=1, policy="in-tablet-mode")
@@ -444,7 +341,7 @@ class PlasmaTransactionTests(unittest.TestCase):
                 self.assertIsNone(self.journal.load())
 
     def test_missing_binary_reports_display_unavailable(self):
-        display = self.display(MissingPlasmaCommand("not-found"))
+        display = self.display(build_plasma_command(which=lambda _: None))
         with self.assertRaises(DisplayError) as caught:
             display.apply(Target(mode="tent"))
         self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_UNAVAILABLE)

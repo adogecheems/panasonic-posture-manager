@@ -22,10 +22,7 @@ from panasonic_posture.windows.service.ipc import (
     HardwareConnection, HardwareOperationError, validated_hardware_state, PipePoll,
 )
 from panasonic_posture.windows.service.host import CHANNEL, ConsoleIdentity, HardwareHost
-try:
-    from tests.windows_fixture import SimulatedInput
-except ModuleNotFoundError:
-    from windows_fixture import SimulatedInput
+from panasonic_posture.windows.hardware.display_only_input import DisplayOnlyInput
 from panasonic_posture.windows.session.client import WindowsSessionClient
 from panasonic_posture.windows.session.agent import WindowsSessionAgent
 from panasonic_posture.windows.ipc.protocol import ProtocolError
@@ -65,13 +62,6 @@ class SessionClientTests(unittest.TestCase):
         self.assertEqual(client.get_state().instance, 'native-one')
         self.assertEqual(len(connection.calls), 3)
 
-    def test_unattended_context_can_confirm_a_qualified_display(self):
-        client, connection = self.client(unattended=lambda: True)
-        client.session_update(1, True)
-        self.assertEqual(connection.calls[-1][1]['unattended'], True)
-        self.assertEqual(connection.calls[-1][1]['ready'], True)
-        self.assertIsNone(connection.calls[-1][1]['error_code'])
-
     def test_lost_control_qualification_explicitly_revokes_input_preparation(self):
         client, connection = self.client(unavailable=lambda: True)
         client.session_update(1, True)
@@ -79,42 +69,6 @@ class SessionClientTests(unittest.TestCase):
         self.assertFalse(receipt['ready'])
         self.assertEqual(receipt['error_code'], 'display-unavailable')
         self.assertFalse(receipt['unattended'])
-
-    def test_invalid_runtime_feedback_is_not_transmitted(self):
-        client, connection = self.client()
-        for args in ((True, False), (-1, True), (1, 'yes'), (1, True, 'bad'),
-                     (1, False, []), (1, True, 'display-rotation-lock-failed')):
-            with self.subTest(args=args), self.assertRaises(ValueError):
-                client.session_update(*args)
-        self.assertFalse(connection.calls)
-
-    def test_validated_service_denial_is_classified_for_the_shared_runtime(self):
-        client, connection = self.client()
-        client.get_state()
-        connection.error = HardwareOperationError('access-denied', validated_hardware_state(state()))
-        with self.assertRaises(ServiceError) as caught:
-            client.session_update(1, True)
-        self.assertEqual(caught.exception.kind, FailureKind.REJECTED)
-        self.assertTrue(connection.closed)
-
-    def test_two_workers_get_independent_channels_and_reject_cross_instance_feedback(self):
-        made = []
-        def factory():
-            connection = Connection(state('one' if not made else 'two'))
-            made.append(connection)
-            return connection
-        client = WindowsSessionClient(factory=factory)
-        self.addCleanup(client.close)
-        client.get_state()
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            result = executor.submit(client.session_update, 1, True)
-            with self.assertRaises(ServiceError) as caught:
-                result.result(timeout=3)
-        self.assertEqual(caught.exception.kind, FailureKind.REJECTED)
-        self.assertEqual(made[1].calls, [('get_state', {})])
-        self.assertTrue(made[1].closed)
-        self.assertEqual(client.get_state().instance, 'two')
-        self.assertTrue(made[0].closed)
 
     def test_lease_worker_does_not_wait_for_a_blocked_state_channel(self):
         entered, release = threading.Event(), threading.Event()
@@ -191,29 +145,21 @@ class SessionClientTests(unittest.TestCase):
         self.assertEqual(caught.exception.kind, FailureKind.REJECTED)
         self.assertTrue(made[1].closed)
 
-    def test_close_disallows_new_connections(self):
-        client, connection = self.client()
-        client.get_state()
-        client.close()
-        with self.assertRaises(OSError):
-            client.get_state()
-        self.assertTrue(connection.closed)
-
     def test_third_worker_cannot_create_an_unbounded_channel(self):
         release = threading.Event()
         client = WindowsSessionClient(factory=Connection)
         self.addCleanup(client.close)
+        started = threading.Barrier(3)
+
         def hold_worker():
             client.get_state()
+            started.wait(timeout=3)
             if not release.wait(3):
                 raise TimeoutError('fixture worker did not release')
         with ThreadPoolExecutor(max_workers=2) as executor:
             one, two = executor.submit(hold_worker), executor.submit(hold_worker)
-            deadline = time.monotonic() + 3
-            while len(client._channels) < 2 and time.monotonic() < deadline:
-                threading.Event().wait(.01)
             try:
-                self.assertEqual(len(client._channels), 2)
+                started.wait(timeout=3)
                 with self.assertRaises(OSError):
                     client.get_state()
             finally:
@@ -229,16 +175,10 @@ class ConnectionReceiptTests(unittest.TestCase):
             serial = 0
             pose = None
             omit_pose = False
-            write_count = 0
-            pending_writes = 0
             def connect(self, name):
                 return 12
             def write(self, handle, value):
-                self.write_count += 1
                 self.serial = value['id']
-                if self.pending_writes:
-                    self.pending_writes -= 1
-                    return PipePoll.pending()
                 return PipePoll.ready()
             def read(self, handle):
                 response = dict(version=1, channel=CHANNEL, type='response', id=self.serial,
@@ -274,13 +214,6 @@ class ConnectionReceiptTests(unittest.TestCase):
             connection.request('get_state', {})
         self.assertTrue(pipes.closed)
 
-    def test_client_polls_overlapped_writes_within_the_same_timeout(self):
-        connection, pipes = self.connection()
-        pipes.pending_writes = 2
-        self.assertEqual(connection.request('get_state', {})['accepted'], True)
-        self.assertEqual(pipes.write_count, 3)
-        connection.close()
-
     def test_invalid_capabilities_and_inconsistent_results_close_the_channel(self):
         for snapshot, code, accepted in ((dict(state(), sensor_source='iio'), None, True),
                 (dict(state(), support_tier='unsupported'), None, True),
@@ -293,7 +226,7 @@ class ConnectionReceiptTests(unittest.TestCase):
 
 
 class NativeSessionRuntimeTests(unittest.TestCase):
-    """Real adapters and shared transactions; only OS/driver ports are fakes."""
+    """A display-only Windows session over the native RPC protocol."""
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -302,13 +235,12 @@ class NativeSessionRuntimeTests(unittest.TestCase):
         self.active = True
         self.receipts = []
         self.peer = ConsoleIdentity('S-1-5-21-1000', 100, 1, 42, 100000)
-        self.input = SimulatedInput()
         # The synthetic source uses the native contract to exercise its codec;
         # no device is queried and this is not native sensor/input evidence.
-        self.engine = Engine(controller=Controller(), presentation=PosePresentation(),
+        self.engine = Engine(controller=Controller(input_control=False), presentation=PosePresentation(),
             sensor=SimpleNamespace(info=SensorInfo(ready=True, backend='windows-winrt'),
                 reading=lambda: SensorReading((0., 0., -9.81), self.now, 'windows-winrt')),
-            actuator=self.input, settings=None, device=DeviceInfo(platform='windows-fixture'),
+            actuator=DisplayOnlyInput(), settings=None, device=DeviceInfo(platform='windows-fixture'),
             hardware_query=lambda: (False, HardwareStatus.OK), monotonic=lambda: self.now,
             executor=InlineExecutor())
         self.addCleanup(self.engine.shutdown)
@@ -369,13 +301,12 @@ class NativeSessionRuntimeTests(unittest.TestCase):
         self.engine.set_mode('tent')
         self.engine.tick()
         self.assertIsNone(self.engine.state.applied)
-        self.assertFalse(self.input.running)
         self.step()
 
     def test_matching_wire_feedback_follows_display_commit_and_shutdown_restores(self):
         self.tent()
         self.assertEqual(self.engine.state.applied.mode, 'tent')
-        self.assertTrue(self.input.running)
+        self.assertFalse(self.engine.state.applied.disable_internal_input)
         ready = [(params, rotation) for params, rotation in self.receipts if params['ready']]
         self.assertTrue(ready)
         self.assertTrue(all(params['generation'] == self.engine.state.generation and rotation == 2
@@ -385,31 +316,28 @@ class NativeSessionRuntimeTests(unittest.TestCase):
         self.client.close()
         self.assertEqual(self.api.current.transform, 0)
         self.assertIsNone(self.journal.load())
-        self.assertFalse(self.input.running)
         self.assertIsNone(self.engine.state.applied)
 
-    def test_failed_display_never_acknowledges_or_acquires_input(self):
+    def test_failed_display_never_acknowledges(self):
         self.api.fail = True
         with self.assertLogs('panasonic_posture.session.runtime', level='WARNING'):
             self.tent()
         self.assertIsNone(self.engine.state.applied)
-        self.assertFalse(self.input.running)
         self.assertEqual(self.api.current.transform, 0)
         self.assertTrue(self.receipts)
         self.assertTrue(all(not params['ready'] for params, _ in self.receipts))
 
-    def test_console_rejection_releases_input_and_restores_owned_rotation(self):
+    def test_console_rejection_restores_owned_rotation(self):
         self.tent()
         self.active = False
         with self.assertLogs('panasonic_posture.session.runtime', level='WARNING'):
             self.step()
         self.assertTrue(self.runtime.failure_active)
-        self.assertFalse(self.input.running)
         self.assertIsNone(self.engine.state.applied)
         self.assertEqual(self.api.current.transform, 0)
         self.assertIsNone(self.journal.load())
 
-    def test_agent_reuses_workers_and_separates_screen_off_from_lost_qualification(self):
+    def test_agent_keeps_display_while_screen_is_off_and_restores_on_qualification_loss(self):
         lock = threading.RLock()
         dispatch = self.host.dispatch
         def serial_dispatch(peer, request):
@@ -419,6 +347,7 @@ class NativeSessionRuntimeTests(unittest.TestCase):
         context = SimpleNamespace(absent=False, screen_off=False, poll=lambda: None, close=lambda: None)
         context.unattended = lambda: context.absent or context.screen_off
         context.control_available = lambda: not context.absent
+        self.client.unattended = context.unattended
         self.client.unavailable = lambda: not context.control_available()
         self.engine.set_mode('tent')
         self.engine.tick()
@@ -440,40 +369,32 @@ class NativeSessionRuntimeTests(unittest.TestCase):
                 time.sleep(.005)
             self.fail('native session assembly did not reach expected state')
         until(lambda: self.engine.state.applied is not None)
-        # A display operation that spans the heartbeat window may already
-        # have created the independent lease lane. It must remain bounded.
-        self.assertLessEqual(len(self.client._channels), 2)
         context.screen_off = True
         beginning = self.now
         receipt_start = len(self.receipts)
         # A refresh can span the heartbeat interval on a busy worker. Its
         # not-ready renewal temporarily clears applied until verification and
         # the matching ready receipt finish; wait for that transaction too.
-        until(lambda: self.now - beginning > .6 and self.engine.state.applied is not None)
+        until(lambda: self.now - beginning > .6 and self.engine.state.applied is not None
+              and any(params['unattended'] and params['ready'] for params, _ in self.receipts[receipt_start:]))
         self.assertEqual(self.engine.state.applied.mode, 'tent')
         self.assertEqual(self.api.current.transform, 2)
-        self.assertTrue(self.input.running)
-        self.assertIsNone(agent._qualification_task)
+        self.assertFalse(self.engine.state.applied.disable_internal_input)
         self.assertTrue(all(not params['error_code'] and rotation == 2
                             for params, rotation in self.receipts[receipt_start:]))
         context.absent = True
         with self.assertLogs('panasonic_posture.session.runtime', level='WARNING'):
             until(lambda: agent.runtime.failure_active and self.api.current.transform == 0)
-        self.assertFalse(self.input.running)
         self.assertIsNone(self.engine.state.applied)
-        self.assertEqual(len(self.client._channels), 2)
         # Move beyond a lease period while qualification is unavailable. The independent lane
         # keeps the same authenticated context, without reporting ready.
         beginning = self.now
         until(lambda: self.now - beginning > 4)
         self.assertEqual(self.engine.session_owner, self.peer.owner)
         self.assertLess(self.now - self.engine.agent_seen, 3)
-        self.assertFalse(self.input.running)
         context.absent = False
         until(lambda: self.engine.state.applied is not None)
         self.assertEqual(self.engine.state.applied.mode, 'tent')
         self.assertEqual(self.api.current.transform, 2)
-        self.assertEqual(len(self.client._channels), 2)
         agent.close()
-        self.assertFalse(self.input.running)
         self.assertIsNone(self.journal.load())

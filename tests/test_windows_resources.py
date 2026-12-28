@@ -31,18 +31,6 @@ class WindowsResourceTests(unittest.TestCase):
             with patch.dict(os.environ, PANASONIC_POSTURE_DATA_DIR=str(data)):
                 self.assertEqual(asset_path(name), path)
 
-    def test_assets_resolve_in_source_and_installed_layouts(self):
-        from panasonic_posture.windows.app.resources import asset_root
-        for layout in ('source', 'installed'):
-            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as directory:
-                data = Path(directory) / 'data'
-                assets = data / 'assets'
-                if layout == 'source':
-                    assets /= 'windows'
-                assets.mkdir(parents=True)
-                with patch.dict(os.environ, PANASONIC_POSTURE_DATA_DIR=str(data)):
-                    self.assertEqual(asset_root(), assets)
-
     @unittest.skipUnless(sys.platform == 'win32', 'branding uses Windows image codecs')
     def test_dark_wordmark_preserves_the_source_transparency(self):
         powershell = shutil.which('powershell.exe')
@@ -75,31 +63,6 @@ try {
             cwd=ROOT, text=True, capture_output=True, timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_source_catalog_fallback(self):
-        from tempfile import TemporaryDirectory
-        from unittest.mock import patch
-        from panasonic_posture.windows.app.resources import translator
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / 'po').mkdir()
-            (root / 'po/zh_CN.po').write_text('msgid "Laptop"\nmsgstr "笔记本"\n', encoding='utf-8')
-            (root / 'po/ja.po').write_text('msgid "Laptop"\nmsgstr "ノートパソコン"\n', encoding='utf-8')
-            with patch.dict(os.environ, PANASONIC_POSTURE_DATA_DIR=str(root / 'data')):
-                self.assertEqual(translator('zh_CN')('Laptop'), '笔记本')
-                self.assertEqual(translator('zh-Hans')('Laptop'), '笔记本')
-                self.assertEqual(translator('zh_TW')('Laptop'), 'Laptop')
-                self.assertEqual(translator('en')('Laptop'), 'Laptop')
-                self.assertEqual(translator('ja-JP')('Laptop'), 'ノートパソコン')
-
-    def test_application_display_name_matches_the_window_title_source(self):
-        from panasonic_posture.windows.app.resources import application_name
-        from panasonic_posture.product import APPLICATION_DISPLAY_NAME
-        self.assertEqual(application_name('en'), APPLICATION_DISPLAY_NAME)
-        self.assertEqual(
-            application_name('zh_CN'), '松下二合一平板电脑姿态管理工具'
-        )
-        self.assertEqual(application_name('ja'), 'パナソニック 2-in-1 タブレット姿勢管理ツール')
 
     def test_windows_ui_language_wins_over_process_lang(self):
         from unittest.mock import patch

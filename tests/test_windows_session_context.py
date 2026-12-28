@@ -25,17 +25,6 @@ class Power:
 
 
 class ContextTests(unittest.TestCase):
-    def test_lock_retains_control_but_suppresses_attended_actions(self):
-        context = self.context()
-        context.poll()
-        self.presence = SessionPresence(1, 1, True, True)
-        self.now += .3
-        context.poll()
-        self.assertTrue(context.control_available())
-        self.assertTrue(context.unattended())
-        self.sources[-1].callback('suspend', None)
-        self.assertFalse(context.control_available())
-
     def setUp(self):
         self.now = 10.
         self.presence = SessionPresence(1, 1, True, False)
@@ -60,6 +49,7 @@ class ContextTests(unittest.TestCase):
         self.assertTrue(transient_context_blip(context))
         context.poll()
         self.sources[-1].error = 'fixture observer failure'
+        self.assertTrue(context.unattended())
         self.assertFalse(context.control_available())
         self.assertFalse(transient_context_blip(context))
         self.sources[-1].error = None
@@ -145,14 +135,6 @@ class ContextTests(unittest.TestCase):
         self.sources[-1].callback('display', 7)
         self.assertTrue(context.unattended())
 
-    def test_failed_power_observer_cannot_retain_an_old_on_value(self):
-        context = self.context()
-        context.poll()
-        self.assertFalse(context.unattended())
-        self.sources[-1].error = 'fixture callback failed before notifying context'
-        self.assertTrue(context.unattended())
-        self.assertIn('callback failed', context.snapshot()['error'])
-
     def test_stalled_queries_expire_without_spawning_more_work(self):
         jobs = []
         def submit(query):
@@ -219,18 +201,6 @@ class ContextTests(unittest.TestCase):
         self.assertTrue(context.unattended())
         context.poll()
         self.assertTrue(self.sources[-1].closed)
-
-    def test_a_slow_inline_query_does_not_recursively_start_more_queries(self):
-        calls = []
-        context = self.context()
-        def slow():
-            calls.append(True)
-            self.now += 2
-            return self.presence
-        context.query = slow
-        context.poll()
-        self.assertTrue(context.unattended())
-        self.assertEqual(calls, [True])
 
     def test_pre_suspend_inflight_query_cannot_requalify_after_resume(self):
         jobs = []

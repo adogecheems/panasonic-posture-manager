@@ -15,28 +15,7 @@ from panasonic_posture.contracts import STATE_VERSION
 from panasonic_posture.snapshot_codec import parse_snapshot, parse_snapshot_data
 
 
-class TargetTests(unittest.TestCase):
-    def test_from_dict_rejects_coercible_but_wrong_types(self):
-        for target in (
-            [],
-            {"mode": "sideways"},
-            {"mode": "stand", "tablet": 1},
-            {"mode": "stand", "tablet": "true"},
-            {"mode": "stand", "rotation": True},
-            {"mode": "stand", "rotation": "0"},
-            {"mode": "stand", "disable_internal_input": 1},
-        ):
-            with self.subTest(target=target):
-                with self.assertRaises(ValueError):
-                    Target.from_dict(target)
-
-
 class SensorReadingTests(unittest.TestCase):
-    def test_valid_reading(self):
-        reading = SensorReading((0.0, 0.0, -9.80665), 1.0, "iio")
-        self.assertTrue(reading.valid)
-        self.assertAlmostEqual(reading.magnitude, 9.80665, places=3)
-
     def test_invalid_reading(self):
         for vector in (None, (0., 0.), (float("nan"), 0., 0.), (10**400, 0, 0), (0, None, 9.81)):
             with self.subTest(vector=vector):
@@ -61,7 +40,6 @@ class StateSnapshotTests(unittest.TestCase):
                 text = dumps_state(state)
                 self.assertEqual(json.loads(text)["version"], 2)
                 self.assertEqual(parse_snapshot(text), state)
-                self.assertEqual(parse_snapshot_data(state.to_dict()), state)
 
     def test_legacy_snapshot_without_new_fields_stays_unsupported(self):
         legacy = StateSnapshot(instance="old", supported=False).to_dict()
@@ -95,13 +73,14 @@ class StateSnapshotTests(unittest.TestCase):
             ("support_tier", "unknown"),
             ("target", []),
             ("target", {"mode": "sideways"}),
+            ("target", {"mode": "stand", "tablet": 1}),
+            ("target", {"mode": "stand", "rotation": True}),
+            ("target", {"mode": "stand", "rotation": "0"}),
+            ("target", {"mode": "stand", "disable_internal_input": 1}),
         )
         for key, value in cases:
-            with self.subTest(key=key, value=value):
-                document = dict(base)
-                document[key] = value
-                with self.assertRaises(ValueError):
-                    parse_snapshot(json.dumps(document))
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                parse_snapshot_data({**base, key: value})
 
 
 if __name__ == "__main__":

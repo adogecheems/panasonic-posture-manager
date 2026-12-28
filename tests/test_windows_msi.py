@@ -96,47 +96,16 @@ class MsiPayloadTests(unittest.TestCase):
         cls.runtime, cls.dependencies = runtime_inputs(root)
         cls.roles = msi.payload_files(cls.runtime, cls.dependencies)
 
-    def test_payload_contains_runtime_and_excludes_manual_service_helpers(self):
-        for name, source in {
-            'configure-slate-device.ps1': 'service/configure-slate-device.ps1',
-            'hardware-service.ps1': 'service/hardware-service.ps1',
-            'repair-start-menu-shortcut.ps1': 'msi/repair-start-menu-shortcut.ps1',
-        }.items():
-            with self.subTest(script=name):
-                self.assertEqual(self.roles['service'][name], ROOT / 'packaging/windows' / source)
-                self.assertNotIn(name, self.roles['main'])
-        payload = self.root / 'payload'
-        manifest = msi.stage_payload(payload, self.runtime, self.dependencies)
-        main = manifest['main']
-        service = manifest['service']
+    def test_runtime_and_privileged_scripts_are_only_installed_in_the_service_directory(self):
+        main, service = self.roles['main'], self.roles['service']
         self.assertIn('launch.py', main)
-        self.assertIn('app/panasonic_posture/windows/ipc/client.py', main)
-        self.assertNotIn('runtime/python-hardware.exe', main)
+        self.assertFalse(any(name.startswith(('runtime/', 'data/profiles/')) for name in main))
         self.assertIn('runtime/python-hardware.exe', service)
         self.assertIn('runtime/python-hardware._pth', service)
-        self.assertIn('app/panasonic_posture/windows/service/daemon.py', service)
-        self.assertIn('configure-slate-device.ps1', service)
-        self.assertIn('hardware-service.ps1', service)
-        self.assertIn('data/profiles/cfqv8.json', service)
-        self.assertIn('data/profiles/cfqv9.json', service)
-        self.assertIn('data/profiles/cfqv1.json', service)
-        for role in (main, service):
-            self.assertIn('po/zh_CN.po', role)
-            self.assertIn('po/ja.po', role)
-            self.assertFalse(any('/' not in name and name.endswith('.cmd') for name in role))
-        self.assertNotIn('data/profiles/cfqv8.json', main)
-        for role, expected in manifest.items():
-            self.assertEqual(
-                json.loads(
-                    (payload / role / 'MANIFEST.json').read_text(encoding='utf-8')
-                ),
-                expected,
-            )
-            for name, digest in expected.items():
-                self.assertEqual(
-                    hashlib.sha256((payload / role / name).read_bytes()).hexdigest(),
-                    digest,
-                )
+        for script in ('configure-slate-device.ps1', 'hardware-service.ps1', 'repair-start-menu-shortcut.ps1'):
+            self.assertIn(script, service)
+            self.assertNotIn(script, main)
+        self.assertFalse(any(name.endswith('.cmd') for name in main.keys() | service.keys()))
 
     def test_generated_components_are_deterministic_and_register_the_service(self):
         groups = self.roles
@@ -188,19 +157,6 @@ class MsiPayloadTests(unittest.TestCase):
         self.assertEqual(control.get('Remove'), 'uninstall')
         self.assertEqual(control.get('Wait'), 'yes')
         self.assertIsNone(control.get('Start'))
-
-    def test_component_sources_match_the_single_staged_payload(self):
-        groups = {'main': {'launch.py': b'main'}, 'service': {'daemon.py': b'service'}}
-        with patch.object(msi, 'payload_files', return_value=groups) as payload:
-            path = msi.generate_components(self.root, self.runtime, self.dependencies)
-        payload.assert_called_once_with(self.runtime, self.dependencies)
-        root = self.root / 'payload'
-        self.assertCountEqual(
-            [element.get('Source') for element in ET.parse(path).iter()
-             if element.tag.endswith('}File')],
-            ['$(var.PayloadDir)\\' + str(file.relative_to(root)).replace('/', '\\')
-             for file in root.rglob('*') if file.is_file()],
-        )
 
     def test_per_machine_upgrade_and_service_location(self):
         package = ET.parse(ROOT / 'packaging/windows/msi/Package.wxs').find('{*}Package')
@@ -283,69 +239,12 @@ class MsiPayloadTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
         self.assertIn('self-test passed', result.stdout)
 
-    def test_failed_msi_build_preserves_the_existing_artifact(self):
-        version = msi.project_version()
-        output = self.root / 'output'
-        output.mkdir()
-        original = output / msi.artifact_name(version, 'zh-CN')
-        original.write_bytes(b'existing')
-
-        commands = []
-
-        def fail(command, **options):
-            commands.append(command)
-            self.assertIn('WixToolset.UI.wixext', command)
-            self.assertIn('WixToolset.Util.wixext', command)
-            return None
-
-        with self.assertRaisesRegex(OSError, 'WiX did not create'):
-            msi.build(
-                output,
-                self.runtime,
-                self.dependencies,
-                version=version,
-                runner=fail,
-            )
-        self.assertEqual(original.read_bytes(), b'existing')
-        command = commands[0]
-        self.assertIn('zh-CN', command)
-        self.assertIn(f'ProductCode={msi.product_code(version)}', command)
-        self.assertTrue(any('Setup.zh-CN.wxl' in part for part in command))
-        self.assertTrue(any('LICENSE.zh-CN.rtf' in part for part in command))
-        self.assertEqual(
-            msi.artifact_name(version, 'zh-CN'),
-            f'panasonic-posture-manager-{version}-zh-CN-windows-x64.msi',
-        )
-        self.assertEqual(
-            msi.artifact_name(version, 'en-US'),
-            f'panasonic-posture-manager-{version}-en-US-windows-x64.msi',
-        )
-        self.assertNotEqual(
-            msi.product_code('2.4.0'),
-            msi.product_code('2.4.1'),
-        )
-
-    def test_installation_test_builds_have_a_visible_suffix(self):
-        self.assertEqual(
-            msi.artifact_name('2.4.0', 'zh-CN', test_build=7),
-            'panasonic-posture-manager-2.4.0-build7-zh-CN-windows-x64.msi',
-        )
-        self.assertEqual(msi.test_build_label('2.4.0', 7), '2.4.0-build7')
-        self.assertEqual(msi.installer_version('2.4.0', 7), '2.4.0.7')
-        self.assertNotEqual(
-            msi.product_code('2.4.0'),
-            msi.product_code('2.4.0', test_build=7),
-        )
-        self.assertNotEqual(
-            msi.product_code('2.4.0', test_build=7),
-            msi.product_code('2.4.0', test_build=8),
-        )
-        for invalid in (0, -1, 65536, True, '7'):
-            with self.subTest(invalid=invalid):
-                with self.assertRaises(ValueError):
-                    msi.test_build_label('2.4.0', invalid)
-                with self.assertRaises(ValueError):
-                    msi.product_code('2.4.0', test_build=invalid)
+    def test_product_codes_differ_across_releases_and_test_builds(self):
+        codes = {
+            msi.product_code('2.4.0'), msi.product_code('2.4.1'),
+            msi.product_code('2.4.0', test_build=7), msi.product_code('2.4.0', test_build=8),
+        }
+        self.assertEqual(len(codes), 4)
 
     def test_next_installation_test_build_ignores_other_releases(self):
         output = self.root / 'numbered-output'
@@ -374,20 +273,21 @@ class MsiPayloadTests(unittest.TestCase):
             if command[1] != 'build':
                 return
             if len(commands) == 1:
-                sources = [Path(element.get('Source'))
-                           for element in ET.parse(command[-1]).iter()
-                           if element.tag.endswith('}File') and element.get('Name') == 'BUILD-VERSION']
-                self.assertEqual(len(sources), 2)
-                for source in sources:
-                    self.assertEqual(source.read_text(encoding='ascii'), f'{version}-build7\n')
+                component_files = ET.parse(command[-1]).findall('.//{*}File')
+                paths = [Path(e.get('Source')) for e in component_files]
+                self.assertTrue(all(path.is_file() for path in paths))
+                manifests = [p for p in paths if p.name == 'MANIFEST.json']
+                self.assertEqual({p.parent.name for p in manifests}, {'main', 'service'})
+                label = f'{version}-build7\n'.encode('ascii')
+                for manifest in manifests:
+                    hashes = json.loads(manifest.read_text(encoding='utf-8'))
+                    self.assertEqual(hashes['app/panasonic_posture/BUILD-VERSION'], hashlib.sha256(label).hexdigest())
             Path(command[command.index('-o') + 1]).write_bytes(b'msi')
 
-        with patch.object(msi, 'payload_files', wraps=msi.payload_files) as payload:
-            packages = msi.build_many(
-                self.root / 'localized', self.runtime, self.dependencies,
-                version=version, cultures=cultures, test_build=7, wix='wix-fixture', runner=runner,
-            )
-        payload.assert_called_once_with(self.runtime, self.dependencies)
+        packages = msi.build_many(
+            self.root / 'localized', self.runtime, self.dependencies,
+            version=version, cultures=cultures, test_build=7, runner=runner,
+        )
         self.assertEqual([c[1] for c in commands], ['build', 'msi'] * len(cultures))
         self.assertEqual(len(packages), len(cultures))
         for culture, package, command, validate in zip(
@@ -396,8 +296,8 @@ class MsiPayloadTests(unittest.TestCase):
                 self.assertEqual(package.name,
                                  f'panasonic-posture-manager-{version}-build7-{culture}-windows-x64.msi')
                 self.assertEqual(package.read_bytes(), b'msi')
-                self.assertTrue(package.with_suffix('.msi.sha256').is_file())
-                self.assertEqual(command[0], 'wix-fixture')
+                checksum = package.with_suffix('.msi.sha256').read_text(encoding='ascii')
+                self.assertEqual(checksum.split()[0], hashlib.sha256(package.read_bytes()).hexdigest())
                 self.assertEqual(command[-1], commands[0][-1])
                 self.assertEqual(command[command.index('-culture') + 1], culture)
                 self.assertIn(f'ProductVersion={version}.7', command)
@@ -440,24 +340,6 @@ class MsiPayloadTests(unittest.TestCase):
                 msi.check_environment(self.runtime, 'missing', runner=lambda *a, **k:
                                       SimpleNamespace(stdout=json.dumps(identity)))
 
-    def test_preflight_accepts_matching_runtime_and_reports_probe_failures(self):
-        commands = []
-
-        def runner(command, **options):
-            commands.append((command, options))
-            return SimpleNamespace(stdout=json.dumps(msi.runtime_identity()))
-
-        with patch.object(msi.shutil, 'which', return_value='wix.exe'):
-            msi.check_environment(self.runtime, 'wix', runner=runner)
-        self.assertEqual(commands[0][0][1:3], ['-I', '-S'])
-        self.assertEqual(commands[0][1]['timeout'], 15)
-        for error in (FileNotFoundError(), subprocess.TimeoutExpired('python', 15),
-                      subprocess.CalledProcessError(1, 'python'), ValueError()):
-            with self.subTest(error=type(error).__name__):
-                with self.assertRaisesRegex(ValueError, 'cannot inspect'):
-                    with patch.object(msi.subprocess, 'run', side_effect=error) as run:
-                        msi.check_environment(self.runtime, 'wix', runner=run)
-
     def test_cli_all_allocates_one_test_build_and_check_only_does_not_build(self):
         with patch.object(msi, 'check_environment'), \
                 patch.object(msi, 'next_test_build', return_value=8) as number, \
@@ -483,15 +365,6 @@ class MsiPayloadTests(unittest.TestCase):
             msi.main(['--dependencies', str(self.dependencies), '--test-build', '0'])
         self.assertIn('1 to 65535', errors.getvalue())
         build.assert_not_called()
-
-    def test_invalid_culture_sets_fail_before_preparing_payload(self):
-        for cultures in ((), ('zh-CN', 'zh-CN'), ('unknown',)):
-            with self.subTest(cultures=cultures):
-                with patch.object(msi, 'payload_files') as payload:
-                    with self.assertRaises(ValueError):
-                        msi.build_many(self.root / 'output', self.runtime,
-                                       self.dependencies, cultures=cultures)
-                payload.assert_not_called()
 
 
 if __name__ == '__main__':

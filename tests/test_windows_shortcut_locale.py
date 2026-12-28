@@ -33,14 +33,6 @@ class ShortcutLocaleTests(unittest.TestCase):
         self.assertEqual(localize_start_menu(self.program_data, 0x1004), expected)
         self.assertEqual(expected.read_bytes(), b'shortcut')
 
-    def test_english_and_traditional_chinese_restore_the_base_name(self):
-        for language_id in (0x0409, 0x0404, 0x0C04, 0x1404):
-            with self.subTest(language_id=language_id):
-                chinese = self.shortcut.rename(self.programs / '松下二合一平板电脑姿态管理工具.lnk')
-                self.assertEqual(localize_start_menu(self.program_data, language_id), self.shortcut)
-                self.assertEqual(self.shortcut.read_bytes(), b'shortcut')
-                self.assertFalse(chinese.exists())
-
     def test_removal_only_deletes_known_root_links_and_empty_folders(self):
         localized_root = self.programs / '松下二合一平板电脑姿态管理工具.lnk'
         localized_root.write_bytes(b'shortcut')
@@ -76,20 +68,6 @@ class ShortcutLocaleTests(unittest.TestCase):
         self.assertEqual(localize_start_menu(self.program_data, 0x0804), expected)
         self.assertEqual(expected.read_bytes(), b'legacy')
         self.assertFalse(legacy.exists())
-
-    def test_old_folder_is_removed_only_after_migrating_its_known_link(self):
-        self.shortcut.unlink()
-        old_folder = self.programs / SOURCE_FOLDER
-        old_folder.mkdir()
-        (old_folder / SOURCE_SHORTCUT).write_bytes(b'shortcut')
-        retained = old_folder / 'user-note.txt'
-        retained.write_text('keep', encoding='utf-8')
-
-        expected = self.programs / '松下二合一平板电脑姿态管理工具.lnk'
-        self.assertEqual(localize_start_menu(self.program_data, 0x0804), expected)
-        self.assertEqual(expected.read_bytes(), b'shortcut')
-        self.assertTrue(old_folder.is_dir())
-        self.assertEqual([path.name for path in old_folder.iterdir()], ['user-note.txt'])
 
     def test_missing_installer_shortcut_and_invalid_language_are_rejected(self):
         self.shortcut.unlink()

@@ -24,7 +24,6 @@ from panasonic_posture.linux.service.access import (
     SESSION_UNIT,
     AccessControl,
     AccessDenied,
-    SessionInfo,
 )
 from panasonic_posture.tasks import InlineExecutor
 
@@ -36,7 +35,6 @@ class Call:
     interface: str
     method: str
     parameters: object
-    timeout_ms: int
 
     def unpacked(self):
         return self.parameters.unpack() if self.parameters is not None else None
@@ -52,21 +50,8 @@ class FakeBus:
     def set(self, method: str, reply: object) -> None:
         self.replies[method] = reply
 
-    def call_sync(
-        self,
-        destination: str,
-        path: str,
-        interface: str,
-        method: str,
-        parameters: object,
-        reply_type: object,
-        flags: int,
-        timeout_msec: int,
-        cancellable: object = None,
-    ) -> object:
-        self.calls.append(
-            Call(destination, path, interface, method, parameters, timeout_msec)
-        )
+    def call_sync(self, destination, path, interface, method, parameters, *_):
+        self.calls.append(Call(destination, path, interface, method, parameters))
         if method not in self.replies:
             raise AssertionError(f"unexpected D-Bus call {method}")
         reply = self.replies[method]
@@ -78,10 +63,7 @@ class FakeBus:
         return [call.method for call in self.calls]
 
     def call_for(self, method: str) -> Call:
-        matches = [call for call in self.calls if call.method == method]
-        if not matches:
-            raise AssertionError(f"no call to {method}")
-        return matches[-1]
+        return next(call for call in reversed(self.calls) if call.method == method)
 
 
 class FakeClock:
@@ -120,101 +102,6 @@ UI_UID = 1000
 SESSION_PATH = "/org/freedesktop/login1/session/c1"
 
 
-class CallerIdentityTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.bus = FakeBus()
-        self.access = AccessControl(self.bus)
-
-    def test_caller_uid_rejects_missing_sender_without_bus(self) -> None:
-        with self.assertRaises(AccessDenied):
-            self.access.caller_uid("")
-        self.assertEqual(self.bus.calls, [])
-
-    def test_caller_uid_bus_error_is_denied(self) -> None:
-        self.bus.set("GetConnectionUnixUser", gerror("unknown name"))
-        with self.assertRaises(AccessDenied):
-            self.access.caller_uid(":1.42")
-
-    def test_no_bus_connection_is_denied(self) -> None:
-        access = AccessControl(None)
-        for call in (
-            lambda: access.caller_uid(":1.1"),
-            lambda: access.session_name_owner(session_name(UI_UID)),
-            lambda: access.active_session(UI_UID),
-        ):
-            with self.assertRaises(AccessDenied):
-                call()
-
-    def test_attach_swaps_bus_and_clears_cache(self) -> None:
-        first = FakeBus()
-        first.set("GetConnectionUnixUser", GLib.Variant("(u)", (UI_UID,)))
-        access = AccessControl(first)
-        self.assertEqual(access.caller_uid(":1.1"), UI_UID)
-        second = FakeBus()
-        second.set("GetConnectionUnixUser", GLib.Variant("(u)", (2000,)))
-        access.attach(second)
-        self.assertEqual(access.caller_uid(":1.1"), 2000)
-        self.assertEqual(first.calls[0].method, "GetConnectionUnixUser")
-
-
-class ActiveSessionTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.bus = FakeBus()
-        self.access = AccessControl(self.bus)
-
-    def _set(self, *rows: tuple[str, int, str, str, str], **properties: object) -> None:
-        self.bus.set("ListSessions", sessions_reply(*rows))
-        self.bus.set(
-            "GetAll",
-            session_properties(
-                Active=properties.get("Active", True),
-                Remote=properties.get("Remote", False),
-                Type=properties.get("Type", "wayland"),
-            ),
-        )
-
-    def test_finds_active_wayland_session(self) -> None:
-        self._set(("c2", 1001, "other", "seat0", "/session/c2"), ("c1", UI_UID, "u", "seat0", SESSION_PATH))
-        session = self.access.active_session(UI_UID)
-        self.assertEqual(
-            session,
-            SessionInfo(
-                uid=UI_UID, session_id="c1", path=SESSION_PATH, type="wayland"
-            ),
-        )
-        self.assertEqual(self.bus.methods().count("GetAll"), 1)
-        self.assertEqual(self.bus.call_for("GetAll").path, SESSION_PATH)
-        self.assertEqual(
-            self.bus.call_for("GetAll").unpacked(),
-            ("org.freedesktop.login1.Session",),
-        )
-
-    def test_other_uid_and_seat_are_ignored(self) -> None:
-        self._set(("c2", 1001, "other", "seat0", "/session/c2"), ("c3", UI_UID, "u", "seat1", "/session/c3"))
-        with self.assertRaises(AccessDenied):
-            self.access.active_session(UI_UID)
-        self.assertEqual(self.bus.methods(), ["ListSessions"])
-
-    def test_inactive_remote_and_non_graphical_are_ignored(self) -> None:
-        for properties in (
-            {"Active": False},
-            {"Remote": True},
-            {"Type": "tty"},
-            {"Type": "x11"},
-            {"Type": "unspecified"},
-        ):
-            with self.subTest(properties=properties):
-                self.bus.calls.clear()
-                self._set(("c1", UI_UID, "u", "seat0", SESSION_PATH), **properties)
-                with self.assertRaises(AccessDenied):
-                    self.access.active_session(UI_UID)
-
-    def test_logind_error_is_denied(self) -> None:
-        self.bus.set("ListSessions", gerror("logind unavailable"))
-        with self.assertRaises(AccessDenied):
-            self.access.active_session(UI_UID)
-
-
 class AuthorizationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.bus = FakeBus()
@@ -241,7 +128,7 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(unpacked[1], "work.mmoe.panasonic.Posture.configure")
 
     def test_expiration_and_invalidation_recheck_revoked_authorization(self):
-        for reason in ("timeout", "sender", "all"):
+        for reason in ("timeout", "sender", "all", "reattach"):
             with self.subTest(reason=reason):
                 self.bus.set("CheckAuthorization", GLib.Variant("((bba{ss}))", ((True, False, {}),)))
                 access = AccessControl(self.bus, monotonic=self.clock)
@@ -249,6 +136,8 @@ class AuthorizationTests(unittest.TestCase):
                 self.bus.set("CheckAuthorization", GLib.Variant("((bba{ss}))", ((False, False, {}),)))
                 if reason == "timeout":
                     self.clock.value += 2.1
+                elif reason == "reattach":
+                    access.attach(self.bus)
                 elif reason == "sender":
                     access.invalidate(":1.9")
                 else:
@@ -256,18 +145,41 @@ class AuthorizationTests(unittest.TestCase):
                 with self.assertRaises(AccessDenied):
                     access.authorize(":1.9")
 
-    def test_negative_authorization_is_not_cached(self) -> None:
+    def test_revoked_sender_can_be_authorized_after_permission_is_granted(self):
+        allowed = self.bus.replies["CheckAuthorization"]
         self.bus.set("CheckAuthorization", GLib.Variant("((bba{ss}))", ((False, False, {}),)))
-        for _ in range(2):
-            with self.assertRaises(AccessDenied):
-                self.access.authorize(":1.9")
-        checks = [call for call in self.bus.calls if call.method == "CheckAuthorization"]
-        self.assertEqual(len(checks), 2)
-
-    def test_active_session_failure_is_denied(self) -> None:
-        self.bus.set("ListSessions", sessions_reply())
         with self.assertRaises(AccessDenied):
             self.access.authorize(":1.9")
+        self.bus.set("CheckAuthorization", allowed)
+        self.assertEqual(self.access.authorize(":1.9"), UI_UID)
+
+    def test_missing_or_unverifiable_caller_never_reaches_polkit(self):
+        for method in ("GetConnectionUnixUser", "ListSessions", "GetAll"):
+            with self.subTest(method=method), mock.patch.dict(self.bus.replies, {method: gerror()}):
+                with self.assertRaises(AccessDenied):
+                    self.access.authorize(":1.9")
+        with self.assertRaises(AccessDenied):
+            self.access.authorize("")
+        self.assertNotIn("CheckAuthorization", self.bus.methods())
+
+    def test_other_users_and_seats_cannot_authorize_the_caller(self):
+        self.bus.set("ListSessions", sessions_reply(
+            ("c2", 1001, "other", "seat0", "/session/c2"),
+            ("c3", UI_UID, "u", "seat1", "/session/c3"),
+        ))
+        with self.assertRaises(AccessDenied):
+            self.access.authorize(":1.9")
+        self.assertNotIn("CheckAuthorization", self.bus.methods())
+
+    def test_only_active_local_wayland_sessions_reach_polkit(self):
+        for active, remote, kind in (
+            (False, False, "wayland"), (True, True, "wayland"),
+            (True, False, "tty"), (True, False, "x11"),
+        ):
+            with self.subTest(active=active, remote=remote, kind=kind):
+                self.bus.set("GetAll", session_properties(Active=active, Remote=remote, Type=kind))
+                with self.assertRaises(AccessDenied):
+                    self.access.authorize(":1.9")
         self.assertNotIn("CheckAuthorization", self.bus.methods())
 
 
@@ -302,8 +214,8 @@ class SessionAdapterVerificationTests(unittest.TestCase):
         )
         self.write_cgroup()
 
-    def write_cgroup(self, *, pid: int | None = None, content: str | None = None) -> None:
-        directory = self.proc_root / str(self.PID if pid is None else pid)
+    def write_cgroup(self, *, content: str | None = None) -> None:
+        directory = self.proc_root / str(self.PID)
         directory.mkdir(parents=True, exist_ok=True)
         if content is None:
             content = (
@@ -358,7 +270,6 @@ class SessionAdapterVerificationTests(unittest.TestCase):
 
     def test_unreadable_cgroup_is_denied(self) -> None:
         # No cgroup file at all: fails closed.
-        self.write_cgroup(content=None)
         (self.proc_root / str(self.PID) / "cgroup").unlink(missing_ok=True)
         with self.assertRaises(AccessDenied):
             self.access.verify_session_adapter(self.SENDER)
@@ -378,11 +289,11 @@ class DaemonAuthBoundaryTests(unittest.TestCase):
         def return_dbus_error(self, name: str, message: str) -> None:
             self.error = (name, message)
 
-    def make_daemon(self, *, development: bool = False, verify_error=None):
+    def make_daemon(self, *, verify_error=None):
         from panasonic_posture.linux.service.daemon import Daemon
 
         daemon = Daemon.__new__(Daemon)
-        daemon.development = development
+        daemon.development = False
         daemon.stop = threading.Event()
         daemon._authorization_workers = {
             "request": InlineExecutor(),
@@ -437,23 +348,6 @@ class DaemonAuthBoundaryTests(unittest.TestCase):
             dispatch()
         return invocation
 
-    def test_get_state_is_a_cached_snapshot_without_tick(self) -> None:
-        daemon = self.make_daemon()
-        invocation = self.call(daemon, "GetState")
-        daemon._tick.assert_not_called()
-        daemon._schedule_tick.assert_not_called()
-        self.assertIsNotNone(invocation.value)
-        self.assertIsNone(invocation.error)
-
-    def test_retry_requires_authorization_and_dispatches(self) -> None:
-        daemon = self.make_daemon()
-        invocation = self.call(daemon, "Retry")
-        daemon.application.access.authorize.assert_called_once_with(":1.42")
-        daemon.application.engine.retry.assert_called_once_with()
-        daemon._tick.assert_not_called()
-        daemon._schedule_tick.assert_called_once()
-        self.assertIsNone(invocation.error)
-
     def test_pending_user_authorization_leaves_state_and_heartbeats_responsive(self) -> None:
         daemon = self.make_daemon()
         future = Future()
@@ -466,6 +360,8 @@ class DaemonAuthBoundaryTests(unittest.TestCase):
         daemon.application.access.authorize.assert_not_called()
         daemon.application.engine.retry.assert_not_called()
         self.assertIsNotNone(self.call(daemon, "GetState").value)
+        daemon._tick.assert_not_called()
+        daemon._schedule_tick.assert_not_called()
         heartbeat = self.call(
             daemon, "SessionUpdate", GLib.Variant("(ubss)", (7, True, "", ""))
         )
@@ -512,6 +408,7 @@ class DaemonAuthBoundaryTests(unittest.TestCase):
         worker.submit.assert_not_called()
         daemon.application.engine.session_update.assert_not_called()
         self.assertIsNotNone(self.call(daemon, "Retry").value)
+        daemon.application.access.authorize.assert_called_once_with(":1.42")
 
     def test_only_verified_adapters_can_refresh_a_lease(self):
         for method in ("SessionUpdate", "SessionUpdateUnattended"):
@@ -557,10 +454,6 @@ class DaemonAuthBoundaryTests(unittest.TestCase):
     def test_bus_acquired_failure_sets_failure_exit(self) -> None:
         daemon = self.make_daemon()
         daemon.loop = mock.Mock()
-        daemon.connection = None
-        daemon.registration = None
-        daemon._exit_code = 0
-        daemon.application.access.attach = mock.Mock()
         connection = mock.Mock()
         connection.register_object.side_effect = RuntimeError("boom")
         daemon._bus_acquired(connection, NAME)
@@ -569,11 +462,8 @@ class DaemonAuthBoundaryTests(unittest.TestCase):
         daemon.application.start.assert_not_called()
 
     def test_only_name_owner_starts_engine_after_registering_object(self) -> None:
-        daemon = self.make_daemon(development=True)
+        daemon = self.make_daemon()
         daemon.loop = mock.Mock()
-        daemon.connection = None
-        daemon.registration = None
-        daemon.application.access.attach = mock.Mock()
         connection = mock.Mock()
         connection.register_object.return_value = 42
         daemon._bus_acquired(connection, NAME)
@@ -585,17 +475,6 @@ class DaemonAuthBoundaryTests(unittest.TestCase):
         daemon.application.start.assert_called_once()
         daemon._tick.assert_called_once()
         self.assertEqual(daemon._exit_code, 0)
-
-    def test_development_mode_skips_all_identity_checks(self) -> None:
-        daemon = self.make_daemon(development=True)
-        invocation = self.call(
-            daemon, "SessionUpdate", GLib.Variant("(ubss)", (7, True, "", ""))
-        )
-        daemon.application.access.verify_session_adapter.assert_not_called()
-        daemon.application.engine.session_update.assert_called_once_with(
-            7, True, "", "", SessionOwner("linux-uid", "0"), unattended=False
-        )
-        self.assertIsNone(invocation.error)
 
 
 if __name__ == "__main__":

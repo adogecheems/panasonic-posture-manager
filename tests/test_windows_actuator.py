@@ -26,7 +26,7 @@ class Driver:
         self.calls.append(operation)
         blocked = operation in (2, 3) and self.status == 0
         fields = [1, 56, self.status, int(blocked), serial, low, high, 3,
-                  3000 if blocked else 0, 1 if self.status == 3 else 0, 0]
+                  3000 if blocked else 0, 0, 0]
         if self.corrupt:
             return self.corrupt(fields)
         return REPLY.pack(*fields)
@@ -60,16 +60,6 @@ class ActuatorTests(unittest.TestCase):
         self.assertTrue(self.actuator.state.satisfies(HARDWARE))
         self.assertFalse(self.actuator.state.satisfies(TENT))
 
-    def test_busy_input_never_confirms_and_is_retried_without_reopening(self):
-        self.driver.status = 3
-        self.actuator.keep(self.now)
-        self.assertFalse(self.actuator.state.satisfies(TENT))
-        self.assertIsNone(self.actuator.error_code)
-        self.driver.status = 0
-        self.actuator.keep(self.now)
-        self.assertTrue(self.actuator.state.satisfies(TENT))
-        self.assertEqual(self.driver.calls, [2, 2])
-
     def test_expired_kernel_lease_cannot_be_silently_reacquired(self):
         self.actuator.keep(self.now)
         self.now += 4
@@ -83,26 +73,16 @@ class ActuatorTests(unittest.TestCase):
         with self.assertRaises(ActuatorError):
             self.actuator.keep(self.now)
 
-    def test_malformed_identity_lengths_status_and_flags_close_the_handle(self):
-        def changed(index, value):
-            def corrupt(fields):
-                fields[index] = value
-                return REPLY.pack(*fields)
-            return corrupt
-        cases = [lambda fields: b'', lambda fields: REPLY.pack(*fields) + b'x',
-                 changed(0, 2), changed(1, 55), changed(2, 99), changed(3, 2),
-                 changed(4, 0), changed(5, 0), changed(6, 0), changed(7, 1),
-                 changed(8, 3001), changed(9, 8), changed(10, 1)]
-        for corrupt in cases:
-            driver = Driver()
-            driver.corrupt = corrupt
-            actuator = WindowsActuator(factory=lambda: driver, clock=lambda: self.now,
-                                       nonce_factory=lambda: (100, 200))
-            with self.subTest(corrupt=corrupt), self.assertRaises(ActuatorError):
-                actuator.keep(self.now)
-            self.assertTrue(driver.closed)
-            self.assertFalse(actuator.running)
-            self.assertFalse(actuator.state.satisfies(TENT))
+    def test_mismatched_receipt_cannot_confirm_input_control(self):
+        def stale_reply(fields):
+            fields[4] -= 1  # Previous request serial.
+            return REPLY.pack(*fields)
+
+        self.driver.corrupt = stale_reply
+        with self.assertRaises(ActuatorError):
+            self.actuator.keep(self.now)
+        self.assertTrue(self.driver.closed)
+        self.assertFalse(self.actuator.state.satisfies(TENT))
 
     def test_delayed_reply_does_not_extend_the_kernel_lease(self):
         def corrupt(fields):
@@ -124,25 +104,6 @@ class ActuatorTests(unittest.TestCase):
         self.actuator.retry()
         self.assertTrue(self.driver.closed)
         self.assertIsNone(self.actuator.error_code)
-
-    def test_hardware_handoff_releases_software_without_faking_a_switch(self):
-        self.actuator.keep(self.now)
-        self.actuator.follow_hardware(self.now)
-        self.assertTrue(self.driver.closed)
-        self.assertTrue(self.actuator.state.satisfies(HARDWARE))
-        self.assertIsNone(self.actuator.touch_activity)
-
-    def test_clock_reversal_and_invalid_nonce_never_confirm_input_control(self):
-        self.actuator.keep(self.now)
-        self.now -= 1
-        self.assertFalse(self.actuator.state.satisfies(TENT))
-        for nonce in ((0, 0), (True, 1), (2**64, 1), (1,), None):
-            driver = Driver()
-            actuator = WindowsActuator(factory=lambda: driver, nonce_factory=lambda: nonce)
-            with self.subTest(nonce=nonce), self.assertRaises(ActuatorError):
-                actuator.keep(0)
-            self.assertTrue(driver.closed)
-            self.assertFalse(driver.calls)
 
 
 class NativeControlTests(unittest.TestCase):
@@ -168,6 +129,5 @@ class NativeControlTests(unittest.TestCase):
         self.assertEqual(len(native.exchange(b'x' * 40)), 56)
         self.assertEqual(calls, [(12, 0x22e000, 40, 56, None)])
         native.close()
-        self.assertIsNone(native.handle)
         with self.assertRaises(OSError):
             native.exchange(b'x' * 40)

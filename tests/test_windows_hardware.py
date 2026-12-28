@@ -8,16 +8,15 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from panasonic_posture.model import HardwareStatus, Mode, Target
+from panasonic_posture.model import HardwareStatus
 from panasonic_posture.service.hardware_monitor import HardwareMonitor
-from panasonic_posture.service.ports import SessionOwner
 from panasonic_posture.service.settings_store import SettingsStore
-from panasonic_posture.windows.service.host import ConsoleIdentity, HardwareHost, CHANNEL, validate_request
+from panasonic_posture.windows.service.host import ConsoleIdentity, HardwareHost, CHANNEL
 from panasonic_posture.windows.ipc.pipe import FILE_FLAG_OVERLAPPED, NativePipes, PipePoll
 from panasonic_posture.windows.ipc.frames import ProtocolError
-from panasonic_posture.windows.service.ipc import ConsoleGuard, HardwareServer, HardwareConnection, CLIENT_ACCESS
+from panasonic_posture.windows.service.ipc import ConsoleGuard, HardwareServer
 from panasonic_posture.windows.common.security import (
-    AuthenticationError, ConsoleAccess, ExtendedInfo, WindowsSecurity, foreground_matches,
+    AuthenticationError, ConsoleAccess, ExtendedInfo, WindowsSecurity,
 )
 from panasonic_posture.tasks import InlineExecutor
 try:
@@ -164,22 +163,17 @@ class HardwareHostTests(HostFixture):
         receipt = self.request('session_update', generation=self.engine.state.generation,
             ready=True, error_code=None, error_detail=None, unattended=False)
         reply = self.host.dispatch(AGENT, receipt)
-        self.assertTrue(
-            reply['accepted'],
-            (
-                reply['state']['generation'],
-                self.engine._controller.generation,
-                reply['state']['session_connected'],
-                reply['state']['supported'],
-            ),
-        )
+        self.assertTrue(reply['accepted'])
         admitted[0] = False
         with self.assertRaisesRegex(Exception, 'display-unavailable'):
             self.host.dispatch(AGENT, receipt)
         self.host.tick()
         self.assertIsNone(self.engine.session_owner)
         self.assertIsNone(self.engine.state.applied)
-        self.assertEqual(self.engine._controller.manual, Mode.AUTO)
+        self.assertEqual(self.engine.state.manual, 'auto')
+        generation = self.engine.state.generation
+        self.host.tick()
+        self.assertEqual(self.engine.state.generation, generation)
         admitted[0] = True
         fresh = self.request('session_update', generation=self.engine.state.generation,
             ready=True, error_code=None, error_detail=None, unattended=False)
@@ -222,41 +216,11 @@ class HardwareHostTests(HostFixture):
         self.assertTrue(reply['accepted'])
         self.engine.tick()
         self.assertEqual(self.engine.state.applied.mode, 'tent')
-        self.host.disconnected(AGENT)
-        self.assertIsNone(self.engine.state.applied)
-        self.assertFalse(self.simulation.actuator.running)
-
-    def test_lock_switch_or_disconnect_revokes_only_registered_owner(self):
-        self.engine.revoke_session(self.engine.session_owner)
-        self.engine.session_update(self.engine.state.generation, True, None, None, AGENT.owner)
         self.host.disconnected(UI)
         self.assertEqual(self.engine.session_owner, AGENT.owner)
         self.host.disconnected(AGENT)
-        self.assertIsNone(self.engine.session_owner)
         self.assertIsNone(self.engine.state.applied)
-        self.engine.session_update(self.engine.state.generation, True, None, None, AGENT.owner)
-        self.active = False
-        self.host.tick()
-        self.assertIsNone(self.engine.session_owner)
         self.assertFalse(self.simulation.actuator.running)
-        with self.assertRaisesRegex(Exception, 'access-denied'):
-            self.host.dispatch(UI, self.request('get_state'))
-
-    def test_lock_resets_stale_posture_even_after_pipe_disconnect(self):
-        self.engine.set_mode('tent')
-        self.engine.tick()
-        generation = self.engine.state.generation
-        self.host.disconnected(AGENT)
-        self.active = False
-
-        self.host.tick()
-
-        self.assertGreater(self.engine.state.generation, generation)
-        self.assertEqual(self.engine._controller.manual, Mode.AUTO)
-        self.assertEqual(self.engine._controller.target, Target())
-        reset_generation = self.engine.state.generation
-        self.host.tick()
-        self.assertEqual(self.engine.state.generation, reset_generation)
 
     def test_stale_generation_and_process_reuse_cannot_acknowledge(self):
         reused = ConsoleIdentity(AGENT.sid, AGENT.logon_id, AGENT.session_id,
@@ -284,12 +248,6 @@ class HardwareHostTests(HostFixture):
             request['params'].update(params)
             with self.subTest(params=params), self.assertRaises(ProtocolError):
                 self.host.dispatch(AGENT, request)
-
-    def test_unrelated_owner_cannot_be_revoked(self):
-        owner = self.engine.session_owner
-        self.engine.revoke_session(SessionOwner('another-platform', 'foreign'))
-        self.assertEqual(self.engine.session_owner, owner)
-
 
 class SecurityTests(unittest.TestCase):
     def test_locked_recovery_keeps_native_console_logon_and_process_checks(self):
@@ -320,9 +278,12 @@ class SecurityTests(unittest.TestCase):
                 setattr(info.data, field, value)
                 self.assertFalse(security.is_active(AGENT, allow_locked=True))
                 setattr(info.data, field, previous)
-        console[1] = 999
-        self.assertFalse(security.is_active(AGENT, allow_locked=True))
-        console[1] = AGENT.logon_id
+        for field, value in enumerate(('S-1-5-21-1001', 999, 2)):
+            with self.subTest(identity=field):
+                previous = console[field]
+                console[field] = value
+                self.assertFalse(security.is_active(AGENT, allow_locked=True))
+                console[field] = previous
         current[0] = UI
         self.assertFalse(security.is_active(AGENT, allow_locked=True))
         current[0] = AGENT
@@ -381,17 +342,6 @@ class SecurityTests(unittest.TestCase):
         guard.tick()
         self.assertEqual(peers, [AGENT, replacement])
         self.assertTrue(guard.allow(replacement))
-
-    def test_requires_same_logon_unlocked_local_console(self):
-        console = UI.sid, UI.logon_id, UI.session_id
-        self.assertTrue(foreground_matches(UI, console, active=True, unlocked=True))
-        for args in ((console, False, True), (console, True, False),
-                     ((UI.sid, 999, UI.session_id), True, True),
-                     ((UI.sid, UI.logon_id, 2), True, True),
-                     (('S-1-5-21-1001', UI.logon_id, 1), True, True)):
-            self.assertFalse(foreground_matches(UI, args[0], active=args[1], unlocked=args[2]))
-        # FILE_APPEND_DATA aliases FILE_CREATE_PIPE_INSTANCE for named pipes.
-        self.assertEqual(CLIENT_ACCESS & 4, 0)
 
     def test_slow_authentication_expires_without_blocking_or_extending_a_lease(self):
         now = [10.]
@@ -536,7 +486,7 @@ class PipeTests(HostFixture):
         self.assertTrue(server._finish_authentication(slot))
         self.assertTrue(slot.reply['accepted'])
 
-    def server(self):
+    def server(self, *, executor=None):
         resets, replies = [], []
         handles = iter(range(4))
         class Pipes:
@@ -551,7 +501,7 @@ class PipeTests(HostFixture):
             def require_system(self): pass
             def is_active(self, peer): return True
         server = HardwareServer(self.engine, session_process=AGENT, security=Security(), pipes=Pipes(),
-                                executor=InlineExecutor(), guard_executor=InlineExecutor())
+                                executor=executor or InlineExecutor(), guard_executor=InlineExecutor())
         self.addCleanup(server.close)
         return server, resets, replies
 
@@ -594,76 +544,44 @@ class PipeTests(HostFixture):
         self.assertFalse(replies)
         self.assertEqual(resets[-1], 0)
 
+    def pending_auth(self):
+        jobs = []
+
+        def submit(callback):
+            future = Future()
+            jobs.append(future)
+            return future
+
+        server, _, _ = self.server(executor=SimpleNamespace(submit=submit))
+        server.pipes.accept = lambda handle: PipePoll.ready(True)
+        server.pipes.read = lambda handle: PipePoll.ready({'version': 1})
+        return server, jobs
+
     def test_stalled_auth_jobs_stay_bounded_while_engine_ticks_continue(self):
-        now, jobs, ticks = [10.], [], []
-        class Executor:
-            def submit(self, fn):
-                future = Future()
-                jobs.append(future)
-                return future
-        class Pipes:
-            handles = iter(range(4))
-            def create(self, name, *, first):
-                return next(self.handles)
-            def accept(self, handle):
-                return PipePoll.ready(True)
-            def read(self, handle):
-                return PipePoll.ready({'version': 1})
-            def close(self, handle):
-                pass
-        class Security(FixtureSecurity):
-            def require_system(self):
-                pass
-            def is_active(self, peer):
-                return True
+        server, jobs = self.pending_auth()
+        ticks = []
         self.engine.tick = lambda: ticks.append(True)
-        server = HardwareServer(self.engine, security=Security(), pipes=Pipes(),
-            clock=lambda: now[0], executor=Executor(), guard_executor=InlineExecutor())
-        self.addCleanup(server.close)
+        now = [server.clock()]
+        server.clock = lambda: now[0]
         server.poll()
-        self.assertEqual(len(jobs), 4)
+        self.assertEqual(len(jobs), len(server.slots))
         now[0] += 6
         for _ in range(100):
             server.poll()
-        self.assertEqual(len(jobs), 4)
+        self.assertEqual(len(jobs), len(server.slots))
         self.assertTrue(all(slot.retired for slot in server.slots))
         self.assertEqual(len(ticks), 101)
 
     def test_pending_response_write_never_blocks_the_owner_loop(self):
+        server, _, _ = self.server()
         writes, ticks = [], []
 
-        class Pipes:
-            handles = iter(range(4))
+        def write(handle, value):
+            writes.append(value)
+            return PipePoll.pending() if len(writes) == 1 else PipePoll.ready()
 
-            def create(self, name, *, first):
-                return next(self.handles)
-
-            def accept(self, handle):
-                return PipePoll.pending()
-
-            def write(self, handle, value):
-                writes.append(value)
-                return PipePoll.pending() if len(writes) == 1 else PipePoll.ready()
-
-            def close(self, handle):
-                pass
-
-            def reset(self, handle):
-                pass
-
-        class Security(FixtureSecurity):
-            def require_system(self):
-                pass
-
-            def is_active(self, peer):
-                return True
-
+        server.pipes.write = write
         self.engine.tick = lambda: ticks.append(True)
-        server = HardwareServer(
-            self.engine, security=Security(), pipes=Pipes(), executor=InlineExecutor(),
-            guard_executor=InlineExecutor(),
-        )
-        self.addCleanup(server.close)
         slot = server.slots[0]
         slot.connected, slot.touched = True, server.clock()
         slot.reply = dict(version=1, channel=CHANNEL, type='response', id=1)
@@ -677,69 +595,29 @@ class PipeTests(HostFixture):
         self.assertEqual(len(ticks), 2)
 
     def test_close_never_unlinks_a_pipe_while_authentication_still_owns_it(self):
-        now, jobs, closed = [10.], [], []
-
-        class Executor:
-            def submit(self, fn):
-                del fn
-                future = Future()
-                jobs.append(future)
-                return future
-
-        class Pipes:
-            handles = iter(range(4))
-            def create(self, name, *, first): return next(self.handles)
-            def accept(self, handle): return PipePoll.ready(True)
-            def read(self, handle): return PipePoll.ready({'version': 1})
-            def close(self, handle): closed.append(handle)
-            def reset(self, handle): pass
-
-        class Security(FixtureSecurity):
-            def require_system(self): pass
-            def is_active(self, peer): return True
-
-        server = HardwareServer(self.engine, security=Security(), pipes=Pipes(),
-            clock=lambda: now[0], executor=Executor(), guard_executor=InlineExecutor())
+        server, jobs = self.pending_auth()
+        closed = []
+        server.pipes.close = closed.append
         server.poll()
         self.assertEqual(len(jobs), 4)
         server.close()
         self.assertTrue(server.closed)
         self.assertEqual(closed, [])
         for future in jobs:
-            future.set_result((AGENT, now[0]))
+            future.set_result((AGENT, server.clock()))
         self.assertEqual(sorted(closed), list(range(4)))
 
-    def test_fake_transport_dispatches_after_os_auth_and_rejects_replays(self):
-        requests, responses, resets = {}, [], []
-        class Pipes:
-            def create(self, name, *, first):
-                return len(requests)
-            def accept(self, handle):
-                return PipePoll.ready(True)
-            def read(self, handle):
-                request = requests.pop(handle, None)
-                return PipePoll.ready(request) if request is not None else PipePoll.idle()
-            def write(self, handle, reply):
-                responses.append(reply)
-                return PipePoll.ready()
-            def reset(self, handle):
-                resets.append(handle)
-            def close(self, handle):
-                pass
-        # Use distinct fixed handles; only one receives fixture messages.
-        handles = iter(range(4))
-        pipes = Pipes()
-        pipes.create = lambda name, first: next(handles)
-        class Security(FixtureSecurity):
-            def require_system(self):
-                pass
-            def peer(self, handle):
-                return UI
-            def is_active(self, peer):
-                return True
-        server = HardwareServer(self.engine, security=Security(), pipes=pipes,
-            executor=InlineExecutor(), guard_executor=InlineExecutor())
-        self.addCleanup(server.close)
+    def test_dispatch_after_authentication_rejects_replayed_requests(self):
+        server, resets, responses = self.server()
+        requests = {}
+
+        def read(handle):
+            request = requests.pop(handle, None)
+            return PipePoll.ready(request) if request is not None else PipePoll.idle()
+
+        server.security.peer = lambda handle, **kwargs: UI
+        server.pipes.accept = lambda handle: PipePoll.ready(True)
+        server.pipes.read = read
         requests[0] = self.request('get_state')
         server.poll()
         self.assertEqual(responses, [])
@@ -750,25 +628,6 @@ class PipeTests(HostFixture):
         server.poll()
         self.assertEqual(len(responses), 1)
         self.assertIn(0, resets)
-
-    def test_client_invalid_response_closes_without_replaying_the_request(self):
-        sent, closed = [], []
-        class Pipes:
-            def connect(self, name):
-                return 1
-            def write(self, handle, value):
-                sent.append(value)
-                return PipePoll.ready()
-            def read(self, handle):
-                return PipePoll.ready({'version': 1, 'channel': 'wrong'})
-            def close(self, handle):
-                closed.append(handle)
-        client = HardwareConnection(pipes=Pipes())
-        with self.assertRaises(ProtocolError):
-            client.request('get_state', {})
-        self.assertEqual(len(sent), 1)
-        self.assertEqual(closed, [1])
-
 
 class NativePipeReadTests(unittest.TestCase):
     def test_failed_wait_retains_io_until_reset_confirms_cancellation(self):
@@ -992,6 +851,8 @@ class NativePipeReadTests(unittest.TestCase):
         self.assertEqual(pipe_mode, 4 | 2 | 8)
         self.assertFalse(pipe_mode & 1, 'overlapped I/O requires blocking pipe mode')
         self.assertEqual(pipes.connect(r'\\.\pipe\fixture'), 11)
+        # FILE_APPEND_DATA also grants FILE_CREATE_PIPE_INSTANCE on pipes.
+        self.assertEqual(calls[1][1][1] & 4, 0)
         client_flags = calls[1][1][5]
         self.assertTrue(client_flags & FILE_FLAG_OVERLAPPED)
 

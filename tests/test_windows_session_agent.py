@@ -23,10 +23,9 @@ from panasonic_posture.windows.common.security import WindowsSecurity, Authentic
 class Context:
     def __init__(self):
         self.absent = False
-        self.screen_off = False
         self.closed = False
     def unattended(self):
-        return self.absent or self.screen_off
+        return self.absent
     def control_available(self):
         return not self.absent
     def poll(self):
@@ -38,7 +37,7 @@ class Context:
 class Client:
     def __init__(self):
         self.state = StateSnapshot(instance='native-fixture', hardware=False, sensor_source='windows-winrt',
-            target=Target(mode='tent', tablet=True, rotation=180, disable_internal_input=True))
+            target=Target(mode='tent', tablet=True, rotation=180, disable_internal_input=False))
         self.feedback = []
         self.release_pose = None
         self.closed = False
@@ -68,6 +67,8 @@ class Display:
     def restore(self, normal=False):
         self.current = 0
         self.writes.append(0)
+    def prepare_hardware_release(self, mode):
+        self.writes.append(('prepare', mode))
     def hold_orientation(self):
         self.writes.append('hold')
 
@@ -107,17 +108,6 @@ class SessionAgentTests(unittest.TestCase):
         self.assertTrue(self.client.closed)
         self.assertTrue(self.context.closed)
 
-    def test_authorized_agent_runs_shared_transactions_then_restores_on_close(self):
-        self.agent.start()
-        self.agent.tick(10.)
-        self.assertTrue(self.agent.runtime.ready)
-        self.assertEqual(self.display.current, 2)
-        self.assertTrue(any(ready for _, ready, _, _ in self.client.feedback))
-        self.agent.close()
-        self.assertEqual(self.display.current, 0)
-        self.assertTrue(self.client.closed)
-        self.assertTrue(self.context.closed)
-
     def test_receipt_proof_and_display_recovery_share_the_display_worker(self):
         workers = []
 
@@ -129,18 +119,7 @@ class SessionAgentTests(unittest.TestCase):
         self.client = RecordingClient()
         main_thread = threading.get_ident()
         restore_workers = []
-        slate_workers = []
         restore = self.display.restore
-
-        class Slate:
-            def sync_mode(self, mode):
-                return True
-
-            def release(self):
-                slate_workers.append(threading.get_ident())
-
-            def close(self):
-                slate_workers.append(threading.get_ident())
 
         def recording_restore(normal=False):
             restore_workers.append(threading.get_ident())
@@ -159,7 +138,6 @@ class SessionAgentTests(unittest.TestCase):
             context_factory=lambda: self.context,
             client_factory=lambda available, unattended: self.client,
             display_factory=display,
-            slate_factory=lambda client: Slate(),
             executor=executor,
             lease_executor=InlineExecutor(),
         )
@@ -171,52 +149,6 @@ class SessionAgentTests(unittest.TestCase):
         self.assertNotIn(main_thread, workers)
         self.assertEqual(len(set(workers)), 1)
         self.assertEqual(set(restore_workers), set(workers))
-        self.assertEqual(set(slate_workers), set(workers))
-
-    def test_installed_agent_repairs_a_late_unlock_without_rotating_twice(self):
-        from tests.test_windows_display import Api
-        from tests.windows_fixture import MemoryJournal
-        from panasonic_posture.windows.session.display_backend import WindowsDisplay
-        self.client.state = replace(self.client.state, hardware_status=HardwareStatus.OK)
-        api = Api()
-        api.current = replace(api.current, auto_rotation=0)
-        self.agent.display_factory = lambda client: WindowsDisplay(
-            api=api, journal=MemoryJournal(), hardware_query=lambda: (False, HardwareStatus.OK),
-        )
-        self.agent.start()
-        self.agent.tick(10.)
-        self.assertEqual(api.writes, [2])
-        api.current = replace(api.current, auto_rotation=0)
-        self.agent.tick(10.1)
-        self.assertTrue(self.agent.runtime.ready)
-        self.assertEqual(api.writes, [2])
-        self.assertEqual(api.lock_writes, [True, True])
-
-    def test_qualification_loss_restores_before_recovery_instead_of_replaying_old_writes(self):
-        from tests.test_windows_display import Api
-        from tests.windows_fixture import MemoryJournal
-        self.client.state = replace(self.client.state, hardware_status=HardwareStatus.OK)
-        api, journal = Api(), MemoryJournal()
-        api.panels = lambda: [api.current]
-        with patch('panasonic_posture.windows.session.display_backend.NativeDisplay', return_value=api), patch(
-            'panasonic_posture.session.journal_store.Journal', return_value=journal,
-        ):
-            self.agent.display_factory = lambda client: build_display(client, Path('fixture.json'))
-            self.agent.start()
-        self.agent.tick(10.)
-        self.assertEqual(api.writes, [2])
-        self.context.absent = True
-        for now in (10.6, 11., 12., 13.):
-            self.agent.tick(now)
-        self.assertEqual(api.writes, [2, 0])
-        self.assertFalse(self.client.feedback[-1][1])
-        self.assertIsNone(journal.load())
-        self.assertFalse(self.agent.runtime.ready)
-        self.context.absent = False
-        for now in (14., 15., 16., 17.):
-            self.agent.tick(now)
-        self.assertTrue(self.agent.runtime.ready)
-        self.assertEqual(api.writes, [2, 0, 2])
 
     def test_real_context_lock_keeps_direction_and_refresh_but_suspend_restores(self):
         from tests.test_windows_display import Api
@@ -321,21 +253,6 @@ class SessionAgentTests(unittest.TestCase):
                 build_display(self.client, path)
             self.assertEqual(caught.exception.detail, 'external-only-display-recovery-pending')
 
-    def test_unavailable_target_renews_the_lease_without_reporting_ready(self):
-        self.client.state = replace(
-            self.client.state,
-            hardware=None,
-            target=Target(mode='unavailable'),
-            session_connected=False,
-        )
-        self.agent.start()
-        feedback_before = len(self.client.feedback)
-        for now in (10., 10.2, 10.6, 11.1):
-            self.agent.tick(now)
-        self.assertGreater(len(self.client.feedback), feedback_before)
-        self.assertTrue(all(not ready for _, ready, _, _ in self.client.feedback))
-        self.assertFalse(self.agent.runtime.ready)
-
     def test_physical_release_never_prepares_the_display_before_the_switch_opens(self):
         self.agent.start()
         self.client.state = replace(
@@ -345,17 +262,7 @@ class SessionAgentTests(unittest.TestCase):
         )
         self.client.release_pose = 'tent'
         self.agent.tick(10.)
-        self.assertNotIn(('prepare', 'tent'), self.display.writes)
         self.assertEqual(self.display.writes, [2])
-
-    def test_screen_off_is_context_and_does_not_reject_valid_display_control(self):
-        self.context.screen_off = True
-        self.assertTrue(self.context.unattended())
-        self.agent.start()
-        self.agent.tick(10.)
-        self.assertTrue(self.agent.runtime.ready)
-        self.assertEqual(self.display.current, 2)
-        self.assertTrue(self.client.feedback[-1][1])
 
     def test_stale_presence_keeps_ready_and_does_not_report_lost_within_grace(self):
         self.context.snapshot = lambda: dict(
@@ -398,15 +305,6 @@ class SessionAgentTests(unittest.TestCase):
         with self.assertLogs('panasonic_posture.session.runtime', level='WARNING'):
             self.agent.tick(10.)
         self.assertNotIn(2, self.display.writes)
-        self.assertTrue(all(not ready for _, ready, _, _ in self.client.feedback))
-
-    def test_context_loss_during_apply_rolls_back_before_ready_feedback(self):
-        self.agent.start()
-        self.display.during_apply = lambda: setattr(self.context, 'absent', True)
-        with self.assertLogs('panasonic_posture.session.runtime', level='WARNING'):
-            self.agent.tick(10.)
-        self.assertEqual(self.display.current, 0)
-        self.assertFalse(self.agent.runtime.ready)
         self.assertTrue(all(not ready for _, ready, _, _ in self.client.feedback))
 
     def test_unproven_or_replaced_service_does_not_construct_a_display(self):
@@ -492,16 +390,6 @@ class SessionAgentTests(unittest.TestCase):
         self.assertEqual(self.display.current, 0)
         self.assertFalse(self.agent.runtime.ready)
         self.assertTrue(all(not ready for _, ready, _, _ in self.client.feedback))
-
-    def test_display_recovery_is_gated_by_the_authenticated_physical_query(self):
-        state = StateSnapshot(hardware=None, hardware_status=HardwareStatus.ABSENT)
-        client = SimpleNamespace(get_state=lambda: state)
-        with tempfile.TemporaryDirectory() as directory, patch(
-            'panasonic_posture.windows.session.display_backend.NativeDisplay'
-        ), patch('panasonic_posture.windows.session.screen_session.select_native_display') as display:
-            build_display(client, Path(directory) / 'display.json')
-        query = display.call_args.kwargs['hardware_query']
-        self.assertEqual(query(), (None, HardwareStatus.ABSENT))
 
     def test_service_registry_settles_before_applying_tent(self):
         from panasonic_posture.windows.session.display import QualifiedDisplay

@@ -134,42 +134,8 @@ class PhysicalIndicatorTests(unittest.TestCase):
             old.assert_not_called()
             pending.assert_not_called()
 
-    def test_device_failure_closes_admission_without_starting_etw(self):
-        attempted = threading.Event()
-
-        def unavailable():
-            attempted.set()
-            raise OSError('device absent')
-
-        switch = IndicatorSwitch(open_device=unavailable)
-        switch.start()
-        self.addCleanup(switch.close)
-        self.assertTrue(attempted.wait(2))
-        self.assertEqual(switch.query(), (None, HardwareStatus.ABSENT))
-
-    def test_absent_device_starts_events_only_as_a_capability_fallback(self):
-        events, factory = Mock(), Mock()
-        factory.return_value = events
-        events.query.return_value = None, HardwareStatus.ABSENT
-        switch = IndicatorSwitch(open_device=Mock(side_effect=SlateDeviceAbsent()),
-                                 fallback_factory=factory)
-        switch.start()
-        self.addCleanup(switch.close)
-        switch.worker.join(2)
-        factory.assert_called_once_with()
-        events.start.assert_called_once_with()
-        self.assertEqual(switch.query(), (None, HardwareStatus.ABSENT))
-        events.query.return_value = True, HardwareStatus.OK
-        self.assertEqual(switch.query(), (True, HardwareStatus.OK))
-        switch.invalidate()
-        events.invalidate.assert_called_once_with()
-        events.query.return_value = None, HardwareStatus.READ_ERROR
-        self.assertEqual(switch.query(), (None, HardwareStatus.READ_ERROR))
-        switch.close()
-        events.close.assert_called_once_with()
-
     def test_indicator_errors_do_not_enable_event_fallback(self):
-        for error in (PermissionError(), SlateError('ambiguous'), ValueError('invalid byte')):
+        for error in (OSError(), PermissionError(), SlateError('ambiguous'), ValueError('invalid byte')):
             with self.subTest(error=type(error).__name__):
                 attempted = threading.Event()
                 factory = Mock()

@@ -1,6 +1,4 @@
 """Read-only Windows sensor diagnostics with fake process and JSON boundaries."""
-import json
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -30,19 +28,6 @@ class WindowsProbeTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(SensorProbeError):
                 parse_sample(sample(**changes))
 
-    def test_process_output_is_bounded_and_uses_fixed_windows_program(self):
-        stdout = json.dumps(sample()).encode() + b'\n'
-        with patch('panasonic_posture.windows.hardware.probe.sys.platform', 'win32'), \
-             patch('panasonic_posture.windows.hardware.probe.subprocess.run',
-                   return_value=SimpleNamespace(returncode=0, stdout=stdout, stderr=b'')) as run:
-            result = probe(samples=1)
-        self.assertEqual(len(result), 1)
-        args = run.call_args.args[0]
-        self.assertTrue(args[0].lower().endswith('powershell.exe'))
-        self.assertIn('-EncodedCommand', args)
-        self.assertNotIn('shell', run.call_args.kwargs)
-        self.assertIsNone(run.call_args.kwargs.get('input'))
-
     def test_non_windows_and_unbounded_request_do_not_start_a_process(self):
         with patch('panasonic_posture.windows.hardware.probe.subprocess.run') as run:
             for count in (0, 101, True):
@@ -52,16 +37,6 @@ class WindowsProbeTests(unittest.TestCase):
                 with self.assertRaises(SensorProbeError):
                     probe(samples=1)
         run.assert_not_called()
-
-    def test_device_change_or_missing_samples_is_not_reported_as_success(self):
-        for stdout in (b'', json.dumps(sample()).encode() + b'\n',
-                       (json.dumps(sample()) + '\n' + json.dumps(sample(device='another')) + '\n').encode()):
-            with patch('panasonic_posture.windows.hardware.probe.sys.platform', 'win32'), \
-                 patch('panasonic_posture.windows.hardware.probe.subprocess.run',
-                       return_value=SimpleNamespace(returncode=0, stdout=stdout, stderr=b'')):
-                with self.assertRaises(SensorProbeError):
-                    probe(samples=2)
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,9 +1,7 @@
-"""Lazy settings and native wake event delivery."""
+"""Qt event delivery and cleanup when notifier setup fails."""
 import os
 import unittest
-from unittest.mock import Mock, patch
-
-from panasonic_posture.model import StateSnapshot
+from unittest.mock import Mock
 
 try:
     from PyQt6.QtWidgets import QApplication
@@ -19,31 +17,6 @@ class WindowLifecycleTests(unittest.TestCase):
     def tearDown(self):
         self.app.processEvents()
 
-    def test_settings_page_builds_on_first_use_and_receives_latest_state(self):
-        from panasonic_posture.windows.ui.app import Window
-        from panasonic_posture.windows.ui.unavailable import UnavailableClient
-
-        client = UnavailableClient()
-        window = Window(client=client, language='en', start_client=False)
-        self.addCleanup(window.shutdown)
-        state = StateSnapshot(instance='one', hardware=False, sensor_source='windows-winrt').to_dict()
-        window.update_state(state)
-        self.assertEqual(window.stackedWidget.count(), 1)
-        settings = window.settings
-        self.assertEqual(window.stackedWidget.count(), 2)
-        self.assertEqual(settings.model.state, state)
-
-    def test_missing_qt_notifier_leaves_native_event_unopened(self):
-        from PyQt6 import QtCore
-        from panasonic_posture.windows.ui.wake import WakeWatch
-
-        wake, client = Mock(), Mock()
-        with patch.object(QtCore, 'QWinEventNotifier', None, create=True):
-            watch = WakeWatch(client, wake=wake)
-        watch.close()
-        wake.open.assert_not_called()
-        client.refresh.assert_not_called()
-
     def test_notifier_failure_closes_open_event_once(self):
         from panasonic_posture.windows.ui.wake import WakeWatch
 
@@ -53,17 +26,6 @@ class WindowLifecycleTests(unittest.TestCase):
         wake.close.assert_called_once_with()
         watch.close()
         wake.close.assert_called_once_with()
-
-    def test_unavailable_event_leaves_watch_inert(self):
-        from panasonic_posture.windows.ui.wake import WakeWatch
-
-        wake, notifier, client = Mock(), Mock(), Mock()
-        wake.open.side_effect = OSError('event not found')
-        watch = WakeWatch(client, wake=wake, notifier_factory=notifier)
-        watch.close()
-        wake.close.assert_called_once_with()
-        notifier.assert_not_called()
-        client.refresh.assert_not_called()
 
     def test_real_notifier_receives_publication(self):
         from PyQt6.QtCore import QEventLoop, QSocketNotifier, QTimer

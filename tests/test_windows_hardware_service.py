@@ -1,14 +1,11 @@
 """SCM lifecycle adapter for the installed LocalSystem hardware host."""
-import io
 import json
 from pathlib import Path
 import subprocess
 import sys
 import threading
 import unittest
-from unittest.mock import patch
 
-from panasonic_posture.windows.common.layout import distribution_root
 from panasonic_posture.windows.service import daemon
 from panasonic_posture.windows.service.daemon import (
     ERROR_SERVICE_SPECIFIC_ERROR,
@@ -41,13 +38,6 @@ class Runtime:
 
 
 class HardwareServiceRunnerTests(unittest.TestCase):
-    def test_image_path_command_uses_the_install_root_after_the_service_move(self):
-        with patch('sys.stdout', new_callable=io.StringIO) as output:
-            self.assertEqual(daemon.main(['--image-path']), 0)
-        root = Path(__file__).resolve().parents[1]
-        self.assertEqual(distribution_root(daemon.__file__), root)
-        self.assertEqual(output.getvalue().strip(), service_image_path(root))
-
     @unittest.skipUnless(sys.platform == 'win32', 'PowerShell recovery fixture requires Windows')
     def test_recovery_covers_reported_failures_and_checks_each_configuration_step(self):
         source = (

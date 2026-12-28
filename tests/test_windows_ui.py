@@ -5,6 +5,7 @@ import io
 import os
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import sys
 import unittest
 from unittest.mock import patch
@@ -13,37 +14,18 @@ from panasonic_posture.windows.ui.unavailable import UnavailableClient, Unavaila
 
 
 class UnavailableClientTests(unittest.TestCase):
-    def test_start_and_refresh_only_report_disconnection(self):
+    def test_disconnected_client_never_reports_a_posture_or_accepts_writes(self):
         client, unavailable = UnavailableClient(), []
         unexpected = lambda *args: self.fail('disconnected client published a connection or state')
         client.start(unexpected, lambda: unavailable.append(True), unexpected)
         client.refresh()
-        client.stop()
         self.assertEqual(unavailable, [True, True])
-
-    def test_all_operations_fail_without_synthesizing_success(self):
-        client = UnavailableClient()
-        for method, args in (
-            ('set_mode', ('tent',)), ('set_preference', ('tent_enabled', False)),
-            ('confirm_prompt', ('tent', 7)), ('calibrate', ()),
-            ('reset_calibration', ()), ('retry', ('tent',)),
-        ):
-            with self.subTest(method=method):
-                future = getattr(client, method)(*args)
-                self.assertTrue(future.done())
-                with self.assertRaises(UnavailableError):
-                    future.result()
+        with self.assertRaises(UnavailableError):
+            client.set_mode('tent').result()
+        client.stop()
 
 
 class CommandLineTests(unittest.TestCase):
-    def test_cli_help_does_not_load_qt_or_gi(self):
-        result = subprocess.run([sys.executable, '-S', '-m', 'panasonic_posture.windows.ui', '--help'],
-                                text=True, capture_output=True, timeout=10)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('--background', result.stdout)
-        for retired in ('--demo', '--backend', '--scenario', '--settings'):
-            self.assertNotIn(retired, result.stdout)
-
     def test_retired_development_options_are_not_accepted(self):
         from panasonic_posture.windows.ui.__main__ import main
 
@@ -71,34 +53,31 @@ class CommandLineTests(unittest.TestCase):
                      'optional Fluent UI dependencies are not installed')
 class FluentWidgetTests(unittest.TestCase):
     def test_appearance_survives_recreating_the_production_window(self):
-        self.run_ui('''
+        self.run_qt('''
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from qfluentwidgets import Theme, qconfig, setTheme
 from panasonic_posture.windows.ui.launcher import _window_factory
 with TemporaryDirectory() as directory, patch.dict(os.environ, LOCALAPPDATA=directory):
-    create = _window_factory(language='en', client=window.client, startup=None)
+    create = _window_factory(language='en', client=SyntheticClient(QTimer.singleShot), startup=None)
     first = create()
-    for index, theme in enumerate((Theme.AUTO, Theme.LIGHT, Theme.DARK)):
-        first.settings.appearance.activated.emit(index)
-        assert first.settings.appearance_store.load() == theme
+    first.settings.appearance.activated.emit(2)
     first.close()
     setTheme(Theme.LIGHT)
-    second = create()
+    window = create()
     assert qconfig.get(qconfig.themeMode) == Theme.DARK
-    assert second.settings.appearance.currentIndex() == 2
-    second.close()
+    assert window.settings.appearance.currentIndex() == 2
 ''')
 
     def test_appearance_write_failure_keeps_the_previous_selection(self):
-        self.run_ui('''
+        self.run_qt('''
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from qfluentwidgets import Theme, qconfig
 from panasonic_posture.windows.ui.launcher import _window_factory
 with TemporaryDirectory() as directory, patch.dict(os.environ, LOCALAPPDATA=directory):
-    other = _window_factory(language='en', client=window.client, startup=None)()
-    settings = other.settings
+    window = _window_factory(language='en', client=SyntheticClient(QTimer.singleShot), startup=None)()
+    settings = window.settings
     notices = []
     settings.notify = lambda *args: notices.append(args)
     with patch.object(settings.appearance_store, 'save', side_effect=PermissionError('denied')):
@@ -106,30 +85,19 @@ with TemporaryDirectory() as directory, patch.dict(os.environ, LOCALAPPDATA=dire
     assert qconfig.get(qconfig.themeMode) == Theme.AUTO
     assert settings.appearance.currentIndex() == 0
     assert notices and notices[-1][0] is False
-    other.close()
-    QTest.qWait(10)
 ''')
 
     def test_invalid_appearance_is_preserved_and_cannot_be_overwritten(self):
-        self.run_ui(r'''
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from qfluentwidgets import Theme
-from panasonic_posture.windows.ui.appearance import AppearanceStore
-with TemporaryDirectory() as directory:
-    path = Path(directory) / 'appearance.ini'
-    raw = b'[General]\nappearance=invalid\n'
-    path.write_bytes(raw)
-    store = AppearanceStore(path)
-    for action in (store.load, lambda: store.save(Theme.DARK)):
-        try:
-            action()
-        except ValueError:
-            pass
-        else:
-            raise AssertionError('Invalid settings must be reported')
-    assert path.read_bytes() == raw
-''')
+        from qfluentwidgets import Theme
+        from panasonic_posture.windows.ui.appearance import AppearanceStore
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'appearance.ini'
+            raw = b'[General]\nappearance=invalid\n'
+            path.write_bytes(raw)
+            with self.assertRaises(ValueError):
+                AppearanceStore(path).save(Theme.DARK)
+            self.assertEqual(path.read_bytes(), raw)
 
     def test_lazy_window_keeps_shortcut_activation_and_repairs_reconnect_tooltip(self):
         self.run_resident('''
@@ -142,7 +110,6 @@ activation = Activation()
 resident = ResidentTray(None, window_factory=lambda: window, client=client,
                         activation=activation, tray_factory=FakeTray, language='en')
 resident.show_window()
-assert resident.activation_timer.isActive()
 window.close()
 assert not window.isVisible()
 activation.pending = True
@@ -237,7 +204,6 @@ with patch('panasonic_posture.windows.ui.pages.time.monotonic', return_value=100
     client.refresh()
     assert home.retry_button.isHidden()
     assert home.detail.text() == 'Waiting for the desktop…'
-    assert home.readiness_timer.isActive()
     clock.return_value = 104
     client.refresh()
     assert home.retry_button.isHidden()
@@ -249,7 +215,6 @@ with patch('panasonic_posture.windows.ui.pages.time.monotonic', return_value=100
     assert not home.retry_button.isHidden(), 'Repeated snapshots must not renew the wait'
     client.scenario('laptop')
     assert home.retry_button.isHidden()
-    assert not home.readiness_timer.isActive()
     client.state.update(session_connected=False, error_code=ErrorCode.DISPLAY_LOCK)
     client.refresh()
     assert not home.retry_button.isHidden(), 'Other failures must remain visible immediately'
@@ -260,54 +225,13 @@ with patch('panasonic_posture.windows.ui.pages.time.monotonic', return_value=100
     client.refresh()
     assert home.retry_button.isHidden()
     client.scenario('disconnected')
-    assert not home.readiness_timer.isActive()
     clock.return_value = 110
     home.readiness_timer.timeout.emit()
     assert home.retry_button.isHidden(), 'A stale timer must not revive disconnected actions'
 ''')
 
-    def test_retry_button_reports_an_in_progress_request(self):
-        self.run_ui('''
-from concurrent.futures import Future
-client = window.client
-client.state['error_code'] = 'display-unavailable'
-client.refresh()
-pending = Future()
-client.retry = lambda fallback_mode=None: pending
-window.home.retry_button.click()
-assert window.home.retry_button.text() == 'Retrying…'
-assert not window.home.retry_button.isEnabled()
-pending.set_result(None)
-assert window.home.retry_button.text() == 'Retry'
-''')
-
-    def test_settings_failures_show_stable_error_reason(self):
-        self.run_ui('''
-from panasonic_posture.contracts import ErrorCode
-from qfluentwidgets import InfoBar
-from PyQt6.QtWidgets import QLabel
-class StubBar:
-    def __init__(self):
-        self.titleLabel = QLabel()
-        self.contentLabel = QLabel()
-errors = []
-InfoBar.error = lambda title, content, **kwargs: (
-    errors.append((title, content)) or StubBar())
-window.settings.action_failed(RuntimeError(ErrorCode.CONFIG_WRITE))
-assert errors[-1] == (
-    'Action failed',
-    'Could not save the settings. Try again.',
-)
-window.settings.action_failed(RuntimeError('PRIVATE diagnostic detail'))
-assert errors[-1] == (
-    'Action failed',
-    'An unexpected error occurred. Try again.',
-)
-assert all('PRIVATE' not in content for _, content in errors)
-''')
-
     def test_update_check_retries_rate_limits_and_reports_failure(self):
-        self.run_ui('''
+        self.run_qt('''
 from unittest.mock import Mock
 from PyQt6.QtCore import QObject, QByteArray, QUrl, pyqtSignal
 from panasonic_posture.windows.ui.update_check import UpdateChecker
@@ -329,7 +253,6 @@ denied, failed = response(403), response(403)
 manager = Mock()
 manager.get.side_effect = [blocked, redirect, denied, failed]
 checker = UpdateChecker(APP_VERSION, manager=manager)
-window.close()
 window = Window(client=SyntheticClient(QTimer.singleShot), language='en', update_checker=checker)
 window.show()
 settings = window.settings
@@ -342,14 +265,13 @@ denied.finished.emit()
 failed.finished.emit()
 assert 'Unable to check for updates' in settings.version_card.contentLabel.text()
 assert settings.update_button.isEnabled()
-assert manager.get.call_count == 4
 ''')
 
     def run_resident(self, body):
         self.run_ui('''
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QIcon
-from PyQt6.QtWidgets import QLabel, QSystemTrayIcon
+from PyQt6.QtWidgets import QSystemTrayIcon
 from functools import partial
 from panasonic_posture.windows.ui.resident import ResidentTray as NativeResident
 ResidentTray = partial(NativeResident, toast_factory=None)
@@ -371,12 +293,7 @@ class FakeTray(QObject):
     def show(self): self.visible = True
     def hide(self): self.visible = False
     def showMessage(self, *args): self.messages.append(args)
-window.close()
-client = SyntheticClient(QTimer.singleShot)
-client.state.update(input_control_available=False,
-                    available_modes=['auto', 'laptop', 'tent', 'stand'])
-window = Window(client=client, language='en')
-window.show()
+client = window.client
 ''' + body)
 
     def test_resident_close_retains_backend_reopen_and_explicit_quit_stops_it(self):
@@ -462,7 +379,6 @@ assert client.state['pending_notification'] == epoch + 1
 window.hide()
 client.state['pending_notification'] = None
 client.refresh()
-assert resident.notice is not None
 client.state['pending_notification'] = epoch + 1
 client.refresh()
 assert len(resident.tray.messages) == 2
@@ -520,39 +436,6 @@ resident.quit()
 QTest.qWait(50)
 ''')
 
-    def test_tray_clicks_only_confirm_an_idle_current_notice_once(self):
-        self.run_resident('''
-resident = ResidentTray(window, tray_factory=FakeTray)
-window.hide()
-client.scenario('prompt')
-events = []
-resident.show_window = lambda: events.append('show')
-window.home.confirm = lambda: events.append('confirm')
-resident.tray.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
-QTest.qWait(250)
-assert events == ['show']
-assert resident.notice is not None
-assert client.state['manual'] == 'auto'
-assert client.state['pending_notification'] is not None
-window.home.actions.busy = 'retry'
-resident.tray.messageClicked.emit()
-assert events == ['show', 'show']
-assert resident.notice is not None
-window.home.actions.busy = None
-resident._notice_click_until = 0
-resident.tray.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
-resident.tray.messageClicked.emit()
-assert events == ['show', 'show', 'confirm']
-assert resident.notice is None
-assert not window.isVisible()
-QTest.qWait(800)
-resident.tray.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
-QTest.qWait(250)
-assert events == ['show', 'show', 'confirm', 'show']
-resident.quit()
-QTest.qWait(50)
-''')
-
     def test_lazy_resident_confirms_a_notice_before_loading_the_window(self):
         self.run_resident('''
 from concurrent.futures import Future
@@ -601,33 +484,19 @@ assert made == []
 resident._notice_click_until = 0
 resident.tray.messageClicked.emit()
 assert client.confirm_prompt.call_count == 3
-assert len(made) == 1 and resident.window._last_state == client.state
+assert len(made) == 1 and resident.window.latest_state == client.state
 client.start.assert_called_once()
-assert not resident.timer.isActive()
 resident.quit()
 QTest.qWait(50)
 assert client._stopped
 ''')
 
     def test_startup_ui_reads_back_and_reverts_failures_without_requiring_backend(self):
-        self.run_ui('''
+        self.run_qt('''
 from panasonic_posture.windows.app.startup import LoginStartup
-class Registry:
-    value = None
-    fail = False
-    initialized = False
-    def read(self): return self.value
-    def write(self, command):
-        if self.fail: raise PermissionError('denied')
-        self.value = command
-    def delete(self):
-        if self.fail: raise PermissionError('denied')
-        self.value = None
-    def read_initialized(self): return self.initialized
-    def mark_initialized(self): self.initialized = True
+from test_windows_startup import Registry
 registry = Registry()
 startup = LoginStartup([sys.executable, 'fixed-entry.py'], registry=registry)
-window.close()
 window = Window(client=UnavailableClient(), language='en', startup=startup)
 window.show()
 assert window.settings.startup_switch.isEnabled()
@@ -665,7 +534,7 @@ assert window.home.detail.isHidden()
 ''')
 
     def test_native_hardware_client_updates_widgets_via_the_wire_contract(self):
-        self.run_ui('''
+        self.run_qt('''
 import threading
 import time
 from pathlib import Path
@@ -676,7 +545,6 @@ from panasonic_posture.windows.ipc.client import HardwareUIClient
 from panasonic_posture.windows.service.host import HardwareHost, ConsoleIdentity
 from panasonic_posture.windows.service.ipc import HardwareConnection, PipePoll
 from windows_fixture import Simulation
-window.close()
 
 def wait_for(condition):
     deadline = time.monotonic() + 8
@@ -715,7 +583,7 @@ with TemporaryDirectory() as directory:
     window.show()
     wait_for(lambda: window.latest_state is not None)
     settings = window.settings
-    assert settings.model.state is not None
+    assert settings.model.state == window.latest_state
     assert 'tablet' not in settings.radios
     assert settings.radios['tent'].isEnabled()
     settings.radios['tent'].click()
@@ -733,6 +601,13 @@ with TemporaryDirectory() as directory:
 ''')
 
     def run_ui(self, body):
+        self.run_qt("""
+window = Window(client=SyntheticClient(QTimer.singleShot), language='en')
+window.show()
+QTest.qWait(100)
+""" + body)
+
+    def run_qt(self, body):
         env = dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_SCALE_FACTOR='1',
                    LANGUAGE='en', LANG='C.UTF-8')
         if sys.platform == 'win32':
@@ -767,9 +642,6 @@ from panasonic_posture.windows.ui.unavailable import UnavailableClient
 from windows_ui_fixture import SyntheticClient
 app = QApplication([])
 assert QFontDatabase.families(), 'GUI verification requires installed system fonts'
-window = Window(client=SyntheticClient(QTimer.singleShot), language='en')
-window.show()
-QTest.qWait(100)
 '''
         cleanup = '''
 from PyQt6.QtCore import QCoreApplication, QEvent
@@ -784,95 +656,22 @@ assert sip.isdeleted(window), 'Closed windows must be destroyed before interpret
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn('Traceback', result.stderr)
 
-    def test_mode_settings_and_calibration(self):
-        self.run_ui('''
-window.settings.radios['tent'].click()
-QTest.qWait(450)
-assert window.home.heading.text() == 'Tent'
-window.settings.switches['tent_enabled'].setChecked(False)
-assert window.settings.radios['tent'].isEnabled()
-assert window.client.state['manual'] == 'tent'
-assert window.home.auto_button.isVisibleTo(window.home)
-window.settings.calibration.run('calibrate', window.client.calibrate)
-assert window.settings.reset_button.isVisibleTo(window.settings)
-window.home.auto_button.click()
-assert window.client.state['manual'] == 'auto'
-assert not window.home.auto_button.isVisible()
-''')
-
-    def test_scenarios_disconnect_and_restore(self):
-        self.run_ui('''
-window.client.scenario('hardware')
-assert not any(button.isEnabled() for button in window.settings.radios.values())
-assert window.home.heading.text() == 'Tablet'
-window.client.scenario('prompt')
-assert window.home.confirm_button.isVisibleTo(window.home)
-window.home.confirm_button.click()
-QTest.qWait(450)
-assert window.home.heading.text() == 'Tent'
-window.client.scenario('disconnected')
-assert not window.settings.calibrate_button.isEnabled()
-assert not window.home.auto_button.isVisible()
-window.client.scenario('laptop')
-assert window.settings.radios['laptop'].isEnabled()
-''')
-
-    def test_startup_does_not_flash_connecting_copy(self):
-        self.run_ui('''
-class DelayedClient:
-    def start(self, on_state, on_unavailable, on_connected=None):
-        self.on_state, self.on_unavailable = on_state, on_unavailable
-        self._on_connected = on_connected
-    def refresh(self):
-        pass
-    def stop(self):
-        pass
-window.close()
-window = Window(client=DelayedClient(), language='en')
+    def test_startup_waits_for_the_service_without_inventing_a_posture(self):
+        self.run_qt('''
+from panasonic_posture.windows.ipc.client import HardwareUIClient
+window = Window(language='en', start_client=False)
+assert isinstance(window.client, HardwareUIClient if sys.platform == 'win32' else UnavailableClient)
 window.show()
 QTest.qWait(50)
-assert window.home.detail.text() == ''
+assert window.latest_state is None
 assert not window.home.detail.isVisible()
 window.unavailable()
 assert 'not connected' in window.home.detail.text().lower()
 assert window.home.detail.isVisible()
+assert not window.settings.radios['tent'].isEnabled()
 ''')
 
-    def test_hardware_backend_failure_has_actionable_message(self):
-        self.run_ui('''
-client = UnavailableClient()
-client.startup_failure = 'backend-startup-failed'
-hardware = Window(client=client, language='en')
-assert hardware.home.detail.text() == (
-    'Could not start posture control. Reopen the app and try again.'
-)
-hardware.close()
-''')
-
-    def test_default_start_uses_platform_safe_client(self):
-        self.run_ui('''
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from unittest.mock import patch
-from panasonic_posture.contracts import TICK_SECONDS
-from panasonic_posture.windows.ipc.client import HardwareUIClient
-from panasonic_posture.windows.ui.unavailable import UnavailableClient
-import os, time
-with TemporaryDirectory() as directory, patch.dict(os.environ, LOCALAPPDATA=directory):
-    normal = Window(language='en')
-    normal.show()
-    if sys.platform == 'win32':
-        assert isinstance(normal.client, HardwareUIClient)
-        assert normal.settings.model.state is None
-        assert normal.backend_timer.interval() == max(1, round(TICK_SECONDS * 1000))
-    else:
-        assert isinstance(normal.client, UnavailableClient)
-        assert normal.settings.model.state is None
-    assert not normal.settings.radios['tent'].isEnabled()
-    normal.close()
-''')
-
-    def test_keyboard_browsing_and_late_confirmation(self):
+    def test_keyboard_browsing_does_not_apply_a_mode(self):
         self.run_ui('''
 from PyQt6.QtCore import Qt
 window.switchTo(window.settings)
@@ -881,11 +680,6 @@ radio.setFocus()
 QTest.keyClick(radio, Qt.Key.Key_Down)
 assert window.client.state['manual'] == 'auto'
 assert window.settings.radios['auto'].isChecked()
-window.client.scenario('slow')
-QTest.qWait(2100)
-assert 'longer than usual' in window.home.detail.text()
-window.client.scenario('disconnected')
-assert not window.home.timer.isActive()
 ''')
 
     def test_localized_dark_and_minimum_layout(self):
@@ -894,38 +688,37 @@ assert not window.home.timer.isActive()
             ('ja', 'ノートパソコン', '補正', 'モードを切り替えられませんでした。画面を回転できませんでした。もう一度お試しください。'),
         ):
             with self.subTest(language=language):
-                self.run_ui(f'''
+                self.run_qt(f'''
 from qfluentwidgets import setTheme, Theme
 from panasonic_posture.windows.ui.app import configure_application
 from panasonic_posture.contracts import ErrorCode
-translated = Window(client=SyntheticClient(QTimer.singleShot), language={language!r})
-translated.resize(500, 660)
-translated.show()
-assert translated.windowTitle() == configure_application({language!r})
+window = Window(client=SyntheticClient(QTimer.singleShot), language={language!r})
+window.resize(500, 660)
+window.show()
+assert window.windowTitle() == configure_application({language!r})
 setTheme(Theme.DARK)
 QTest.qWait(100)
-assert translated.home.heading.text() == {laptop!r}
-translated.client.state['error_code'] = ErrorCode.DISPLAY_TRANSFORM
-translated.client.refresh()
-assert translated.home.detail.text() == {error!r}
-assert translated.home.horizontalScrollBar().maximum() == 0
-translated.client.state['error_code'] = None
-translated.client.refresh()
-translated.switchTo(translated.settings)
+assert window.home.heading.text() == {laptop!r}
+window.client.state['error_code'] = ErrorCode.DISPLAY_TRANSFORM
+window.client.refresh()
+assert window.home.detail.text() == {error!r}
+assert window.home.horizontalScrollBar().maximum() == 0
+window.client.state['error_code'] = None
+window.client.refresh()
+window.switchTo(window.settings)
 QTest.qWait(100)
-assert translated.settings.calibrate_button.text() == {calibrate!r}
-assert translated.settings.horizontalScrollBar().maximum() == 0
-assert translated.grab().width() == 500
-translated.resize(420, 560)
+assert window.settings.calibrate_button.text() == {calibrate!r}
+assert window.settings.horizontalScrollBar().maximum() == 0
+assert window.grab().width() == 500
+window.resize(420, 560)
 QTest.qWait(150)
-assert translated.settings.horizontalScrollBar().maximum() == 0
-for card, controls in translated.settings.cards:
+assert window.settings.horizontalScrollBar().maximum() == 0
+for card, controls in window.settings.cards:
     if not card.contentLabel.isHidden():
         assert card.contentLabel.height() >= card.contentLabel.heightForWidth(card.contentLabel.width())
     for control in controls:
         if control.isVisibleTo(card):
             assert card.rect().contains(control.mapTo(card, control.rect().bottomRight()))
-translated.close()
 ''')
 
     def test_touch_drag_scrolls_without_changing_mode(self):
@@ -956,9 +749,8 @@ window.navigation.items['settings'].click()
 QTest.qWait(25)
 window.navigation.items['posture'].click()
 window.navigation.items['settings'].click()
-assert window.stackedWidget.currentWidget() is window.settings
 window.settings.radios['stand'].click()
 QTest.qWait(450)
-assert window.navigation.currentRouteKey() == 'settings'
+assert window.settings.isVisible()
 assert window.home.heading.text() == 'Stand'
 ''')

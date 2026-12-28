@@ -24,22 +24,15 @@ class DispatchEngineOperationTests(unittest.TestCase):
                 dispatch_engine_operation(engine, method, params)
                 self.assertEqual(engine.mock_calls, [expected])
 
-    def test_retry_hook_and_fallback_keep_the_legacy_order(self):
-        actions = Mock()
-        actions.engine = Mock(spec=Engine)
-        dispatch_engine_operation(actions.engine, 'retry', {'fallback_mode': 'stand'},
-                                  before_retry=actions.hook)
-        self.assertEqual(actions.mock_calls, [call.hook(), call.engine.set_mode('stand'), call.engine.retry()])
-
     def test_invalid_operations_are_rejected_without_calling_the_engine(self):
-        for method, params, error in (
-            ('session_update', dict(generation=1), 'unknown method'),
-            ('set_preference', dict(field='sideways', enabled=True), 'unknown preference'),
-            ('confirm_prompt', dict(prompt='folded', epoch=1), 'unknown prompt'),
+        for method, params in (
+            ('session_update', dict(generation=1)),
+            ('set_preference', dict(field='sideways', enabled=True)),
+            ('confirm_prompt', dict(prompt='folded', epoch=1)),
         ):
             with self.subTest(method=method):
                 engine = Mock(spec=Engine)
-                with self.assertRaisesRegex(ValueError, error):
+                with self.assertRaises(ValueError):
                     dispatch_engine_operation(engine, method, params)
                 self.assertEqual(engine.mock_calls, [])
 

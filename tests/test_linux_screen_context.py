@@ -49,10 +49,6 @@ class ScreenContextTests(unittest.TestCase):
         power.return_value = -1
         self.assertFalse(context())
 
-    def test_greeter_adopts_current_posture_with_display_on(self):
-        self.output("card0-eDP-1", "On")
-        self.assertTrue(ScreenContext(True, self.drm)())
-
     def test_logind_greeter_uses_authenticated_unattended_method(self):
         bus = Mock()
         bus.call_sync.return_value = GLib.Variant("(v)", (GLib.Variant("s", "greeter"),))

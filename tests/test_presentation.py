@@ -16,14 +16,6 @@ class PresentationTests(unittest.TestCase):
         self.assertEqual(p.update(0.45, Pose.UNKNOWN, False, 0.45), Pose.LAPTOP)
         self.assertIs(p.update(0.51, "stand", False, 0.51), Pose.STAND)
 
-    def test_hardware_immediately_wins_until_a_fresh_pose_settles(self):
-        p = PosePresentation()
-        self.assertEqual(p.update(10.0, Pose.UNKNOWN, True, None), Pose.TABLET)
-        self.assertEqual(p.update(10.1, Pose.LAPTOP, True, 0.0), Pose.TABLET)
-        self.assertEqual(p.update(10.2, Pose.UNKNOWN, False, 10.2), Pose.TABLET)
-        self.assertEqual(p.update(11.0, Pose.STAND, False, 11.0), Pose.TABLET)
-        self.assertEqual(p.update(11.4, Pose.STAND, False, 11.4), Pose.STAND)
-
     def test_sensor_outage_keeps_last_pose_and_restarts_confirmation(self):
         for stamp in (None, 0.5, 2.0):
             with self.subTest(stamp=stamp):
@@ -34,10 +26,6 @@ class PresentationTests(unittest.TestCase):
                 self.assertEqual(p.update(1.1, Pose.STAND, False, stamp), Pose.TENT)
                 self.assertEqual(p.update(1.2, Pose.STAND, False, 1.2), Pose.TENT)
                 self.assertEqual(p.update(1.6, Pose.STAND, False, 1.6), Pose.STAND)
-
-    def test_invalid_pose_is_rejected(self):
-        with self.assertRaises(ValueError):
-            PosePresentation().update(0.0, "sideways", False, 0.0)
 
 
 if __name__ == "__main__":

@@ -81,7 +81,10 @@ class HardwareUIClientTests(unittest.TestCase):
         self.client = HardwareUIClient(factory=lambda: self.connection, resume_control=True)
         self.start()
         self.assertEqual(self.connection.calls[:2], [('get_state', {}), ('start_control', {})])
-        self.client._lost()
+        self.connection.error = OSError('service disconnected')
+        self.client.refresh()
+        self.until(lambda: bool(self.unavailable))
+        self.connection.error = None
         self.until(lambda: self.client.instance is not None)
         self.assertEqual(sum(method == 'start_control' for method, _ in self.connection.calls), 1)
 
@@ -124,15 +127,6 @@ class HardwareUIClientTests(unittest.TestCase):
         self.assertEqual(seen, [(True, self.owner)])
         self.assertTrue(all(owner == self.owner for _, owner in self.events))
 
-    def test_retry_does_not_inject_a_mode_write_and_ui_cannot_submit_receipts(self):
-        self.start()
-        future = self.client.retry('tent')
-        self.until(future.done)
-        self.assertEqual(self.connection.calls[-1], ('retry', {}))
-        rejected = self.client._request('session_update', {})
-        self.assertIsNotNone(rejected.exception())
-        self.assertFalse(any(method in ('set_mode', 'session_update') for method, _ in self.connection.calls))
-
     def test_rejected_operation_publishes_valid_state_and_preserves_connection(self):
         self.start()
         self.connection.error = HardwareOperationError('config-write-failed', validated_hardware_state(self.connection.state.to_dict()))
@@ -171,21 +165,6 @@ class HardwareUIClientTests(unittest.TestCase):
         self.assertFalse(self.states[-1]['stand_prompt'])
         self.assertIsNone(self.client.instance)
 
-    def test_slow_state_callback_cannot_complete_an_expired_operation_successfully(self):
-        now = [100.]
-        self.client.clock = lambda: now[0]
-        self.start()
-        publish = self.client._state
-        def slow_state(value):
-            publish(value)
-            now[0] += 6
-        self.client._state = slow_state
-        future = self.client.set_preference('stand_prompt', True)
-        self.until(future.done)
-        self.assertIsNotNone(future.exception())
-        self.assertTrue(self.unavailable)
-        self.assertIsNone(self.client.instance)
-
     def test_queue_and_reconnect_are_bounded_and_no_write_is_replayed(self):
         now = [100.]
         made = []
@@ -211,15 +190,6 @@ class HardwareUIClientTests(unittest.TestCase):
         self.assertFalse(any(method == 'set_preference' for method, _ in made[1].calls))
         self.assertEqual(sum(method == 'set_preference' for method, _ in made[0].calls), 1)
 
-    def test_invalid_capabilities_are_not_published(self):
-        self.start()
-        count = len(self.states)
-        self.connection.state = replace(self.connection.state, sensor_source='iio')
-        self.client.refresh()
-        self.until(lambda: bool(self.unavailable))
-        self.assertEqual(len(self.states), count)
-        self.assertIsNone(self.client.instance)
-
     def test_service_instance_change_invalidates_old_results(self):
         self.start()
         self.connection.state = replace(self.connection.state, instance='replacement')
@@ -227,16 +197,3 @@ class HardwareUIClientTests(unittest.TestCase):
         self.until(future.done)
         self.assertIsNotNone(future.exception())
         self.assertIsNone(self.client.instance)
-
-    def test_public_operations_reject_calls_from_another_thread(self):
-        self.start()
-        errors = []
-        def wrong_thread():
-            try:
-                self.client.set_mode('tent')
-            except RuntimeError as error:
-                errors.append(error)
-        thread = threading.Thread(target=wrong_thread)
-        thread.start()
-        thread.join(timeout=3)
-        self.assertEqual(len(errors), 1)

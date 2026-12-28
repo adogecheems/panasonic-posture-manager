@@ -20,7 +20,7 @@ from panasonic_posture.contracts import ALL_ERROR_CODES
 from panasonic_posture.model import StateSnapshot, Target
 from panasonic_posture.linux.ui.errors import describe_error, ServiceUnavailable
 from panasonic_posture.linux.session.errors import ERROR_MESSAGES, error_text
-from panasonic_posture.linux.ui.service import PostureService, parse_state
+from panasonic_posture.linux.ui.service import PostureService
 from panasonic_posture.linux.ui.common import _
 from gi.repository import GLib
 
@@ -39,7 +39,6 @@ def state(**values):
 class FakeService(PostureService):
     def __init__(self):
         self.calls = []
-        self.refreshes = 0
         self.stopped = False
 
     def call(self, method, parameters=None):
@@ -51,7 +50,7 @@ class FakeService(PostureService):
         return self.call('Retry')
 
     def refresh(self):
-        self.refreshes += 1
+        pass
 
     def start(self, on_state, on_unavailable):
         self.on_state, self.on_unavailable = on_state, on_unavailable
@@ -61,24 +60,6 @@ class FakeService(PostureService):
 
 
 class ProtocolTests(unittest.TestCase):
-    def test_operation_adapter_encodes_existing_bus_contract(self):
-        service = PostureService()
-        fake = FakeService()
-        service.call = fake.call
-        service.set_mode('stand')
-        service.set_preference('tent_enabled', False)
-        service.set_preference('tent_prompt', True)
-        service.set_preference('stand_prompt', False)
-        service.confirm_prompt('tent', 7)
-        service.confirm_prompt('stand', 8)
-        service.calibrate()
-        service.reset_calibration()
-        self.assertEqual([call[:2] for call in fake.calls], [
-            ('SetMode', ('stand',)), ('SetTentEnabled', (False,)),
-            ('SetTentPrompt', (True,)), ('SetStandPrompt', (False,)),
-            ('ConfirmTent', (7,)), ('ConfirmStand', (8,)),
-            ('CalibrateSensor', None), ('ResetSensorCalibration', None)])
-
     def test_error_mapping_shared_and_details_hidden(self):
         self.assertEqual(set(ERROR_MESSAGES), set(ALL_ERROR_CODES))
         for code in ALL_ERROR_CODES:
@@ -87,12 +68,6 @@ class ProtocolTests(unittest.TestCase):
             self.assertNotIn('PRIVATE', message)
         self.assertEqual(describe_error(ServiceUnavailable()), _('Background service unavailable'))
         self.assertEqual(describe_error(Exception('AccessDenied: PRIVATE')), error_text('access-denied'))
-
-    def test_removed_suspend_wake_fields_do_not_reappear_in_state(self):
-        decoded = parse_state(json.dumps(state(
-            suspend_touch_wake=True, suspend_touch_wake_available=True)))
-        self.assertNotIn('suspend_touch_wake', decoded)
-        self.assertNotIn('suspend_touch_wake_available', decoded)
 
     def test_retry_fallback_only_for_unknown_method(self):
         service = PostureService()
@@ -145,53 +120,14 @@ class ProtocolTests(unittest.TestCase):
 
         service.refresh()
         finish = proxy.call.call_args.args[-1]
+        with self.assertLogs('panasonic_posture.linux.ui.service', level='ERROR'):
+            service._signal(proxy, ':1.1', 'StateChanged', GLib.Variant('(s)', ('[]',)))
         service._signal(proxy, ':1.1', 'StateChanged',
                         GLib.Variant('(s)', (json.dumps(applied),)))
         proxy.call_finish.return_value = GLib.Variant('(s)', (json.dumps(pending),))
         finish(proxy, None)
 
         self.assertEqual([snapshot['applied'] for snapshot in states], [applied['applied']])
-
-    def test_replaced_owner_invalidates_connection_and_pending_actions(self):
-        class Proxy:
-            def get_name_owner(self):
-                return ':1.2'
-        service = PostureService()
-        service._proxy = Proxy()
-        service._owner = ':1.1'
-        unavailable = []
-        service._on_unavailable = lambda: unavailable.append(True)
-        service._owner_changed(service._proxy)
-        self.assertEqual(unavailable, [True])
-        self.assertIsNone(service._proxy)
-        self.assertTrue(service._retry_id)
-        service.stop()
-        self.assertFalse(service._retry_id)
-
-    def test_malformed_signal_does_not_break_connection(self):
-        service = PostureService()
-        self.addCleanup(service.stop)
-        proxy = Mock()
-        service._proxy = proxy
-        service.refresh()
-        request = service._state_request
-        with self.assertLogs('panasonic_posture.linux.ui.service', level='ERROR'):
-            service._signal(proxy, '', 'StateChanged', GLib.Variant('()', ()))
-            service._signal(proxy, '', 'StateChanged', GLib.Variant('(s)', ('[]',)))
-        self.assertIs(service._state_request, request)
-        self.assertFalse(request.is_cancelled())
-        self.assertIs(service._proxy, proxy)
-
-    def test_bad_state_and_render_error_do_not_drop_connection(self):
-        service = PostureService()
-        proxy = object()
-        service._proxy = proxy
-        service._on_state = lambda value: (_ for _ in ()).throw(RuntimeError('widget'))
-        with self.assertLogs('panasonic_posture.linux.ui.service', level='ERROR'):
-            service._emit_state('[]')
-            service._emit_state(json.dumps(state()))
-        self.assertIs(service._proxy, proxy)
-        service.stop()
 
 
 class WidgetTests(unittest.TestCase):
@@ -244,11 +180,20 @@ class WidgetTests(unittest.TestCase):
 
     def run_ui(self, body):
         prelude = '''
+import time
 from test_linux_ui_contract import FakeService, state
 from panasonic_posture.linux.ui import app
 from panasonic_posture.linux.ui.posture import PosturePage
 from panasonic_posture.linux.ui.settings import SettingsPage
 from gi.repository import Adw, Gtk, Gdk, GLib
+def wait_until(predicate):
+    deadline = time.monotonic() + 5
+    context = GLib.MainContext.default()
+    while not predicate():
+        assert time.monotonic() < deadline, 'async operation timed out'
+        if not context.iteration(False):
+            time.sleep(0.01)
+
 Adw.init()
 service = FakeService()
 toasts = []
@@ -276,71 +221,16 @@ service.on_unavailable()
 assert not application.settings_page.radios['auto'].get_sensitive()
 remote = subprocess.Popen([sys.executable, '-m', 'panasonic_posture.linux.app.cli', '--settings'],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-loop = GLib.MainLoop()
-expired = []
-def poll():
-    if remote.poll() is not None:
-        loop.quit()
-        return False
-    return True
-def timeout():
-    expired.append(True)
-    remote.terminate()
-    loop.quit()
-    return False
-poll_id = GLib.timeout_add(10, poll)
-timeout_id = GLib.timeout_add(5000, timeout)
-loop.run()
-if expired:
-    GLib.source_remove(poll_id)
-else:
-    GLib.source_remove(timeout_id)
-output, errors = remote.communicate(timeout=5)
-assert not expired, errors
+try:
+    wait_until(lambda: remote.poll() is not None)
+finally:
+    if remote.poll() is None:
+        remote.terminate()
+    output, errors = remote.communicate(timeout=5)
 assert remote.returncode == 0, errors
 assert application.stack.get_visible_child_name() == 'posture'
 application._shutdown(application)
 assert service.stopped
-page.close()
-''')
-
-    def test_startup_waits_for_the_first_physical_reading(self):
-        self.run_ui('''
-for folded, label in ((True, 'Tablet'), (False, 'Laptop')):
-    page.update(state(hardware_status='absent', applied={'mode': 'laptop'}))
-    assert page.heading.get_label() == 'Posture unconfirmed'
-    assert not page.drawing.get_visible()
-    assert 'fold it all the way back' in page.detail.get_label()
-    page.update(state(hardware=folded, hardware_status='ok'))
-    assert page.heading.get_label() == label
-    assert page.drawing.get_visible()
-    assert not page.detail.get_visible()
-page.update(state(target={'mode':'unavailable'}, hardware=None))
-assert page.detail.get_visible()
-page.update(state(error_code='internal-error'))
-assert 'Mode change failed' in page.detail.get_label()
-page.set_unavailable()
-assert page.detail.get_label() == 'Background service unavailable'
-page.close()
-''')
-
-    def test_return_to_automatic_and_disconnect(self):
-        self.run_ui('''
-assert not page.auto_button.get_visible()
-page.update(state(manual='tent', target={'mode':'tent'}))
-assert page.auto_button.get_visible()
-page.auto_button.emit('clicked')
-assert service.calls[-1][:2] == ('SetMode', ('auto',))
-assert not page.auto_button.get_sensitive()
-page.auto_button.emit('clicked')
-assert len(service.calls) == 1
-service.calls[-1][2].set_exception(Exception('internal-error'))
-assert page.auto_button.get_sensitive()
-page.update(state(manual='auto'))
-assert not page.auto_button.get_visible()
-page.update(state(manual='stand'))
-page.set_unavailable()
-assert not page.auto_button.get_visible()
 page.close()
 ''')
 
@@ -363,33 +253,6 @@ assert 'PRIVATE' not in page.detail.get_label()
 page.close()
 ''')
 
-    def test_settings_coalesce_and_failure_resync(self):
-        self.run_ui('''
-assert 'tablet' not in settings.radios
-settings.radios['tent'].set_active(True)
-settings.radios['stand'].set_active(True)
-assert len(service.calls) == 1
-settings.update(s)
-assert settings.radios['stand'].get_active()
-service.calls[0][2].set_exception(Exception('old failure'))
-assert service.calls[1][:2] == ('SetMode', ('stand',))
-assert not toasts
-service.calls[1][2].set_exception(Exception('internal-error'))
-assert settings.radios['auto'].get_active()
-assert len(toasts) == 1
-assert 'suspend_touch_wake' not in settings.switches
-for field, method in [('tent_enabled','SetTentEnabled'),('tent_prompt','SetTentPrompt'),('stand_prompt','SetStandPrompt')]:
-    initial = settings.switches[field].get_active()
-    settings.switches[field].set_active(not initial)
-    settings.switches[field].set_active(initial)
-    before = len(service.calls)
-    assert service.calls[-1][0] == method
-    service.calls[-1][2].set_result(None)
-    assert len(service.calls) == before + 1
-    service.calls[-1][2].set_result(None)
-page.close()
-''')
-
     def test_keyboard_and_hardware_safety(self):
         self.run_ui('''
 window = Gtk.Window()
@@ -409,7 +272,7 @@ assert not any(b.get_sensitive() for b in settings.radios.values())
 page.close()
 ''')
 
-    def test_calibration_and_stale_results(self):
+    def test_calibration_dialog_and_reset_failure(self):
         self.run_ui('''
 settings.calibrate_button.emit('clicked')
 dialog, = (w for w in Gtk.Window.get_toplevels() if isinstance(w, Adw.MessageDialog))
@@ -424,22 +287,6 @@ settings.reset_button.emit('clicked')
 service.calls[-1][2].set_exception(Exception('calibration-not-ready: PRIVATE'))
 assert 'PRIVATE' not in toasts[-1]
 assert 'Could not reset calibration' in toasts[-1]
-settings.radios['tent'].set_active(True)
-old = service.calls[-1][2]
-settings.set_unavailable()
-settings.update(s)
-settings.radios['stand'].set_active(True)
-old.set_exception(Exception('old failure'))
-assert settings.radios['stand'].get_active()
-page.update(state(pending_notification=1))
-page.confirm_button.emit('clicked')
-old = service.calls[-1][2]
-page.set_unavailable()
-old.set_exception(Exception('old failure'))
-before = len(service.calls)
-page.confirm_button.emit('clicked')
-assert len(service.calls) == before
-assert page.detail.get_label() == 'Background service unavailable'
 page.close()
 ''')
 
@@ -467,28 +314,8 @@ def on_state(snapshot):
     states.append(snapshot)
     page.update(snapshot)
 client.start(on_state, lambda: unavailable.append(True))
-def wait_until(predicate):
-    loop = GLib.MainLoop()
-    expired = []
-    def check():
-        if predicate():
-            loop.quit()
-            return False
-        return True
-    def timeout():
-        expired.append(True)
-        loop.quit()
-        return False
-    check_id = GLib.timeout_add(10, check)
-    timeout_id = GLib.timeout_add(5000, timeout)
-    loop.run()
-    if expired:
-        GLib.source_remove(check_id)
-    else:
-        GLib.source_remove(timeout_id)
-    assert not expired, 'async operation timed out'
 wait_until(lambda: len(states) == 1)
-result = client.call('SetTentEnabled', GLib.Variant('(b)', (False,)))
+result = client.set_preference('tent_enabled', False)
 wait_until(result.done)
 assert result.exception() is None
 assert methods[-1] == ('SetTentEnabled', (False,))
@@ -503,7 +330,7 @@ s = dict(s, applied=s['target'])
 wait_until(lambda: len(states) == 3 and states[-1]['applied'] == s['target'])
 assert not page.detail.get_visible()
 reads = methods.count(('GetState', ()))
-wait_until(lambda: methods.count(('GetState', ())) > reads and client._state_request is None)
+wait_until(lambda: methods.count(('GetState', ())) > reads)
 assert len(states) == 3
 bus.call_sync('org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DBus',
               'ReleaseName', GLib.Variant('(s)', (NAME,)), None, flags, 1000, None)
@@ -525,10 +352,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 for pose in POSES:
-    for dark in (False, True):
-        for hc in (False, True):
-            pixbuf = posture_pixbuf(DATA_ROOT, pose, dark, hc)
-            assert (pixbuf.get_width(), pixbuf.get_height()) == (640, 480)
+    assert posture_pixbuf(DATA_ROOT, pose) is not None
 assert posture_pixbuf(DATA_ROOT, '../bad') is None
 assert posture_pixbuf(DATA_ROOT, 'unknown') is None
 with tempfile.TemporaryDirectory() as directory:

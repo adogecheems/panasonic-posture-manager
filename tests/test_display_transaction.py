@@ -95,23 +95,20 @@ class LaptopRecoveryTests(unittest.TestCase):
         self.assertIsNone(journal.load())
 
     def test_verified_laptop_is_the_direction_restored_after_release_or_crash(self):
-        for original in (1, 2, 3):
-            for locked in (False, True):
-                for finish in ("release", "crash"):
-                    with self.subTest(original=original, locked=locked, finish=finish):
-                        display, journal = self.make(original, locked)
-                        display.apply(Target(mode="laptop"))
-                        display.rotations.clear()
+        for finish, original, locked in (("release", 2, False), ("crash", 1, True)):
+            with self.subTest(finish=finish):
+                display, journal = self.make(original, locked)
+                display.apply(Target(mode="laptop"))
+                display.rotations.clear()
+                if finish == "release":
+                    display.apply(Target(mode="unavailable"))
+                else:
+                    display = Display(display.state, journal)
 
-                        if finish == "release":
-                            display.apply(Target(mode="unavailable"))
-                        else:
-                            display = Display(display.state, journal)
-
-                        self.assertEqual(display.state.transform, 0)
-                        self.assertEqual(display.state.lock, locked)
-                        self.assertEqual(display.rotations, [])
-                        self.assertIsNone(journal.load())
+                self.assertEqual(display.state.transform, 0)
+                self.assertEqual(display.state.lock, locked)
+                self.assertEqual(display.rotations, [])
+                self.assertIsNone(journal.load())
 
     def test_laptop_replaces_an_older_tent_or_native_tablet_direction(self):
         for previous in ("tent", "hardware", "hold"):

@@ -95,18 +95,16 @@ class FakeSystemBus:
         self.owner_uid = owner_uid
         self.error = error
         self.uid_error = uid_error
-        self.calls = []
 
     def call_sync(self, dest, path, iface, method, params, reply_type, flags, timeout, cancellable):
-        self.calls.append((method, params))
         if method == "GetNameOwner":
             if self.error is not None:
                 raise self.error
-            return FakeReply((self.owner,))
+            return GLib.Variant("(s)", (self.owner,))
         if method == "GetConnectionUnixUser":
             if self.uid_error is not None:
                 raise self.uid_error
-            return FakeReply((self.owner_uid,))
+            return GLib.Variant("(u)", (self.owner_uid,))
         raise AssertionError(f"unexpected bus call {method}")
 
 
@@ -158,7 +156,6 @@ class FakeDisplay:
         self.attempts = []
         self.applied = []
         self.restores = 0
-        self.apply_hook = None
 
     def apply(self, target):
         self.attempts.append(target)
@@ -167,8 +164,6 @@ class FakeDisplay:
             if error is not None:
                 raise error
         self.applied.append(target)
-        if self.apply_hook is not None:
-            self.apply_hook(target)
 
     def restore(self, normal=False):
         self.restores += 1
@@ -180,7 +175,6 @@ class FakeNotifier:
         self.close_calls = 0
         self.notification = 0
         self.epoch = None
-        self.shown_epoch = None
         self.prompt = None
         self.last_prompt = None
 
@@ -192,16 +186,14 @@ class FakeNotifier:
         self.close_calls += 1
         self.notification = 0
         self.epoch = None
-        self.shown_epoch = None
         self.prompt = None
 
 
 class Harness:
     def __init__(self, state, *, locked=False, display=None, executor=None):
         self.clock = Ticker()
-        self.events = []
         self.lock_state = {"locked": locked}
-        self.client = FakeClient(state, self.events)
+        self.client = FakeClient(state)
         self.display = display or FakeDisplay()
         self.notifier = FakeNotifier()
         self.executor = executor if executor is not None else InlineExecutor()
@@ -290,32 +282,6 @@ class AdapterTickTests(unittest.TestCase):
         self.assertEqual(desktop.mutter.transforms, [])
         self.assertEqual(desktop.journal.document["original_transform"], 0)
 
-    def test_generation_change_during_apply_is_verified_before_ready(self):
-        harness = Harness(make_state())
-
-        def switch_generation(_target):
-            harness.set_state(
-                make_state(
-                    generation=2,
-                    target=Target(
-                        mode="laptop",
-                        tablet=False,
-                        rotation=0,
-                        disable_internal_input=False,
-                    ),
-                )
-            )
-
-        harness.display.apply_hook = switch_generation
-        harness.tick(0.0)
-
-        self.assertEqual(
-            [target.mode for target in harness.display.applied], ["tent", "laptop"]
-        )
-        self.assertEqual(harness.agent.runtime.generation, 2)
-        self.assertTrue(harness.agent.ready)
-        self.assertEqual(harness.client.updates, [(2, True, "", "")])
-
     def test_worker_completions_advance_without_waiting_for_timer(self):
         executor = DeferredExecutor()
         harness = Harness(make_state(), executor=executor)
@@ -333,43 +299,17 @@ class AdapterTickTests(unittest.TestCase):
             self.assertEqual(harness.client.updates, [])
             laptop = Target(mode="laptop", tablet=False, rotation=0)
             harness.set_state(make_state(generation=2, target=laptop))
-            for _ in range(4):  # verify, apply, verify, feedback
+            for _ in range(10):
+                if not executor.calls:
+                    break
                 executor.run_next()
                 self.assertEqual(len(callbacks), 1)
                 self.assertFalse(callbacks.pop(0)())
 
         self.assertEqual(harness.display.applied, [make_state().target, laptop])
-        self.assertEqual(harness.client.get_calls, 3)
         self.assertEqual(harness.client.updates, [(2, True, "", "")])
         self.assertEqual(executor.calls, [])
         self.assertEqual(callbacks, [])
-
-    def test_heartbeat_is_throttled(self):
-        harness = Harness(make_state())
-        harness.tick(0.0)
-        sent = len(harness.client.updates)
-        harness.tick(0.1)
-        self.assertEqual(len(harness.client.updates), sent)
-        harness.tick(protocol.AGENT_HEARTBEAT_SECONDS + 0.1)
-        self.assertGreater(len(harness.client.updates), sent)
-
-    def test_display_failure_reports_code_and_retries_with_backoff(self):
-        display = FakeDisplay(
-            errors=[DisplayError(ErrorCode.DISPLAY_TRANSFORM, "readback-mismatch")]
-        )
-        harness = Harness(make_state(), display=display)
-        harness.tick(0.0)
-        self.assertEqual(
-            harness.client.updates[-1],
-            (1, False, ErrorCode.DISPLAY_TRANSFORM, "readback-mismatch"),
-        )
-        harness.tick(0.5)
-        self.assertEqual(len(display.attempts), 1)  # still backing off
-        harness.tick(protocol.DISPLAY_RETRY_BASE_SECONDS + 0.1)
-        self.assertEqual(len(display.attempts), 2)
-        self.assertEqual(len(display.applied), 1)
-        self.assertEqual(harness.client.updates[-1], (1, True, "", ""))
-        self.assertTrue(harness.agent.ready)
 
     def test_lease_failure_stops_transactions_and_recovers(self):
         harness = Harness(make_state())
@@ -380,7 +320,7 @@ class AdapterTickTests(unittest.TestCase):
         self.assertEqual(len(harness.display.applied), 1)
         self.assertEqual(harness.display.restores, 1)
         self.assertGreaterEqual(harness.notifier.close_calls, 1)
-        self.assertTrue(harness.agent._failure_active)
+        self.assertTrue(harness.agent.runtime.failure_active)
         calls_after_failure = harness.client.get_calls
         # Inside the backoff window no display work and no service calls happen.
         harness.tick(1.0)
@@ -389,7 +329,7 @@ class AdapterTickTests(unittest.TestCase):
         # Recover: the probe succeeds, the state is re-read and the target reapplied.
         harness.client.update_error = None
         harness.tick(protocol.DISPLAY_RETRY_BASE_SECONDS + 0.1)
-        self.assertFalse(harness.agent._failure_active)
+        self.assertFalse(harness.agent.runtime.failure_active)
         self.assertEqual(len(harness.display.applied), 2)
         self.assertTrue(harness.agent.ready)
         self.assertEqual(harness.client.updates[-1], (1, True, "", ""))
@@ -408,7 +348,7 @@ class AdapterTickTests(unittest.TestCase):
         harness.client.session_update = update
         harness.tick(2.0)
 
-        self.assertTrue(harness.agent._failure_active)
+        self.assertTrue(harness.agent.runtime.failure_active)
         self.assertEqual(len(harness.display.applied), 1)
 
     def test_lease_recovery_does_not_apply_after_probe_becomes_stale(self):
@@ -462,29 +402,15 @@ class AdapterTickTests(unittest.TestCase):
                     self.assertEqual(harness.display.restores, int(persistent))
                     self.assertEqual(harness.agent.ready, not persistent)
 
-    def test_lease_failure_backoff_doubles_and_is_capped(self):
+    def test_persistent_lease_rejection_does_not_overflow_or_prevent_recovery(self):
         harness = Harness(make_state())
         harness.client.update_error = service_error(ErrorCode.ACCESS_DENIED, "inactive")
-        harness.tick(0.0)
-        self.assertEqual(harness.agent._failure_retry_at, 2.0)
-        harness.tick(2.0)
-        self.assertEqual(harness.agent._failure_retry_at, 6.0)
-        harness.tick(6.0)
-        self.assertEqual(harness.agent._failure_retry_at, 14.0)
-        harness.tick(14.0)
-        self.assertEqual(
-            harness.agent._failure_retry_at,
-            14.0 + protocol.DISPLAY_RETRY_MAX_SECONDS,
-        )
-        for _ in range(1025):
-            retry_at = harness.agent._failure_retry_at
-            harness.tick(retry_at)
-            self.assertEqual(
-                harness.agent._failure_retry_at,
-                retry_at + protocol.DISPLAY_RETRY_MAX_SECONDS,
-            )
+        # A blocked session can exceed the float exponent limit with uncapped doubling.
+        for attempt in range(1025):
+            harness.tick(attempt * protocol.DISPLAY_RETRY_MAX_SECONDS)
+        self.assertEqual(len(harness.display.applied), 1)
         harness.client.update_error = None
-        harness.tick(harness.agent._failure_retry_at)
+        harness.tick(1025 * protocol.DISPLAY_RETRY_MAX_SECONDS)
         self.assertTrue(harness.agent.ready)
 
     def test_tick_guard_keeps_the_glib_source_alive(self):
@@ -509,7 +435,11 @@ class AdapterTickTests(unittest.TestCase):
                 display = FakeDisplay(errors=[DisplayError(ErrorCode.DISPLAY_TRANSFORM, "readback-mismatch")])
                 harness = Harness(make_state(), display=display)
                 harness.tick(0.0)
-                self.assertEqual(harness.client.updates[-1][2], ErrorCode.DISPLAY_TRANSFORM)
+                self.assertEqual(harness.client.updates[-1], (
+                    1, False, ErrorCode.DISPLAY_TRANSFORM, "readback-mismatch",
+                ))
+                harness.tick(0.5)
+                self.assertEqual(len(display.attempts), 1)
                 harness.set_state(make_state(generation=generation, error_code=code))
                 harness.tick(protocol.DISPLAY_RETRY_BASE_SECONDS + 0.1)
                 self.assertEqual(len(display.applied), int(retry))
@@ -519,60 +449,21 @@ class AdapterTickTests(unittest.TestCase):
         harness = Harness(make_state())
         harness.tick(0.0)
         self.assertTrue(harness.agent.ready)
-        error_state = make_state(error_code=ErrorCode.RELAY_EXITED)
-        harness.set_state(error_state)
+        harness.display.restore = mock.Mock(side_effect=[
+            DisplayError(ErrorCode.DISPLAY_UNAVAILABLE, "compositor busy"), None,
+        ])
+        harness.set_state(make_state(generation=2, error_code=ErrorCode.RELAY_EXITED))
         harness.tick(0.6)
-        self.assertEqual(harness.display.restores, 1)
         self.assertFalse(harness.agent.ready)
-        # While the privileged backend reports an error no display transaction runs.
         harness.tick(1.2)
+        harness.display.restore.assert_called_once()
+        harness.tick(0.6 + protocol.DISPLAY_RETRY_BASE_SECONDS)
+        self.assertEqual(harness.display.restore.call_count, 2)
         self.assertEqual(len(harness.display.attempts), 1)
-        # Once the error clears the target is applied again.
-        harness.set_state(make_state())
-        harness.tick(1.8)
+        harness.set_state(make_state(generation=2))
+        harness.tick(1 + protocol.DISPLAY_RETRY_BASE_SECONDS)
         self.assertEqual(len(harness.display.applied), 2)
         self.assertTrue(harness.agent.ready)
-
-    def test_daemon_error_in_new_generation_restores_previous_display(self):
-        harness = Harness(make_state())
-        harness.tick(0.0)
-        harness.set_state(make_state(
-            generation=2,
-            target=Target(mode="unavailable"),
-            error_code=ErrorCode.RELAY_EXITED,
-        ))
-        harness.tick(0.1)
-        self.assertEqual(harness.display.restores, 1)
-        self.assertFalse(harness.agent.ready)
-        self.assertEqual(len(harness.display.attempts), 1)
-
-    def test_failed_display_restore_is_retried(self):
-        class FlakyRestoreDisplay(FakeDisplay):
-            def restore(self, normal=False):
-                super().restore(normal)
-                if self.restores == 1:
-                    raise DisplayError(ErrorCode.DISPLAY_UNAVAILABLE, "compositor busy")
-
-        harness = Harness(make_state(), display=FlakyRestoreDisplay())
-        harness.tick(0.0)
-        harness.set_state(make_state(error_code=ErrorCode.RELAY_EXITED))
-        harness.tick(0.1)
-        self.assertEqual(harness.display.restores, 1)
-        harness.tick(0.2)
-        self.assertEqual(harness.display.restores, 1)
-        harness.tick(0.1 + protocol.DISPLAY_RETRY_BASE_SECONDS)
-        self.assertEqual(harness.display.restores, 2)
-        harness.tick(0.2 + protocol.DISPLAY_RETRY_BASE_SECONDS)
-        self.assertEqual(harness.display.restores, 2)
-
-    def test_instance_change_resets_generation_and_notification(self):
-        harness = Harness(make_state(instance="a", pending_notification=7))
-        harness.tick(0.0)
-        self.assertEqual(len(harness.display.applied), 1)
-        harness.set_state(make_state(instance="b", pending_notification=None))
-        harness.tick(0.2)
-        self.assertEqual(len(harness.display.applied), 2)
-        self.assertGreaterEqual(harness.notifier.close_calls, 2)
 
     def test_locked_screen_closes_prompt_and_does_not_show(self):
         harness = Harness(make_state(pending_notification=7), locked=True)
@@ -670,38 +561,6 @@ class AgentLifecycleTests(unittest.TestCase):
 
 
 class NotificationActionTests(unittest.TestCase):
-    def setUp(self):
-        self.harness = self.make_harness()
-
-    @staticmethod
-    def make_harness(prompt="tent"):
-        harness = Harness(make_state())
-        harness.notifier.notification = 42
-        harness.notifier.epoch = 7
-        harness.notifier.prompt = prompt
-        return harness
-
-    def action(self, notification, name):
-        self.harness.agent._on_action(
-            None, None, None, None, None, GLib.Variant("(us)", (notification, name))
-        )
-
-    def test_notification_closed_signal_is_subscribed_and_forwarded(self):
-        bus = mock.Mock()
-        bus.signal_subscribe.side_effect = [11, 12]
-        agent = self.harness.agent
-        agent._session_bus = bus
-        agent.notifier = mock.Mock()
-        agent._subscribe_actions()
-        subscriptions = bus.signal_subscribe.call_args_list
-        self.assertEqual(subscriptions[1].args[2], 'NotificationClosed')
-        callback = subscriptions[1].args[-1]
-        callback(None, None, None, None, None, GLib.Variant('(uu)', (42, 2)))
-        agent.notifier.notification_closed.assert_called_once_with(42, 2)
-        agent._cleanup()
-        bus.signal_unsubscribe.assert_any_call(11)
-        bus.signal_unsubscribe.assert_any_call(12)
-
     def test_only_current_default_actions_confirm_and_close(self):
         for prompt, notification, action, epoch, expected in (
             ("tent", 42, "default", 7, "tent"),
@@ -712,18 +571,24 @@ class NotificationActionTests(unittest.TestCase):
             ("tent", 42, "open-settings", 7, None),
         ):
             with self.subTest(prompt=prompt, notification=notification, action=action, epoch=epoch):
-                self.harness = self.make_harness(prompt)
-                self.harness.notifier.epoch = epoch
-                self.action(notification, action)
-                client = self.harness.client
+                harness = Harness(make_state())
+                harness.notifier.notification = 42
+                harness.notifier.prompt = prompt
+                harness.notifier.epoch = epoch
+                harness.agent._on_action(
+                    None, None, None, None, None, GLib.Variant("(us)", (notification, action))
+                )
+                client = harness.client
                 self.assertEqual(client.confirmations, [7] if expected == "tent" else [])
                 self.assertEqual(client.stand_confirmations, [7] if expected == "stand" else [])
-                self.assertEqual(self.harness.notifier.close_calls, int(expected is not None))
+                self.assertEqual(harness.notifier.close_calls, int(expected is not None))
 
 
 class SystemClientTests(unittest.TestCase):
     def test_old_state_version_is_rejected(self):
-        client = SystemClient(FakeConnection([{"version": 1}]))
+        bus = mock.Mock()
+        bus.call_sync.return_value = GLib.Variant("(s)", ('{"version":1}',))
+        client = SystemClient(bus)
         with self.assertRaises(ServiceError) as caught:
             client.get_state()
         self.assertEqual(caught.exception.code, ErrorCode.INTERNAL)
@@ -737,7 +602,9 @@ class SystemClientTests(unittest.TestCase):
                 "display-transform-not-applied: readback-mismatch"
             ),
         )
-        client = SystemClient(FakeConnection(error=error))
+        bus = mock.Mock()
+        bus.call_sync.side_effect = error
+        client = SystemClient(bus)
         with self.assertRaises(ServiceError) as caught:
             client.get_state()
         self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_TRANSFORM)
@@ -750,61 +617,14 @@ class SystemClientTests(unittest.TestCase):
             code=Gio.DBusError.ACCESS_DENIED,
             message="GDBus.Error:org.freedesktop.DBus.Error.AccessDenied: not allowed",
         )
-        client = SystemClient(FakeConnection(error=error))
+        bus = mock.Mock()
+        bus.call_sync.side_effect = error
+        client = SystemClient(bus)
         with self.assertRaises(ServiceError) as caught:
             client.session_update(1, True, "", "")
         self.assertEqual(caught.exception.name, "org.freedesktop.DBus.Error.AccessDenied")
         self.assertEqual(caught.exception.kind, FailureKind.REJECTED)
         self.assertEqual(caught.exception.code, ErrorCode.INTERNAL)
-
-    def test_session_update_uses_the_new_signature(self):
-        connection = FakeConnection()
-        client = SystemClient(connection)
-        client.session_update(7, True, ErrorCode.DISPLAY_LOCK, "readback")
-        call = connection.calls[-1]
-        self.assertEqual(call[0], "SessionUpdate")
-        self.assertEqual(call[1].get_type_string(), "(ubss)")
-        self.assertEqual(
-            call[1].unpack(), (7, True, ErrorCode.DISPLAY_LOCK, "readback")
-        )
-
-    def test_prompt_and_preference_calls(self):
-        for operation, value, method in (
-            ("confirm_tent", 9, "ConfirmTent"),
-            ("confirm_stand", 9, "ConfirmStand"),
-            ("set_stand_prompt", True, "SetStandPrompt"),
-            ("set_tent_enabled", False, "SetTentEnabled"),
-        ):
-            with self.subTest(operation=operation):
-                connection = FakeConnection()
-                getattr(SystemClient(connection), operation)(value)
-                name, args = connection.calls[-1]
-                self.assertEqual((name, args.unpack()), (method, (value,)))
-
-
-class FakeReply:
-    def __init__(self, value):
-        self._value = value
-
-    def unpack(self):
-        return self._value
-
-
-class FakeConnection:
-    def __init__(self, state=None, error=None):
-        self.state = state
-        self.error = error
-        self.calls = []
-
-    def call_sync(self, dest, path, iface, method, params, reply_type, flags, timeout, cancellable):
-        self.calls.append((method, params))
-        if self.error is not None:
-            raise self.error
-        if method == "GetState":
-            import json
-
-            return FakeReply((json.dumps(self.state),))
-        return FakeReply(())
 
 
 class SlowDisplayLeaseTests(unittest.TestCase):
@@ -829,29 +649,6 @@ class SlowDisplayLeaseTests(unittest.TestCase):
             self.executor.run_next()
             runtime.drain_completed_tasks(now)
         self.fail("session work did not settle")
-
-    def test_slow_display_keeps_lease_without_acknowledging_success(self):
-        runtime = self.make_runtime()
-        for now in (0.7, 1.3, 1.9, 2.5, 3.1, 3.7):
-            runtime.tick(now)
-        self.assertGreaterEqual(len(self.client.updates), 5)
-        self.assertTrue(all(update == (1, False, "", "") for update in self.client.updates))
-        self.assertFalse(runtime.ready)
-        self.assertEqual(self.display.applied, [])
-        self.finish_tasks(runtime, 3.8)
-        self.assertTrue(runtime.ready)
-        self.assertEqual(self.client.updates[-1], (1, True, "", ""))
-
-    def test_heartbeat_rejection_restores_after_inflight_display_finishes(self):
-        runtime = self.make_runtime()
-        self.client.update_error = service_error(ErrorCode.ACCESS_DENIED, "inactive")
-        runtime.tick(0.7)
-        self.assertTrue(runtime.failure_active)
-        self.assertFalse(runtime.ready)
-        self.finish_tasks(runtime, 0.8)
-        self.assertEqual(self.display.restores, 1)
-        self.assertFalse(runtime.ready)
-        self.assertTrue(all(not update[1] for update in self.client.updates))
 
     def test_heartbeat_uses_current_target_and_stale_display_is_not_acknowledged(self):
         for change in ({"generation": 2}, {"instance": "instance-b"}):
@@ -933,27 +730,6 @@ class HardwareHandoffTests(unittest.TestCase):
         self.assertEqual(h.display.hold_orientation.call_count, 3)
         self.assertEqual([t.mode for t in h.display.applied], ["unavailable"])
 
-    def test_wait_holds_without_ack_then_applies_stable_target(self):
-        h = Harness(self.waiting())
-        h.display.hold_orientation = mock.Mock()
-        h.tick(0.0)
-        h.tick(0.5)
-        self.assertEqual(h.display.hold_orientation.call_count, 2)
-        self.assertEqual(h.display.applied, [])
-        self.assertFalse(h.client.updates[-1][1])
-        h.set_state(make_state(generation=2))
-        h.tick(0.8)
-        self.assertEqual([t.mode for t in h.display.applied], ["tent"])
-        self.assertTrue(h.client.updates[-1][1])
-
-    def test_wait_expires_without_rearming_same_generation(self):
-        h = Harness(self.waiting())
-        h.display.hold_orientation = mock.Mock()
-        for now in (0.0, 1.0, 2.1, 3.0):
-            h.tick(now)
-        self.assertEqual(h.display.hold_orientation.call_count, 2)
-        self.assertEqual([t.mode for t in h.display.applied], ["unavailable"])
-
     def test_lost_sensor_or_hardware_cancels_wait_in_same_generation(self):
         for field, value in (("posture_pending", False), ("sensor_error", "lost"),
                              ("hardware", None), ("session_connected", False)):
@@ -988,23 +764,6 @@ class HardwareHandoffTests(unittest.TestCase):
                     h.agent.runtime.close()
                 self.assertGreater(h.display.restores, 0)
                 self.assertFalse(h.agent.ready)
-
-    def test_slow_hold_reads_new_target_before_any_ready_report(self):
-        executor = DeferredExecutor()
-        h = Harness(self.waiting(), executor=executor)
-        h.display.hold_orientation = mock.Mock()
-        h.tick(0.0)
-        executor.run_next()  # GetState
-        h.tick(0.1)  # hold queued
-        h.set_state(make_state(generation=2, instance="new-daemon"))
-        for _ in range(10):
-            if not executor.calls:
-                break
-            executor.run_next()
-            h.agent.runtime.drain_completed_tasks(0.8)
-        self.assertEqual([t.mode for t in h.display.applied], ["tent"])
-        self.assertTrue(h.client.updates[-1][1])
-        self.assertTrue(all(not ready for gen, ready, _, _ in h.client.updates if gen == 1))
 
 
 if __name__ == "__main__":

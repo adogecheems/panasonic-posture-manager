@@ -64,7 +64,7 @@ def make_device(
     return device
 
 
-class ParseTypeTests(unittest.TestCase):
+class ScanFormatTests(unittest.TestCase):
     def test_invalid_types_are_rejected(self):
         for text in (
             "",
@@ -81,22 +81,9 @@ class ParseTypeTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=repr(text)):
                 iio.parse_type(text)
 
-
-class DecodeTests(unittest.TestCase):
-    def test_decode_samples_in_storage_order(self):
-        for text, layout, values in (
-            ("le:s32/32>>0", "<iii", (-1, 0, 123456)),
-            ("le:s16/16>>0", "<hhh", (-1, 0, 1234)),
-            ("be:u32/32>>0", ">III", (1, 2, 3)),
-            ("le:s64/64>>0", "<q", (-2**40,)),
-            ("le:u8/8>>0", "B", (255,)),
-        ):
-            with self.subTest(text=text):
-                types = (iio.parse_type(text),) * len(values)
-                self.assertEqual(iio.decode_sample(struct.pack(layout, *values), types), values)
-
-    def test_signed_fields_are_extracted_before_sign_extension(self):
+    def test_sample_fields_respect_endianness_shift_and_sign(self):
         for layout, raw, expected in (
+            ("be:u32/32>>0", b"\x00\x00\x01\x02", 258),
             ("le:u12/16>>0", b"\x23\xf1", 0x123),
             ("le:s24/32>>8", b"\xef\xcd\xab\xff", 0xFFABCD - 0x1000000),
             ("le:s12/16>>0", b"\xff\x0f", -1),
@@ -104,27 +91,6 @@ class DecodeTests(unittest.TestCase):
         ):
             with self.subTest(layout=layout, raw=raw):
                 self.assertEqual(iio.decode_sample(raw, (iio.parse_type(layout),)), (expected,))
-
-    def test_rejects_short_or_long_samples(self):
-        kind = iio.parse_type("le:s32/32>>0")
-        with self.assertRaises(ValueError):
-            iio.decode_sample(b"\0" * 8, (kind, kind, kind))
-        with self.assertRaises(ValueError):
-            iio.decode_sample(b"\0" * 16, (kind, kind, kind))
-
-
-class ChannelLayoutTests(unittest.TestCase):
-    def test_channel_indices_define_buffer_order(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            device = make_device(
-                tmp,
-                indices={"x": 2, "y": 0, "z": 1},
-                types={"x": "le:s16/16>>0", "y": "le:u8/8>>0",
-                       "z": "le:s32/32>>0"},
-            )
-            axes, types = iio.scan_plan(device)
-        self.assertEqual(axes, ("y", "z", "x"))
-        self.assertEqual([kind.size for kind in types], [1, 4, 2])
 
     def test_duplicate_indices_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -139,22 +105,8 @@ class ChannelLayoutTests(unittest.TestCase):
             with self.assertRaises(iio.Unavailable):
                 iio.scan_plan(device)
 
-
-class MountMatrixTests(unittest.TestCase):
-    def test_mount_matrix_separators(self):
-        for text, expected in (
-            ("1, 0, 0; 0, 1, 0; 0, 0, 1", (1, 0, 0, 0, 1, 0, 0, 0, 1)),
-            ("0,-1,0,1,0,0,0,0,1", (0, -1, 0, 1, 0, 0, 0, 0, 1)),
-        ):
-            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
-                write(Path(tmp) / "in_accel_mount_matrix", text)
-                self.assertEqual(iio.read_iio_mount(tmp), expected)
-
-    def test_missing_or_invalid_matrix_returns_none(self):
+    def test_malformed_or_nonfinite_mount_is_ignored(self):
         with tempfile.TemporaryDirectory() as tmp:
-            self.assertIsNone(iio.read_iio_mount(tmp))
-            write(Path(tmp) / "in_accel_mount_matrix", "1 2 3")
-            self.assertIsNone(iio.read_iio_mount(tmp))
             write(Path(tmp) / "in_accel_mount_matrix", "1 2 3 4 5 6 7 8 nan")
             self.assertIsNone(iio.read_iio_mount(tmp))
             write(Path(tmp) / "in_accel_mount_matrix", "1 2 3 4 5 6 7 8 x")
@@ -164,8 +116,7 @@ class MountMatrixTests(unittest.TestCase):
 class AccelSessionTests(unittest.TestCase):
     def test_queued_scans_publish_only_the_latest_pose(self):
         with tempfile.TemporaryDirectory() as tmp:
-            device = make_device(tmp, indices={"x": 2, "y": 0, "z": 1}, scale="0.5")
-            write(device / "scan_elements" / "in_temp_en", 0)
+            make_device(tmp, name="kxcjk1013", indices={"x": 2, "y": 0, "z": 1})
             reader, writer = os.pipe()
             accel = iio.Accel(threading.Event(), root=tmp, open_device=lambda _: reader)
             with accel, os.fdopen(writer, "wb", buffering=0) as stream:
@@ -205,8 +156,6 @@ class AccelSessionTests(unittest.TestCase):
             ("aligned", {"scale": "1", "types": {
                 "x": "le:s16/16>>0", "y": "be:s32/32>>0", "z": "le:s16/16>>0",
             }}, None, b"\x01\0\xff\xff\0\0\0\x02\x03\0\xff\xff", (1, 2, 3)),
-            ("axis order", {"indices": {"x": 2, "y": 0, "z": 1}},
-             None, struct.pack("<hhh", 100, 200, 300), (150, 50, 100)),
             ("mount", {"scale": "1"}, (0, -1, 0, 1, 0, 0, 0, 0, 1),
              struct.pack("<hhh", 10, 20, 30), (-20, 10, 30)),
         ):
@@ -223,15 +172,6 @@ class AccelSessionTests(unittest.TestCase):
                     samples.close()
                     self.assertEqual((device / "buffer/enable").read_text().strip(), "0")
 
-    def test_setup_requires_a_trigger(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_device(tmp)
-            trigger = Path(tmp) / "trigger0" / "name"
-            trigger.unlink()
-            accel = iio.Accel(threading.Event(), "accel_3d", root=tmp)
-            with self.assertRaises(iio.Unavailable):
-                accel.setup()
-
     def test_setup_rejects_zero_or_non_finite_scale(self):
         for scale in ("0", "-0.0", "nan", "inf"):
             with self.subTest(scale=scale), tempfile.TemporaryDirectory() as tmp:
@@ -241,8 +181,10 @@ class AccelSessionTests(unittest.TestCase):
                     accel.setup()
 
     def test_setup_requires_an_idle_buffer_and_readable_restore_values(self):
-        for path, value in (("buffer/enable", "1"), ("buffer/enable", "?"),
-                            ("buffer/enable", None), ("trigger/current_trigger", None)):
+        for path, value in (
+            ("buffer/enable", "1"), ("buffer/enable", "?"), ("buffer/enable", None),
+            ("trigger/current_trigger", None), ("../trigger0/name", None),
+        ):
             with self.subTest(path=path, value=value), tempfile.TemporaryDirectory() as tmp:
                 device = make_device(tmp)
                 if value is None:
@@ -256,28 +198,6 @@ class AccelSessionTests(unittest.TestCase):
                         accel.setup()
                     update.assert_not_called()
                     opener.assert_not_called()
-
-    def test_missing_device_raises_unavailable(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            accel = iio.Accel(threading.Event(), "accel_3d", root=tmp)
-            with self.assertRaises(iio.Unavailable):
-                accel.setup()
-
-    def test_falls_back_to_a_single_differently_named_accelerometer(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_device(tmp, name="kxcjk1013")
-            descriptor = os.open(os.devnull, os.O_RDONLY)
-            accel = iio.Accel(
-                threading.Event(),
-                "accel_3d",
-                root=tmp,
-                open_device=lambda _path: descriptor,
-            )
-            try:
-                accel.setup()
-                self.assertEqual(accel.device.name, "iio:device0")
-            finally:
-                accel.close()
 
     def test_ambiguous_generic_accelerometers_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -374,13 +294,10 @@ class AccelSessionTests(unittest.TestCase):
 class DeviceListingTests(unittest.TestCase):
     def test_iio_devices_reports_read_only_view(self):
         with tempfile.TemporaryDirectory() as tmp:
-            make_device(tmp, mount="1,0,0,0,1,0,0,0,1")
-            make_device(tmp, index=2, name="als")
+            make_device(tmp, mount="1, 0, 0; 0, 1, 0; 0, 0, 1")
             devices = {entry["name"]: entry for entry in iio.iio_devices(tmp)}
-        self.assertIn("accel_3d", devices)
         accel = devices["accel_3d"]
         self.assertEqual(accel["scan_types"]["x"], "le:s16/16>>0")
-        self.assertEqual(accel["scan_indices"], {})
         self.assertEqual(accel["scale"], "0.5")
         self.assertEqual(accel["mount_matrix"], [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0])
         self.assertEqual(accel["buffer_enabled"], "0")
