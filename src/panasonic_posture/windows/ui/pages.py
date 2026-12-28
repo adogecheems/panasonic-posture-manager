@@ -513,18 +513,16 @@ class Settings(Page):
             self.update_failed()
 
     def update_checked(self, info):
-        self.update_checking = False
         status = (self._('Version {version} is available').format(version=info.latest)
                   if info.update_available else self._('Up to date'))
-        self.version_card.setContent(f'{APP_VERSION} · {status}')
-        self.update_button.setText(self._('Check for updates'))
-        self.update_button.setEnabled(True)
-        self._schedule_fit()
+        self._finish_update_check(status)
 
     def update_failed(self):
+        self._finish_update_check(self._('Unable to check for updates. Try again later.'))
+
+    def _finish_update_check(self, status):
         self.update_checking = False
-        status = self._('Unable to check for updates. Try again later.')
-        self.version_card.setContent(f'{APP_VERSION} · {status}')
+        self.version_card.setContent(f'{APP_VERSION} {status}')
         self.update_button.setText(self._('Check for updates'))
         self.update_button.setEnabled(True)
         self._schedule_fit()

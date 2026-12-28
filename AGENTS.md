@@ -43,7 +43,7 @@
 ## 4. Linux 运行边界
 
 - 系统服务以 root 身份持有系统 D-Bus 名，负责鉴权、姿态策略、租约、设备和状态发布。
-- 只有 C relay 打开 `/dev/input` 和 `/dev/uinput`。软件接管时可抓取内置键盘和触控板，并可只读观察唯一直接触摸屏的接触开始；禁止记录坐标或键盘内容。
+- 系统服务的 `SwitchReader` 只读打开候选物理开关节点，核对身份后查询 `SW_TABLET_MODE`。只有 C relay 抓取输入或打开 `/dev/uinput`。软件接管时可抓取内置键盘和触控板，并可只读观察唯一直接触摸屏的接触开始；禁止记录坐标或键盘内容。
 - 笔记本和物理平板在当前会话就绪、姿态已应用且传感器和物理开关正常时，可由独立的 `relay --touch-only` 只读观察唯一直接触摸屏。此模式不得抓取输入或折叠开关、发布平板状态或执行开关恢复。四种姿态均须由当前会话确认新触摸才能请求亮屏，挂起时释放。
 - 每个用户只运行一个会话适配器。它先取得 per-uid 总线名，再通过 `SessionUpdate` 上报准备状态并续租，通过显示事务处理旋转、方向锁和恢复。
 - 桌面锁定查询和通知在独立线程执行。通知更新合并到最新请求，桌面响应慢时续租和显示回执仍继续处理。
@@ -118,6 +118,7 @@ Python 路径以 `src/panasonic_posture/` 为起点，测试对应 `tests/test_*
 | --- | --- | --- |
 | 共享核心 | `model.py`、`contracts.py`、`policy.py`、`controller.py`、`presentation.py`、`calibration.py`、`mounting.py`、`machine_profile.py`、`tasks.py`、`product.py`、`localization.py`、`snapshot_codec.py`、`frontend/` | 不导入 `linux/` 或 `windows/`；平台入口负责提供身份、路径和 I/O |
 | 共享服务 | `service/{engine,callbacks,ports,hardware_monitor,settings_schema,settings_store}.py` | 只依赖共享端口和核心；不得导入 Linux D-Bus、设备、显示或界面适配 |
+| 共享存储 | `_storage.py` | 设置和恢复日志共用原子写入、目录同步和损坏文件隔离；各调用方负责路径、格式和错误处理 |
 | 共享会话 | `session/{runtime,ports,failures,transaction,journal_schema,journal_store}.py` | 由两个平台复用；不得导入 Linux 桌面适配或 Windows 实现 |
 | Linux 特权服务 | `linux/service/{access,actuator,application,daemon,sensor,sensor_sources,settings}.py` | 可依赖共享层和 Linux 契约，不得导入 Windows 包 |
 | Linux 硬件 | `linux/hardware/{iio,sysfs,probe,profile}.py` | Linux IIO、sysfs、DMI、profile 默认路径和设备探测；不得导入 Windows 包 |

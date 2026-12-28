@@ -111,8 +111,8 @@ def main() -> int:
                 return bool(value.unpack()[0])
 
             # 1. Wait for the daemon and validate the state schema.
-            wait_until(lambda: state(), 5.0, "daemon to acquire its bus name")
-            current = state()
+            current = wait_until(state, 5.0, "daemon to acquire its bus name")
+            assert current["profile"] == "integration", current
             assert current["version"] == STATE_VERSION, current
             assert "error_code" in current and "error_detail" in current, current
             assert "session_connected" in current, current
@@ -122,19 +122,10 @@ def main() -> int:
             # 2. Retry() (no arguments) is exposed for the UI retry button.
             call("Retry")
             assert state()["version"] == STATE_VERSION, state()
-            try:
-                call("CalibrateSensor")
-            except GLib.Error as error:
-                assert any(
-                    code in error.message
-                    for code in ("calibration-not-ready", "unsupported-model")
-                ), error.message
-            else:
-                wait_until(
-                    lambda: state()["sensor_calibrated"] is True,
-                    2.0,
-                    "calibration state",
-                )
+            # A settled laptop requires more fresh samples than calibration.
+            wait_until(lambda: state()["target"]["mode"] == "laptop", 3.0, "stable fixture")
+            call("CalibrateSensor")
+            wait_until(lambda: state()["sensor_calibrated"] is True, 2.0, "calibration state")
             call("ResetSensorCalibration")
             wait_until(
                 lambda: state()["sensor_calibrated"] is False,
@@ -142,23 +133,9 @@ def main() -> int:
                 "calibration reset",
             )
 
-            # 3. Manual mode selection (session-bus development backend).
-            #    On a non-Panasonic or folded machine the service correctly
-            #    refuses with a stable error code instead; both paths are valid
-            #    behaviour for this test.
-            try:
-                call("SetMode", GLib.Variant("(s)", ("stand",)))
-            except GLib.Error as error:
-                assert any(
-                    code in error.message
-                    for code in ("invalid-mode", "unsupported-model", "hardware-priority")
-                ), error.message
-            else:
-                wait_until(
-                    lambda: state()["manual"] == "stand",
-                    2.0,
-                    "SetMode stand to apply",
-                )
+            # 3. The fixture is supported and unfolded, so stand must succeed.
+            call("SetMode", GLib.Variant("(s)", ("stand",)))
+            wait_until(lambda: state()["manual"] == "stand", 2.0, "SetMode stand")
 
             # 4. Tent prompt preference is persisted to the private config.
             call("SetTentPrompt", GLib.Variant("(b)", (False,)))
@@ -183,10 +160,7 @@ def main() -> int:
             try:
                 call("SetMode", GLib.Variant("(s)", ("arbitrary-command",)))
             except GLib.Error as error:
-                assert any(
-                    code in error.message
-                    for code in ("invalid-mode", "unsupported-model")
-                ), error.message
+                assert "invalid-mode" in error.message, error.message
             else:
                 raise AssertionError("invalid mode accepted")
 

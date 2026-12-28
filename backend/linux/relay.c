@@ -619,49 +619,20 @@ static void handle_input_event(struct relay_state *relay) {
 }
 
 static int poll_events(struct relay_state *relay) {
-    struct pollfd fds[1 + 1 + 1 + PPM_INPUT_DEVICES];
-    nfds_t count = 0;
-    int stdin_index;
-    int monitor_index = -1;
-    int touch_index = -1;
-    int input_index[PPM_INPUT_DEVICES];
-    int ready;
-    int slot;
+    /* poll ignores negative descriptors, so absent devices keep their slots. */
+    enum { COMMAND, MONITOR, TOUCH, INPUTS, COUNT = INPUTS + PPM_INPUT_DEVICES };
+    struct pollfd fds[COUNT] = {
+        [COMMAND] = {.fd = STDIN_FILENO, .events = POLLIN},
+        [MONITOR] = {.fd = relay->monitor_fd, .events = POLLIN},
+        [TOUCH] = {.fd = relay->touch_fd, .events = POLLIN},
+    };
+    int slot, ready;
 
+    /* Only detect lost inputs. Never request keyboard or touchpad data. */
     for (slot = 0; slot < PPM_INPUT_DEVICES; slot++)
-        input_index[slot] = -1;
+        fds[INPUTS + slot].fd = relay->inputs.fds[slot];
 
-    stdin_index = (int)count;
-    fds[count].fd = STDIN_FILENO;
-    fds[count].events = POLLIN;
-    fds[count].revents = 0;
-    count++;
-
-    if (relay->monitor_fd >= 0) {
-        monitor_index = (int)count;
-        fds[count].fd = relay->monitor_fd;
-        fds[count].events = POLLIN;
-        fds[count].revents = 0;
-        count++;
-    }
-    if (relay->touch_fd >= 0) {
-        touch_index = (int)count;
-        fds[count].fd = relay->touch_fd;
-        fds[count].events = POLLIN;
-        fds[count].revents = 0;
-        count++;
-    }
-    for (slot = 0; slot < PPM_INPUT_DEVICES; slot++) {
-        if (relay->inputs.fds[slot] >= 0) {
-            input_index[slot] = (int)count;
-            fds[count].fd = relay->inputs.fds[slot];
-            fds[count].events = 0;
-            fds[count].revents = 0;
-            count++;
-        }
-    }
-
-    ready = poll(fds, count, RELAY_POLL_MILLISECONDS);
+    ready = poll(fds, COUNT, RELAY_POLL_MILLISECONDS);
     if (ready < 0) {
         if (errno == EINTR)
             return RELAY_EXIT_OK;
@@ -671,18 +642,18 @@ static int poll_events(struct relay_state *relay) {
     if (ready == 0)
         return RELAY_EXIT_OK;
 
-    if ((fds[stdin_index].revents & (POLLIN | POLLHUP | POLLERR)) != 0)
-        return handle_stdin(relay, fds[stdin_index].revents);
-    if (monitor_index >= 0 &&
-        (fds[monitor_index].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL)) != 0)
-        handle_monitor_event(relay, fds[monitor_index].revents);
+    if (fds[COMMAND].revents)
+        return handle_stdin(relay, fds[COMMAND].revents);
+    if (fds[MONITOR].revents)
+        handle_monitor_event(relay, fds[MONITOR].revents);
     for (slot = 0; slot < PPM_INPUT_DEVICES; slot++) {
-        if (input_index[slot] >= 0 &&
-            (fds[input_index[slot]].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
+        if (fds[INPUTS + slot].revents & (POLLERR | POLLHUP | POLLNVAL)) {
             handle_input_event(relay);
+            break; /* Both grabs have been released. */
+        }
     }
-    if (touch_index >= 0 && fds[touch_index].revents != 0)
-        handle_touch(relay, fds[touch_index].revents);
+    if (fds[TOUCH].revents)
+        handle_touch(relay, fds[TOUCH].revents);
     return RELAY_EXIT_OK;
 }
 
@@ -698,10 +669,6 @@ static int install_signal_handlers(void) {
     if (sigaction(SIGINT, &action, NULL) < 0 ||
         sigaction(SIGTERM, &action, NULL) < 0) {
         relay_log_errno("sigaction");
-        return -1;
-    }
-    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
-        relay_log_errno("signal SIGPIPE");
         return -1;
     }
     return 0;

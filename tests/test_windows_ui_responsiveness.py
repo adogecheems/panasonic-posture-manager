@@ -1,4 +1,5 @@
 """UI responsiveness tuning: idle refresh cadence and lazy page construction."""
+import os
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -157,102 +158,61 @@ class WakeWatchTests(unittest.TestCase):
     def test_watch_refreshes_on_publication_and_closes(self):
         from panasonic_posture.windows.ui.wake import WakeWatch
 
-        class FakeSignal:
-            def __init__(self):
-                self.slots = []
-
-            def connect(self, slot):
-                self.slots.append(slot)
-
-        class FakeNotifier:
-            def __init__(self, handle, parent):
-                del parent
-                self.handle = handle
-                self.activated = FakeSignal()
-                self.enabled = True
-                self.deleted = False
-
-            def setEnabled(self, enabled):
-                self.enabled = enabled
-
-            def deleteLater(self):
-                self.deleted = True
-
-        class FakeWake:
-            def __init__(self):
-                self.opened = False
-                self.closed = False
-                self.handle = 7
-
-            def open(self):
-                self.opened = True
-
-            def close(self):
-                self.closed = True
-
-        class FakeClient:
-            def __init__(self):
-                self.refreshes = 0
-
-            def refresh(self):
-                self.refreshes += 1
-
-        client = FakeClient()
-        wake = FakeWake()
-        watch = WakeWatch(client, wake=wake, notifier_factory=FakeNotifier)
-        self.assertTrue(wake.opened)
-        notifier = watch._notifier
-        notifier.activated.slots[0]()
-        self.assertEqual(client.refreshes, 1)
+        wake, notifier, client = Mock(handle=7), Mock(), Mock()
+        watch = WakeWatch(client, wake=wake, notifier_factory=Mock(return_value=notifier))
+        wake.open.assert_called_once_with()
+        callback, = notifier.activated.connect.call_args.args
+        callback()
+        client.refresh.assert_called_once_with()
         watch.close()
-        self.assertTrue(wake.closed)
-        self.assertTrue(notifier.deleted)
+        wake.close.assert_called_once_with()
+        notifier.setEnabled.assert_called_once_with(False)
+        notifier.deleteLater.assert_called_once_with()
 
     def test_unavailable_event_leaves_watch_inert(self):
         from panasonic_posture.windows.ui.wake import WakeWatch
 
-        class MissingWake:
-            def open(self):
-                raise OSError('event not found')
-
-            def close(self):
-                self.closed = True
-
-        class FakeClient:
-            def refresh(self):
-                raise AssertionError('inert watch must not refresh')
-
-        wake, notifier = MissingWake(), Mock()
-        watch = WakeWatch(FakeClient(), wake=wake, notifier_factory=notifier)
+        wake, notifier, client = Mock(), Mock(), Mock()
+        wake.open.side_effect = OSError('event not found')
+        watch = WakeWatch(client, wake=wake, notifier_factory=notifier)
         self.assertIsNone(watch._notifier)
         watch.close()
-        self.assertTrue(wake.closed)
+        wake.close.assert_called_once_with()
         notifier.assert_not_called()
+        client.refresh.assert_not_called()
 
     def test_real_notifier_receives_publication(self):
-        from PyQt6.QtCore import QEventLoop, QTimer
+        from PyQt6.QtCore import QEventLoop, QSocketNotifier, QTimer
         from panasonic_posture.windows.ipc.wake import WakeEvent
         from panasonic_posture.windows.ui.wake import WakeWatch
 
-        class FakeClient:
-            def __init__(self):
-                self.refreshes = 0
-
-            def refresh(self):
-                self.refreshes += 1
-
-        name = 'PanasonicPostureManager.Wake.UiTest'
-        publisher = WakeEvent(name=name)
-        publisher.create()
-        self.addCleanup(publisher.close)
-        client = FakeClient()
-        watch = WakeWatch(client, wake=WakeEvent(name=name))
-        self.addCleanup(watch.close)
-        publisher.publish()
         loop = QEventLoop()
+        client = Mock()
+        client.refresh.side_effect = loop.quit
+        if os.name == 'nt':
+            name = f'PanasonicPostureManager.Wake.UiTest.{os.getpid()}'
+            publisher = WakeEvent(name=name)
+            publisher.create()
+            self.addCleanup(publisher.close)
+            watch = WakeWatch(client, wake=WakeEvent(name=name))
+            self.addCleanup(watch.close)
+            publisher.publish()
+        else:
+            # Exercise the real Qt event loop with a private pipe where
+            # Windows event handles and QWinEventNotifier are unavailable.
+            reader, writer = os.pipe()
+            self.addCleanup(os.close, reader)
+            self.addCleanup(os.close, writer)
+
+            def make_notifier(handle, parent):
+                return QSocketNotifier(int(handle), QSocketNotifier.Type.Read, parent)
+
+            watch = WakeWatch(client, wake=Mock(handle=reader), notifier_factory=make_notifier)
+            self.addCleanup(watch.close)
+            os.write(writer, b'1')
         QTimer.singleShot(3000, loop.quit)
         loop.exec()
-        self.assertEqual(client.refreshes, 1)
+        client.refresh.assert_called_once_with()
 
 
 if __name__ == '__main__':

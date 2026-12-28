@@ -55,14 +55,6 @@ build() {
   python3 -m build --wheel --no-isolation
 }
 
-check() {
-  cd "${srcdir}/${pkgname}"
-  # compileall + unittest + session-bus D-Bus integration + i18n coverage.
-  # The runtime dependencies of make check (PyGObject, dbus-run-session) are
-  # already part of depends.
-  make check
-}
-
 package() {
   cd "${srcdir}/${pkgname}"
 

@@ -12,11 +12,14 @@ class MemoryJournal:
     def __init__(self):
         self.document = None
         self.reject_laptop_baseline = False
+        self.unwritable = False
 
     def load(self):
         return None if self.document is None else self.document.copy()
 
     def save(self, document):
+        if self.unwritable:
+            raise OSError("journal unavailable")
         if self.reject_laptop_baseline and document["original_transform"] == 0:
             raise OSError("journal write failed")
         self.document = document.copy()
@@ -53,6 +56,28 @@ class LaptopRecoveryTests(unittest.TestCase):
         journal = MemoryJournal()
         display = Display(DisplayState(("panel",), transform, locked, True), journal)
         return display, journal
+
+    def test_failed_initial_save_never_claims_ownership(self):
+        for mode in ("tent", "hardware", "hold"):
+            with self.subTest(mode=mode):
+                display, journal = self.make()
+                before = display.state
+                journal.unwritable = True
+                with self.assertRaises(OSError):
+                    if mode == "hold":
+                        display.hold_orientation()
+                    else:
+                        display.apply(Target(mode=mode))
+                self.assertEqual(display.state, before)
+                self.assertIsNone(display.owned)
+                self.assertIsNone(journal.load())
+
+                # A retry must capture the user's current direction.
+                journal.unwritable = False
+                display.state = replace(before, transform=1)
+                display.apply(Target(mode="stand"))
+                display.restore()
+                self.assertEqual(display.state.transform, 1)
 
     def test_hardware_handoff_never_unlocks_a_replacement_panel(self):
         display, journal = self.make()

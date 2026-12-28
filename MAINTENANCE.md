@@ -247,7 +247,7 @@ Linux 默认使用会话语言，开发时可在启动命令前加 `LANGUAGE=ja`
 
 ### 测试
 
-**先隔离真实设备。** Linux 完整检查包含 `check-dbus`。临时会话总线只隔离消息，仍可探测宿主硬件。请以普通用户在屏蔽真实 `/sys` 和设备节点的环境中运行完整检查。
+**先隔离真实设备。** Linux 完整检查包含 `check-dbus`。两项集成测试都通过 `session_daemon.py` 注入模拟机型、传感器、物理开关和执行器。临时会话总线只隔离消息。为避免测试代码变更时触及宿主硬件，请以普通用户在屏蔽真实 `/sys` 和设备节点的环境中运行完整检查。
 
 ```sh
 make WERROR=1 check
@@ -291,7 +291,7 @@ bwrap --ro-bind / / --tmpfs /sys --dev /dev --proc /proc \
 | Windows MSI（正式） | `python packaging\windows\scripts\build_msi.py --dependencies build\windows-dependencies --culture all` | `dist/windows/` 下三个带语言标识的 MSI |
 | Windows MSI（安装测试） | `python packaging\windows\scripts\build_msi.py --dependencies build\windows-dependencies --test-build` | `dist/windows/` 下带 `build<N>` 的 MSI，默认简体中文 |
 
-Linux 的 Deb 构建会重新编译 relay 和翻译文件，在临时目录中构建 wheel，保留仓库中已有的其他构建产物。RPM 从 `HEAD` 创建源码归档，要求工作树干净。Arch 的默认配方从版本标签获取源码，并在打包前运行完整检查。请在隔离环境中构建。
+Linux 的 Deb 构建会重新编译 relay 和翻译文件，在临时目录中构建 wheel，保留仓库中已有的其他构建产物。RPM 从 `HEAD` 创建源码归档，要求工作树干净。Arch 的默认配方从版本标签获取源码，AUR 构建不再运行 `make check`。发布工作流独立执行完整测试和包验收。请在隔离环境中构建。
 
 Windows 正式构建生成 `zh-CN`、`en-US` 和 `ja-JP` 三个 MSI，每份都包含三种应用界面语言。每次安装测试使用新的 `--test-build` 编号。自动编号取输出目录中同版本已用的最大编号加一，请保留已有测试包。也可显式指定新编号，例如 `--test-build 7`。换回相同基础版本的正式包前，请先卸载测试版。
 

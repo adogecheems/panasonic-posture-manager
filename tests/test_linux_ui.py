@@ -6,8 +6,8 @@ from tests._test_support import require_linux
 
 require_linux()
 
+from panasonic_posture.frontend.state import displayed_pose
 from panasonic_posture.linux.ui.service import parse_state
-from panasonic_posture.linux.ui.posture import displayed_pose
 
 
 class StateTests(unittest.TestCase):

@@ -175,6 +175,8 @@ def stop_control():
     return future
 client.stop_control = stop_control
 resident = ResidentTray(window, tray_factory=FakeTray)
+window.hide()
+client.scenario('prompt')
 resident.quit()
 assert not client._stopped and not resident.quitting
 pending[-1].set_result(False)
@@ -187,6 +189,8 @@ assert resident.quit_action.isEnabled() and not resident.quitting
 assert resident.tray.messages[-1][:2] == (
     'Could not quit the app', 'The app is still running. Wait a moment and try quitting again.'
 )
+resident.tray.messageClicked.emit()
+assert window.isVisible() and client.state['manual'] == 'auto'
 resident.quit()
 pending[-1].set_result(True)
 assert client._stopped and resident.quitting
@@ -426,17 +430,17 @@ assert isinstance(window.settings.calibrate_button, PrimaryPushButton)
 window.settings.update_button.click()
 assert checker.calls == 1
 assert window.settings.version_card.contentLabel.text() == (
-    f'{APP_VERSION} · Version {latest_version} is available'
+    f'{APP_VERSION} Version {latest_version} is available'
 )
 checker.failed.emit()
 assert window.settings.version_card.contentLabel.text() == (
-    f'{APP_VERSION} · Unable to check for updates. Try again later.'
+    f'{APP_VERSION} Unable to check for updates. Try again later.'
 )
 checker.check = lambda: False
 window.settings.update_button.click()
 assert window.settings.update_button.isEnabled()
 assert window.settings.version_card.contentLabel.text() == (
-    f'{APP_VERSION} · Unable to check for updates. Try again later.'
+    f'{APP_VERSION} Unable to check for updates. Try again later.'
 )
 window.close()
 assert checker.closed
@@ -632,6 +636,12 @@ client.refresh()
 assert len(resident.tray.messages) == 2
 assert client.state['pending_notification'] == epoch + 1
 window.hide()
+client.state['pending_notification'] = None
+client.refresh()
+assert resident.notice is not None
+client.state['pending_notification'] = epoch + 1
+client.refresh()
+assert len(resident.tray.messages) == 2
 resident.tray.messageClicked.emit()
 QTest.qWait(450)
 assert not window.isVisible()
@@ -647,13 +657,13 @@ banners = []
 class Banner:
     def __init__(self, click, fail):
         self.click, self.fail = click, fail
-        self.closed = False
+        self.closed = 0
         banners.append(self)
     def show(self, title, body):
         self.text = title, body
         return True
     def close(self):
-        self.closed = True
+        self.closed += 1
 
 resident = NativeResident(window, tray_factory=FakeTray, toast_factory=Banner)
 window.hide()
@@ -675,47 +685,18 @@ second.fail(second)
 QTest.qWait(50)
 assert second.closed and len(resident.tray.messages) == 1
 assert resident.tray.messages[0][:2] == first.text
-resident.quit()
-QTest.qWait(50)
-''')
-
-    def test_high_toast_click_uses_existing_confirmation_without_opening(self):
-        self.run_resident('''
-from unittest.mock import Mock
-banner = Mock()
-resident = NativeResident(window, tray_factory=FakeTray, toast_factory=lambda *_: banner)
-window.hide()
-client.scenario('prompt')
-resident._toast_clicked.emit(banner)
+client.state['pending_notification'] += 1
+client.refresh()
+current = banners[-1]
+current.click(current)
 QTest.qWait(450)
 assert client.state['manual'] == 'tent' and not window.isVisible()
-banner.close.assert_called_once()
+assert current.closed == 1
 resident.quit()
 QTest.qWait(50)
 ''')
 
-    def test_one_notice_click_switches_without_opening_or_confirming_twice(self):
-        self.run_resident('''
-resident = ResidentTray(window, tray_factory=FakeTray)
-window.hide()
-client.scenario('prompt')
-events = []
-resident.show_window = lambda: events.append('show')
-window.home.confirm = lambda: events.append('confirm')
-resident.tray.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
-resident.tray.messageClicked.emit()
-assert events == ['confirm']
-assert resident.notice is None
-assert not window.isVisible()
-QTest.qWait(800)
-resident.tray.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
-QTest.qWait(250)
-assert events == ['confirm', 'show']
-resident.quit()
-QTest.qWait(50)
-''')
-
-    def test_tray_icon_opens_the_window_without_confirming_an_available_notice(self):
+    def test_tray_clicks_only_confirm_an_idle_current_notice_once(self):
         self.run_resident('''
 resident = ResidentTray(window, tray_factory=FakeTray)
 window.hide()
@@ -729,41 +710,21 @@ assert events == ['show']
 assert resident.notice is not None
 assert client.state['manual'] == 'auto'
 assert client.state['pending_notification'] is not None
-resident.quit()
-QTest.qWait(50)
-''')
-
-    def test_notice_click_opens_the_window_while_another_action_is_busy(self):
-        self.run_resident('''
-resident = ResidentTray(window, tray_factory=FakeTray)
-window.hide()
-client.scenario('prompt')
-events = []
-resident.show_window = lambda: events.append('show')
-window.home.confirm = lambda: events.append('confirm')
 window.home.actions.busy = 'retry'
 resident.tray.messageClicked.emit()
-assert events == ['show']
+assert events == ['show', 'show']
 assert resident.notice is not None
-resident.quit()
-QTest.qWait(50)
-''')
-
-    def test_notice_click_survives_a_temporary_confirmability_gap(self):
-        self.run_resident('''
-resident = ResidentTray(window, tray_factory=FakeTray)
-window.hide()
-client.scenario('prompt')
-epoch = client.state['pending_notification']
-client.state['pending_notification'] = None
-client.refresh()
-assert resident.notice is not None
-client.state['pending_notification'] = epoch
-client.refresh()
+window.home.actions.busy = None
+resident._notice_click_until = 0
+resident.tray.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
 resident.tray.messageClicked.emit()
-QTest.qWait(450)
+assert events == ['show', 'show', 'confirm']
+assert resident.notice is None
 assert not window.isVisible()
-assert client.state['manual'] == 'tent'
+QTest.qWait(800)
+resident.tray.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
+QTest.qWait(250)
+assert events == ['show', 'show', 'confirm', 'show']
 resident.quit()
 QTest.qWait(50)
 ''')
@@ -771,46 +732,14 @@ QTest.qWait(50)
     def test_lazy_resident_confirms_a_notice_before_loading_the_window(self):
         self.run_resident('''
 from concurrent.futures import Future
-from copy import deepcopy
-from panasonic_posture.windows.ui.app import Window
+from unittest.mock import Mock, call
+from windows_ui_fixture import result
 
-class LazyClient:
-    def __init__(self):
-        self.started = self.stopped = self.polls = 0
-        self.confirmations = []
-        self.fail_confirmation = False
-        self.on_state = self.on_unavailable = None
-    def start(self, on_state, on_unavailable):
-        self.started += 1
-        self.on_state, self.on_unavailable = on_state, on_unavailable
-    def poll(self):
-        self.polls += 1
-    def refresh(self):
-        self.polls += 1
-    def stop(self):
-        self.stopped += 1
-    def confirm_prompt(self, prompt, epoch):
-        self.confirmations.append((prompt, epoch))
-        future = Future()
-        if self.fail_confirmation:
-            future.set_exception(RuntimeError('confirmation failed'))
-        else:
-            future.set_result(None)
-        return future
-
-state = deepcopy(client.state)
-state.update(
-    instance='lazy-instance',
-    pending_notification=7,
-    pending_prompt='tent',
-    pose='tent',
-    supported=True,
-    session_connected=True,
-    error_code=None,
-    hardware=False,
-    applied={'mode': 'laptop'},
-)
-client = LazyClient()
+client = SyntheticClient(QTimer.singleShot)
+client.start = Mock(wraps=client.start)
+client.poll = Mock()
+first, latest = Future(), Future()
+client.confirm_prompt = Mock(side_effect=[result(), first, latest])
 made = []
 def factory():
     made.append(Window(client=client, language='en', start_client=False))
@@ -819,34 +748,41 @@ def factory():
 resident = ResidentTray(None, window_factory=factory, client=client,
                        tray_factory=FakeTray, language='en')
 assert resident.enabled and resident.tray.visible
-assert client.started == 1 and made == []
-client.on_state(state)
+client.start.assert_called_once()
+assert made == []
+client.state.update(pending_notification=7, pending_prompt='tent', pose='tent')
+client.refresh()
 assert len(resident.tray.messages) == 1
 resident.open_notice()
-assert client.confirmations == [('tent', 7)]
+client.confirm_prompt.assert_called_once_with('tent', 7)
 assert resident.notice is None and made == []
-state['pending_notification'] = 8
-state['pending_prompt'] = 'stand'
-state['pose'] = 'stand'
-client.fail_confirmation = True
-client.on_state(state)
+client.state.update(pending_notification=8, pending_prompt='stand', pose='stand')
+client.refresh()
 assert resident.tray.messages[-1][:2] == (
     'Switch to stand mode?', 'Tap to keep the screen in landscape.'
 )
-resident._notice_click_until = 0
 resident.open_notice()
-assert client.confirmations == [('tent', 7), ('stand', 8)]
-assert resident.notice is not None
+client.state.update(pending_notification=9, pending_prompt='tent', pose='tent')
+client.refresh()
+resident.open_notice()
+assert client.confirm_prompt.call_args_list == [call('tent', 7), call('stand', 8), call('tent', 9)]
+first.set_exception(RuntimeError('obsolete confirmation failed'))
+assert resident.notice is None and len(resident.tray.messages) == 3
+latest.set_exception(RuntimeError('confirmation failed'))
+assert resident.notice == (client.state['instance'], 9, 'tent')
 assert resident.tray.messages[-1][:2] == (
     'Could not confirm the mode change', 'Open the app and check the Current posture page.'
 )
 assert made == []
-resident.show_window()
-assert len(made) == 1 and resident.window._last_state == state
-assert client.started == 1 and not resident.timer.isActive()
+resident._notice_click_until = 0
+resident.tray.messageClicked.emit()
+assert client.confirm_prompt.call_count == 3
+assert len(made) == 1 and resident.window._last_state == client.state
+client.start.assert_called_once()
+assert not resident.timer.isActive()
 resident.quit()
 QTest.qWait(50)
-assert client.stopped >= 1
+assert client._stopped
 ''')
 
     def test_startup_ui_reads_back_and_reverts_failures_without_requiring_backend(self):

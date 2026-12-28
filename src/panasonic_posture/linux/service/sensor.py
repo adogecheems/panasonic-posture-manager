@@ -54,12 +54,20 @@ class _IioTrial:
         self.done = threading.Event()
         self.cancel = threading.Event()
         self.source: SampleSource | None = None
-        self.error: Any = None
+        self.error: Exception | None = None
 
 
 def linux_sample_clock() -> float:
     """Timestamp Linux samples even across a suspend interval."""
     return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def _read_sample(source: SampleSource) -> tuple[float, float, float] | None:
+    """Only usable samples count toward a handover or reset the read timeout."""
+    vector = source.read()
+    if vector is not None and (len(vector) != 3 or not all(map(math.isfinite, vector))):
+        raise SourceUnavailable(f"invalid sample {vector!r}")
+    return vector
 
 
 class SensorManager:
@@ -175,22 +183,13 @@ class SensorManager:
     def _stopped(self) -> bool:
         return self._stop.is_set() or self._external_stop.is_set()
 
-    def _priority(self) -> tuple[str, str]:
-        iio = str(SensorSource.IIO)
-        sysfs = str(SensorSource.SYSFS)
-        return (sysfs, iio) if self.prefer_shared else (iio, sysfs)
-
     def _acquire_loop(self) -> None:
         self._log.info("accelerometer acquisition started (managed)")
-        iio = str(SensorSource.IIO)
-        sysfs = str(SensorSource.SYSFS)
+        iio, sysfs = SensorSource.IIO, SensorSource.SYSFS
         while not self._stopped():
-            order = self._priority()
-            if order[0] == iio and self._monotonic() < self._iio_retry_at:
-                # After a failed handover, resume sysfs before probing again.
-                # Keep IIO as the fallback if sysfs also fails: backoff must
-                # not strand us without samples when one source still works.
-                order = (sysfs, iio)
+            # During backoff IIO is still the fallback if sysfs also fails.
+            sysfs_first = self.prefer_shared or self._monotonic() < self._iio_retry_at
+            order = (sysfs, iio) if sysfs_first else (iio, sysfs)
             for kind in order:
                 if self._stopped():
                     return
@@ -219,18 +218,25 @@ class SensorManager:
                 self._wake.clear()
         self._log.info("accelerometer acquisition stopped")
 
-    def _make_source(self, kind: str) -> SampleSource:
-        if kind == str(SensorSource.IIO):
+    def _make_source(self, kind: SensorSource) -> SampleSource:
+        if kind == SensorSource.IIO:
             if self._iio_factory is not None:
                 return self._iio_factory()
-            from ..hardware.iio import Accel  # T3 module, imported lazily
+            from ..hardware.iio import Accel
 
-            name = getattr(self._profile, "accel_name", None) or None
+            name = getattr(self._profile, "accel_name", None)
             mount = getattr(self._profile, "mount_matrix", None)
             return IioSampleSource(Accel(self._external_stop, name, mount))
         if self._sysfs_factory is not None:
             return self._sysfs_factory()
         return SysfsSampleSource(self._profile)
+
+    def _close_source(self, source: SampleSource | None) -> None:
+        if source is not None:
+            try:
+                source.close()
+            except Exception:  # noqa: BLE001 - cleanup must not mask failure
+                self._log.debug("cannot close sensor source", exc_info=True)
 
     # -- shadow IIO trial -------------------------------------------------
 
@@ -250,22 +256,16 @@ class SensorManager:
     def _run_iio_trial(self, trial: _IioTrial) -> None:
         source: SampleSource | None = None
         latest: tuple[float, float, float] | None = None
-        sample_count = 0
         first_sample_at: float | None = None
-        latest_sample_at: float | None = None
         try:
-            source = self._make_source(str(SensorSource.IIO))
+            source = self._make_source(SensorSource.IIO)
             source.open()
             deadline = self._monotonic() + IIO_TRIAL_SECONDS
             while not self._stopped() and not trial.cancel.is_set():
                 if self._monotonic() >= deadline:
                     break
                 read_started = self._monotonic()
-                try:
-                    vector = source.read()
-                except Exception as error:  # noqa: BLE001 - trial failure is safe
-                    trial.error = error
-                    break
+                vector = _read_sample(source)
                 if vector is None:
                     timeout = SENSOR_MIN_READ_INTERVAL_SECONDS - (
                         self._monotonic() - read_started
@@ -276,29 +276,13 @@ class SensorManager:
                 sample_at = self._monotonic()
                 if first_sample_at is None:
                     first_sample_at = sample_at
-                latest_sample_at = sample_at
-                latest = vector
-                sample_count += 1
+                elif sample_at - first_sample_at >= IIO_TRIAL_SECONDS / 2:
+                    latest = vector
 
-            # A single sample is not evidence of a usable IIO stream.  This
-            # firmware can deliver one frame and then go silent for seconds;
-            # handing over on that frame stops the healthy sysfs fallback and
-            # leaves the posture policy without samples long enough to release
-            # the software tablet takeover.  Require a sustained probation
-            # window before publishing anything from the trial.
-            healthy = (
-                trial.error is None
-                and sample_count >= 2
-                and first_sample_at is not None
-                and latest_sample_at is not None
-                and latest_sample_at - first_sample_at >= IIO_TRIAL_SECONDS / 2
-            )
-            if not healthy:
-                if trial.error is None:
-                    trial.error = SourceUnavailable(
-                        "no sustained sample stream within trial window"
-                    )
-                return
+            # Some firmware delivers one frame and goes silent. Keep sysfs
+            # active until a later sample proves that the stream is sustained.
+            if latest is None:
+                raise SourceUnavailable("no sustained sample stream within trial window")
 
             # Publish and hand over under the trial lock.  Cancellation must
             # either win before this point (so no stale IIO sample is published)
@@ -306,24 +290,13 @@ class SensorManager:
             with self._trial_lock:
                 if self._trial is not trial or trial.cancel.is_set():
                     return
-                # This is the only cross-thread reader; _publish takes the
-                # reading lock itself.
-                if latest is None:  # pragma: no cover - defensive invariant
-                    trial.error = SourceUnavailable(
-                        "healthy trial did not retain a sample"
-                    )
-                    return
-                self._publish(str(SensorSource.IIO), latest)
+                self._publish(SensorSource.IIO, latest)
                 trial.source = source
                 source = None  # ownership passed to the manager thread
         except Exception as error:  # noqa: BLE001 - trials never raise out
             trial.error = error
         finally:
-            if source is not None:
-                try:
-                    source.close()
-                except Exception:  # noqa: BLE001 - cleanup must not mask failure
-                    self._log.debug("cannot close IIO trial source", exc_info=True)
+            self._close_source(source)
             # Keep the completed trial reachable until the manager thread
             # consumes it.  Clearing _trial here loses both a successful
             # handover and a failed trial's retry backoff; the manager then
@@ -332,7 +305,6 @@ class SensorManager:
             trial.done.set()
 
     def _cancel_trial(self) -> None:
-        source: SampleSource | None = None
         with self._trial_lock:
             trial = self._trial
             if trial is None:
@@ -344,13 +316,8 @@ class SensorManager:
             # thread no longer uses it, so the cancelling thread owns closing
             # it.  Before the handover the trial still owns its source and
             # closes it in _run_iio_trial().
-            if trial.source is not None:
-                source, trial.source = trial.source, None
-        if source is not None:
-            try:
-                source.close()
-            except Exception:  # noqa: BLE001 - cleanup must not mask failure
-                self._log.debug("cannot close cancelled IIO source", exc_info=True)
+            source, trial.source = trial.source, None
+        self._close_source(source)
 
     def _poll_shadow_trial(self) -> SampleSource | None:
         """Start/poll the shadow IIO trial while sysfs keeps running."""
@@ -399,7 +366,7 @@ class SensorManager:
 
     def _run_source(
         self,
-        kind: str,
+        kind: SensorSource,
         *,
         source: SampleSource | None = None,
         shadow_iio: bool = False,
@@ -411,7 +378,8 @@ class SensorManager:
             except Exception as error:  # noqa: BLE001 - any failure means fallback
                 self._record_error(kind, error)
                 return "failed", None
-        self._set_source(kind)
+        with self._lock:
+            self._source = kind
         last_sample = self._monotonic()
         try:
             while True:
@@ -426,7 +394,7 @@ class SensorManager:
                         return "switch", switched
                 read_started = self._monotonic()
                 try:
-                    vector = source.read()
+                    vector = _read_sample(source)
                 except Exception as error:  # noqa: BLE001 - source failed, fall back
                     self._record_error(kind, error)
                     return "failed", None
@@ -443,34 +411,17 @@ class SensorManager:
         finally:
             if shadow_iio:
                 self._cancel_trial()
-            try:
-                source.close()
-            except Exception:  # noqa: BLE001 - cleanup must not mask failure
-                self._log.debug("cannot close sensor source", exc_info=True)
+            self._close_source(source)
 
-    def _publish(self, kind: str, vector: Any) -> None:
-        try:
-            values = tuple(float(value) for value in vector)
-        except (TypeError, ValueError):
-            self._record_error(kind, f"invalid sample {vector!r}")
-            return
-        if len(values) != 3 or not all(math.isfinite(value) for value in values):
-            self._record_error(kind, f"invalid sample {values!r}")
-            return
+    def _publish(self, kind: SensorSource, vector: tuple[float, float, float]) -> None:
         stamp = self._bootclock()
         with self._lock:
-            self._reading = SensorReading(
-                vector=values, stamp=stamp, source=SensorSource(kind)
-            )
-            self._source = SensorSource(kind)
+            self._reading = SensorReading(vector=vector, stamp=stamp, source=kind)
+            self._source = kind
             had_error = self._error is not None
             self._error = None
         if had_error:
             self._log.info("accelerometer %s source recovered", kind)
-
-    def _set_source(self, kind: str) -> None:
-        with self._lock:
-            self._source = SensorSource(kind)
 
     def _record_error(self, kind: str, error: Any) -> None:
         text = f"{kind}: {error}"[:200]

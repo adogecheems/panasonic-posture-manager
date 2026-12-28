@@ -16,7 +16,6 @@ import fnmatch
 import json
 import logging
 from dataclasses import dataclass
-from enum import Enum
 from pathlib import Path
 from typing import Iterable, Sequence
 
@@ -31,17 +30,6 @@ _LOG = logging.getLogger(__name__)
 
 PROFILE_VERSION = 1
 DEFAULT_ACCEL_NAME = "accel_3d"
-
-
-class _Match(Enum):
-    INVALID = 0
-    EMPTY = 1
-    NO = 2
-    YES = 3
-
-
-class _InvalidProfile(ValueError):
-    """A profile file is present but does not follow the schema."""
 
 
 @dataclass(frozen=True)
@@ -72,12 +60,12 @@ def _optional_name(data: dict, key: str) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
-        raise _InvalidProfile(f"{key!r} must be a string or null")
+        raise ValueError(f"{key!r} must be a string or null")
     name = value.strip()
     if any(ord(character) < 0x20 or ord(character) == 0x7F for character in name):
         # NUL/control characters cannot be passed to execve/Popen and would
         # only show up as an opaque ValueError in the privileged executor.
-        raise _InvalidProfile(f"{key!r} contains control characters")
+        raise ValueError(f"{key!r} contains control characters")
     return name or None
 
 
@@ -85,7 +73,7 @@ def _parse_support_tier(value: object) -> str:
     if value is None:
         return "compatible"
     if not isinstance(value, str) or value not in SUPPORT_TIERS:
-        raise _InvalidProfile(
+        raise ValueError(
             "support_tier must be one of " + ", ".join(SUPPORT_TIERS)
         )
     return value
@@ -96,38 +84,36 @@ def _parse_product_globs(value: object) -> tuple[str, ...]:
         return ()
     items = [value] if isinstance(value, str) else value
     if not isinstance(items, (list, tuple)):
-        raise _InvalidProfile("match.product_glob must be a string or list of strings")
+        raise ValueError("match.product_glob must be a string or list of strings")
     patterns: list[str] = []
     for item in items:
         if not isinstance(item, str):
-            raise _InvalidProfile("match.product_glob entries must be strings")
+            raise ValueError("match.product_glob entries must be strings")
         pattern = item.strip()
         if not pattern:
-            raise _InvalidProfile("match.product_glob entries must not be empty")
+            raise ValueError("match.product_glob entries must not be empty")
         if any(ord(character) < 0x20 or ord(character) == 0x7F for character in pattern):
-            raise _InvalidProfile("match.product_glob contains control characters")
+            raise ValueError("match.product_glob contains control characters")
         patterns.append(pattern.casefold())
     return tuple(patterns)
 
 
-def _match_profile(match: object, vendor: str, product: str) -> _Match:
-    """Classify the profile ``match`` block against the current DMI values."""
-    if match is None:
-        return _Match.EMPTY
+def _match_profile(match: object, vendor: str, product: str) -> bool:
+    """An empty filter must never shadow a later, more specific profile."""
     if isinstance(match, str):
-        if not match.strip():
-            return _Match.EMPTY
-        return _Match.YES if match.strip() == product else _Match.NO
+        match = {"product": match}
+    if match is None:
+        match = {}
     if not isinstance(match, dict):
-        raise _InvalidProfile("match must be an object or a product string")
+        raise ValueError("match must be an object or a product string")
 
     vendor_filter = match.get("vendor")
     product_filter = match.get("product")
     product_globs = _parse_product_globs(match.get("product_glob"))
     if vendor_filter is not None and not isinstance(vendor_filter, str):
-        raise _InvalidProfile("match.vendor must be a string")
+        raise ValueError("match.vendor must be a string")
     if product_filter is not None and not isinstance(product_filter, str):
-        raise _InvalidProfile("match.product must be a string")
+        raise ValueError("match.product must be a string")
     for key in match:
         if key not in ("vendor", "product", "product_glob"):
             _LOG.debug("ignoring unknown profile match key %r", key)
@@ -135,16 +121,16 @@ def _match_profile(match: object, vendor: str, product: str) -> _Match:
     vendor_filter = (vendor_filter or "").strip() or None
     product_filter = (product_filter or "").strip() or None
     if vendor_filter is None and product_filter is None and not product_globs:
-        return _Match.EMPTY
+        raise ValueError("empty match; it matches no machine")
     if vendor_filter is not None and vendor_filter != vendor:
-        return _Match.NO
+        return False
     if product_filter is not None and product_filter != product:
-        return _Match.NO
+        return False
     if product_globs and not any(
         fnmatch.fnmatchcase(product.casefold(), pattern) for pattern in product_globs
     ):
-        return _Match.NO
-    return _Match.YES
+        return False
+    return True
 
 
 def _parse_profile(
@@ -180,18 +166,7 @@ def _parse_profile(
         return None
 
     try:
-        match = _match_profile(data.get("match"), vendor, product)
-        if match is _Match.INVALID:
-            raise _InvalidProfile("invalid match")
-        if match is _Match.EMPTY:
-            # Explicitly documented semantics: an empty match matches *no*
-            # machine.  This prevents a broad/blank profile from shadowing the
-            # built-in profiles or the generic fallback.
-            log.warning(
-                "profile %s has an empty match; it matches no machine", path
-            )
-            return None
-        if match is _Match.NO:
+        if not _match_profile(data.get("match"), vendor, product):
             return None
 
         return Profile(
@@ -205,7 +180,7 @@ def _parse_profile(
             mount_matrix=parse_mount_matrix(data.get("mount_matrix")),
             support_tier=_parse_support_tier(data.get("support_tier")),
         )
-    except ValueError as exc:  # includes _InvalidProfile and mount errors
+    except ValueError as exc:
         log.warning("skipping profile %s: %s", path, exc)
         return None
 
@@ -241,7 +216,7 @@ def load_profile(
 
     for directory in _as_directories(dirs):
         try:
-            candidates = sorted(Path(directory).glob("*.json"))
+            candidates = sorted(directory.glob("*.json"))
         except OSError as exc:
             _LOG.debug("cannot scan profile directory %s: %s", directory, exc)
             continue

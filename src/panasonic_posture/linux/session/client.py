@@ -8,16 +8,14 @@ embedded in the D-Bus error message, so callers never have to parse
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
 import logging
+from collections.abc import Callable
 
 from gi.repository import Gio, GLib
 
-from ..contracts import protocol
-from ..contracts import state_codec
+from ...model import StateSnapshot
 from ...session.failures import ErrorCode, ServiceError, describe_error
-
+from ..contracts import protocol, state_codec
 from .dbus_errors import service_error
 
 log = logging.getLogger(__name__)
@@ -81,7 +79,7 @@ class SystemClient:
                 log.debug("D-Bus call %s failed: %s: %s", method, name, detail)
             raise service_error(code, detail or None, name=name) from error
 
-    def get_state(self) -> model.StateSnapshot:
+    def get_state(self) -> StateSnapshot:
         """Return the validated, strictly typed state snapshot."""
 
         reply = self._call("GetState")

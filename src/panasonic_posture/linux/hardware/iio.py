@@ -9,6 +9,7 @@ order comes from ``in_accel_{x,y,z}_index`` instead of assuming x/y/z.
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import re
@@ -22,6 +23,7 @@ from typing import Literal, Self
 from ..contracts.protocol import IIO_NO_SAMPLE_SECONDS
 from .profile import apply_mount
 
+LOG = logging.getLogger(__name__)
 IIO_ROOT = Path("/sys/bus/iio/devices")
 DEVICE_PREFIX = "iio:device"
 DEFAULT_ACCEL_NAME = "accel_3d"
@@ -365,39 +367,29 @@ class Accel:
         if self.mount is None:
             self.mount = read_iio_mount(device)
 
-        # Never steal a buffer that somebody else already owns.
-        if _optional_text(device / "buffer" / "enable") == "1":
-            raise Unavailable(f"{self.name} buffer is already enabled")
-
+        settings = {
+            **{f"scan_elements/in_accel_{axis}_en": 1 for axis in _AXES},
+            "scan_elements/in_timestamp_en": 0,
+            "trigger/current_trigger": trigger_name,
+            "buffer/length": _BUFFER_LENGTH,
+            "buffer/watermark": 1,
+            "buffer/enable": 1,
+        }
         # A wider scan could look like multiple complete XYZ frames. Leave
         # other channels untouched and let sysfs handle that configuration.
-        managed = {f"in_accel_{axis}_en" for axis in _AXES} | {"in_timestamp_en"}
         for channel in (device / "scan_elements").iterdir():
-            if channel.name.endswith("_en") and channel.name not in managed:
+            if channel.name.endswith("_en") and f"scan_elements/{channel.name}" not in settings:
                 if _read_text(channel).strip() != "0":
                     raise Unavailable(f"unexpected IIO scan channel {channel.name}")
 
-        self.saved = {
-            "buffer/length": _optional_text(device / "buffer" / "length"),
-            "buffer/watermark": _optional_text(device / "buffer" / "watermark"),
-            "trigger/current_trigger": _optional_text(
-                device / "trigger" / "current_trigger"
-            ),
-            "timestamp": _optional_text(
-                device / "scan_elements" / "in_timestamp_en"
-            ),
-            "x": _optional_text(device / "scan_elements" / "in_accel_x_en"),
-            "y": _optional_text(device / "scan_elements" / "in_accel_y_en"),
-            "z": _optional_text(device / "scan_elements" / "in_accel_z_en"),
-        }
-
-        for axis in _AXES:
-            _write_text(device / "scan_elements" / f"in_accel_{axis}_en", 1)
-        _write_text(device / "scan_elements" / "in_timestamp_en", 0)
-        _write_text(device / "trigger" / "current_trigger", trigger_name)
-        _write_text(device / "buffer" / "length", _BUFFER_LENGTH)
-        _write_text(device / "buffer" / "watermark", 1)
-        _write_text(device / "buffer" / "enable", 1)
+        # An empty trigger is valid. An unreadable attribute means we cannot
+        # restore the previous configuration, so leave the buffer untouched.
+        previous = {path: _read_text(device / path).strip() for path in settings}
+        if previous["buffer/enable"] != "0":
+            raise Unavailable(f"{self.name} buffer is not idle")
+        for path, value in settings.items():
+            _write_text(device / path, value)
+            self.saved[path] = previous[path]
         self.fd = self._open_device(f"/dev/iio:device{index}")
 
     def __enter__(self) -> Self:
@@ -419,33 +411,22 @@ class Accel:
         saved, self.saved = self.saved, {}
         if device is None or not saved:
             return
+        # Disable before changing any channels. Restore the length before
+        # the watermark, even when an earlier attribute cannot be restored.
         try:
-            _write_text(device / "buffer" / "enable", 0)
-            if saved.get("trigger/current_trigger") is not None:
-                _write_text(
-                    device / "trigger" / "current_trigger",
-                    saved["trigger/current_trigger"],
-                )
-            if saved.get("buffer/length"):
-                _write_text(device / "buffer" / "length", saved["buffer/length"])
-            if saved.get("buffer/watermark"):
-                _write_text(
-                    device / "buffer" / "watermark", saved["buffer/watermark"]
-                )
-            for axis in _AXES:
-                if saved.get(axis) is not None:
-                    _write_text(
-                        device / "scan_elements" / f"in_accel_{axis}_en",
-                        saved[axis],
-                    )
-            if saved.get("timestamp") is not None:
-                _write_text(
-                    device / "scan_elements" / "in_timestamp_en",
-                    saved["timestamp"],
-                )
-        except OSError:
-            # The device may have been unplugged; there is nothing to restore.
-            pass
+            if "buffer/enable" in saved:
+                _write_text(device / "buffer/enable", saved.pop("buffer/enable"))
+            elif _read_text(device / "buffer/enable").strip() != "0":
+                # Setup lost the race to another reader.
+                return
+        except OSError as exc:
+            LOG.warning("cannot confirm idle IIO buffer: %s", exc)
+            return
+        for path, value in saved.items():
+            try:
+                _write_text(device / path, value)
+            except OSError as exc:
+                LOG.warning("cannot restore IIO %s: %s", path, exc)
 
     # -- sampling ----------------------------------------------------------
 

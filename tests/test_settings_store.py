@@ -10,6 +10,19 @@ from panasonic_posture.service.settings_store import Settings, SettingsStore
 
 
 class SettingsRecoveryTests(unittest.TestCase):
+    def test_cleanup_error_preserves_the_write_failure_and_previous_file(self):
+        with TemporaryDirectory() as directory:
+            store = SettingsStore(Path(directory) / "settings.json")
+            original = Settings(tent_prompt=False)
+            store.save(original)
+            with (
+                patch("os.replace", side_effect=OSError("disk full")),
+                patch("os.unlink", side_effect=PermissionError("cleanup denied")),
+                self.assertRaisesRegex(OSError, "disk full"),
+            ):
+                store.save(Settings())
+            self.assertEqual(store.load(), original)
+
     def test_unreadable_or_unisolated_settings_cannot_be_overwritten(self):
         for error in ("read", "quarantine"):
             with self.subTest(error=error), TemporaryDirectory() as directory:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from collections.abc import Collection, Mapping
 import hashlib
 import importlib.util
 import json
@@ -44,18 +45,6 @@ CULTURE_FILES = {
     ),
 }
 
-# The MSI owns service and CSM setup. Keeping the explicit helper commands out
-# of Program Files prevents users and repair scripts from changing that state
-# behind Windows Installer.
-EXCLUDED_HELPERS = frozenset({
-    'Configure Slate Device.cmd',
-    'Hardware Service Status.cmd',
-    'Install Hardware Service.cmd',
-    'Remove Hardware Service.cmd',
-    'Remove Slate Device Configuration.cmd',
-    'Slate Device Status.cmd',
-})
-
 MAIN_FOLDER = 'INSTALLFOLDER'
 SERVICE_FOLDER = 'SERVICEINSTALLFOLDER'
 ROLE_FOLDERS = {
@@ -88,7 +77,8 @@ def _bundle_builder():
     return module
 
 
-APPLICATION_DISPLAY_NAME = _bundle_builder().APPLICATION_DISPLAY_NAME
+BUNDLE = _bundle_builder()
+APPLICATION_DISPLAY_NAME = BUNDLE.APPLICATION_DISPLAY_NAME
 
 
 def project_version() -> str:
@@ -99,42 +89,31 @@ def project_version() -> str:
     return version
 
 
-def _validate_test_build(test_build: int | None) -> int | None:
-    if test_build is None:
-        return None
+def _validate_test_build(test_build: int) -> int:
     if type(test_build) is not int or not 1 <= test_build <= 65535:
         raise ValueError('test build number must be an integer from 1 to 65535')
     return test_build
 
 
 def test_build_label(version: str, test_build: int) -> str:
-    test_build = _validate_test_build(test_build)
-    if test_build is None:
-        raise ValueError('test build number is required')
-    return f'{version}-build{test_build}'
+    return f'{version}-build{_validate_test_build(test_build)}'
 
 
 def installer_version(version: str, test_build: int | None) -> str:
     """Return the numeric four-part ProductVersion used by Windows Installer."""
 
-    test_build = _validate_test_build(test_build)
     if test_build is None:
         return version
     parts = version.split('.')
     if len(parts) != 3 or not all(part.isdigit() for part in parts):
         raise ValueError('test builds require a three-part numeric release version')
-    return f'{version}.{test_build}'
+    return f'{version}.{_validate_test_build(test_build)}'
 
 
 def product_code(version: str, test_build: int | None = None) -> str:
     """Return one ProductCode for a formal release or installation-test build."""
 
-    test_build = _validate_test_build(test_build)
-    identity = (
-        version
-        if test_build is None
-        else f'{version}/build{test_build}'
-    )
+    identity = version if test_build is None else f'{version}/build{_validate_test_build(test_build)}'
     return str(uuid.uuid5(
         PRODUCT_CODE_NAMESPACE,
         f'panasonic-posture-manager/{identity}',
@@ -156,21 +135,16 @@ def artifact_name(
 def next_test_build(output: Path, version: str) -> int:
     """Return the next unused installation-test build number for a release."""
 
+    if not output.is_dir():
+        return 1
     culture_pattern = '|'.join(re.escape(culture) for culture in CULTURE_FILES)
     pattern = re.compile(
         rf'^panasonic-posture-manager-{re.escape(version)}-build([1-9][0-9]*)-'
         rf'(?:{culture_pattern})-windows-x64\.msi$'
     )
-    builds = []
-    if output.is_dir():
-        for path in output.iterdir():
-            match = pattern.fullmatch(path.name)
-            if match is not None:
-                builds.append(int(match.group(1)))
-    build = _validate_test_build(max(builds, default=0) + 1)
-    if build is None:  # pragma: no cover - the computed value is always numeric
-        raise ValueError('test build number is required')
-    return build
+    builds = (int(match[1]) for path in output.iterdir()
+              if (match := pattern.fullmatch(path.name)))
+    return _validate_test_build(max(builds, default=0) + 1)
 
 
 def culture_files(culture: str) -> tuple[Path, Path]:
@@ -216,9 +190,8 @@ def payload_files(
     dependencies: Path,
 ) -> dict[str, dict[str, Path | bytes]]:
     """Split the selectable UI from the fixed, protected service runtime."""
-    bundle = _bundle_builder()
-    application = bundle.application_files(runtime, dependencies)
-    catalogs = bundle.APPLICATION_CATALOGS
+    application = BUNDLE.application_files(runtime, dependencies)
+    catalogs = BUNDLE.APPLICATION_CATALOGS
     application['configure-slate-device.ps1'] = (
         ROOT / 'packaging/windows/service/configure-slate-device.ps1'
     )
@@ -228,23 +201,17 @@ def payload_files(
     application['repair-start-menu-shortcut.ps1'] = (
         ROOT / 'packaging/windows/msi/repair-start-menu-shortcut.ps1'
     )
-    selected = {
-        name: value for name, value in application.items()
-        if name not in EXCLUDED_HELPERS
-        and name not in {'Hardware.cmd', f'{APPLICATION_DISPLAY_NAME}.cmd'}
-    }
+    # Only include files owned by each role. Diagnostic launchers and manual
+    # service helpers stay out of both MSI roots.
     main = {
-        name: value for name, value in selected.items()
-        if name.startswith('app/')
-        or name == 'launch.py'
-        or name.startswith('data/assets/')
+        name: value for name, value in application.items()
+        if name.startswith(('app/', 'data/assets/'))
         or name in catalogs
-        or name in {'LICENSE', 'README.md', 'MAINTENANCE.md'}
+        or name in {'launch.py', 'LICENSE', 'README.md', 'MAINTENANCE.md'}
     }
     service = {
-        name: value for name, value in selected.items()
-        if name.startswith(('runtime/', 'app/'))
-        or name.startswith('data/profiles/')
+        name: value for name, value in application.items()
+        if name.startswith(('runtime/', 'app/', 'data/profiles/'))
         or name in catalogs
         or name in FIXED_SERVICE_SCRIPTS
     }
@@ -283,28 +250,10 @@ def stage_payload(
     """Materialize both install roots and return their per-file SHA-256 manifests."""
     if destination.exists():
         raise ValueError('payload destination already exists')
-    bundle = _bundle_builder()
     groups = payload_files(runtime, dependencies)
     destination.mkdir(parents=True)
-    manifests = {}
-    for role, groups_files in groups.items():
-        role_root = destination / role
-        manifest = {}
-        for name, value in sorted(groups_files.items()):
-            target = role_root / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if isinstance(value, bytes):
-                target.write_bytes(value)
-            else:
-                shutil.copy2(value, target)
-            manifest[name] = bundle.file_digest(target)
-        (role_root / 'MANIFEST.json').write_text(
-            json.dumps(manifest, indent=2) + '\n',
-            encoding='utf-8',
-            newline='\n',
-        )
-        manifests[role] = manifest
-    return manifests
+    return {role: BUNDLE.stage_files(destination / role, files)
+            for role, files in groups.items()}
 
 
 def _append_service(component: ET.Element) -> None:
@@ -363,7 +312,7 @@ def _append_shortcut(file_element: ET.Element) -> None:
 
 
 def render_components(
-    groups: dict[str, dict[str, Path | bytes]],
+    groups: Mapping[str, Collection[str]],
     *,
     source_for=None,
 ) -> str:
@@ -440,8 +389,8 @@ def render_components(
 def generate_components(destination: Path, runtime: Path, dependencies: Path) -> Path:
     """Stage the payload beside a generated WiX component fragment."""
     payload = destination / 'payload'
-    stage_payload(payload, runtime, dependencies)
-    groups = payload_files(runtime, dependencies)
+    manifests = stage_payload(payload, runtime, dependencies)
+    groups = {role: [*files, 'MANIFEST.json'] for role, files in manifests.items()}
     components = destination / 'Components.wxs'
     components.write_text(render_components(groups), encoding='utf-8', newline='\n')
     return components
@@ -477,10 +426,12 @@ def build_many(
     runner=subprocess.run,
 ) -> list[Path]:
     """Share payload preparation; validate every culture before replacing artifacts."""
-    version = version or project_version()
-    if version != project_version():
+    expected_version = project_version()
+    if version is not None and version != expected_version:
         raise ValueError(f'MSI version {version!r} does not match the project version')
-    test_build = _validate_test_build(test_build)
+    version = expected_version
+    numeric_version = installer_version(version, test_build)
+    code = product_code(version, test_build)
     if not PACKAGE_WXS.is_file():
         raise ValueError('MSI package source is missing')
     if sys.platform != 'win32':
@@ -505,7 +456,6 @@ def build_many(
         generated = work / 'generated'
         generated.mkdir()
         sources = {}
-        bundle = _bundle_builder()
         for role, files in groups.items():
             manifest = {}
             for name, value in sorted(files.items()):
@@ -516,7 +466,7 @@ def build_many(
                     manifest[name] = hashlib.sha256(value).hexdigest()
                 else:
                     source = Path(value).absolute()
-                    manifest[name] = bundle.file_digest(source)
+                    manifest[name] = BUNDLE.file_digest(source)
                 sources[(role, name)] = source
             manifest_path = generated / role / 'MANIFEST.json'
             manifest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -548,8 +498,8 @@ def build_many(
                 '-ext', 'WixToolset.UI.wixext',
                 '-ext', 'WixToolset.Util.wixext',
                 '-loc', str(localization),
-                '-d', f'ProductVersion={installer_version(version, test_build)}',
-                '-d', f'ProductCode={product_code(version, test_build)}',
+                '-d', f'ProductVersion={numeric_version}',
+                '-d', f'ProductCode={code}',
                 '-d', f'ProjectRoot={ROOT}',
                 '-d', f'LicenseRtf={license_rtf}',
                 '-o', str(temporary_msi),
@@ -567,7 +517,7 @@ def build_many(
         for temporary_msi, archive in archives:
             temporary_msi.replace(archive)
     for _, archive in archives:
-        digest = bundle.file_digest(archive)
+        digest = BUNDLE.file_digest(archive)
         archive.with_suffix('.msi.sha256').write_text(
             f'{digest}  {archive.name}\n', encoding='ascii'
         )
@@ -625,10 +575,11 @@ def main(argv=None) -> int:
         default=DEFAULT_MSI_CULTURE,
         help='installer language (default: zh-CN). Use all to build every language in one run.',
     )
+    automatic = object()
     parser.add_argument(
         '--test-build',
         nargs='?',
-        const=0,
+        const=automatic,
         type=int,
         metavar='N',
         help='label the test installer VERSION-buildN. Omit N to use the next number in the output directory.',
@@ -643,19 +594,13 @@ def main(argv=None) -> int:
             payload_files(options.runtime, options.dependencies)
             print('Windows MSI build environment is ready')
             return 0
+        test_build = options.test_build
+        if test_build is automatic:
+            test_build = next_test_build(options.output, project_version())
+        elif test_build is not None:
+            test_build = _validate_test_build(test_build)
     except ValueError as error:
         parser.error(str(error))
-    test_build = options.test_build
-    if test_build == 0:
-        try:
-            test_build = next_test_build(options.output, project_version())
-        except ValueError as error:
-            parser.error(str(error))
-    elif test_build is not None:
-        try:
-            test_build = _validate_test_build(test_build)
-        except ValueError as error:
-            parser.error(str(error))
     packages = build_many(
         options.output,
         options.runtime,

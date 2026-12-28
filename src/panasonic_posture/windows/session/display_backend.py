@@ -431,9 +431,7 @@ class WindowsDisplay(SoftwareDisplay):
         self._adopt_native_handoff = False
         self._held_orientation = None
         try:
-            if not self.owned:
-                self.owned = self._journal_document(state_now)
-                self._persist()
+            self._begin_transaction(state_now)
             self._write_owned_lock(state_now, True)
             state_now = self._read_state()
             if not self.owned or tuple(self.owned['spec']) != state_now.identity:
@@ -463,10 +461,8 @@ class WindowsDisplay(SoftwareDisplay):
         # closes that override as early as possible without touching the
         # direction, so the settled target still performs at most one visible
         # rotation through the normal apply path.
-        if not self.owned:
-            self.owned = self._journal_document(state)
-            self._persist()
-        elif self.owned.get('written_transform') is not None:
+        self._begin_transaction(state)
+        if self.owned.get('written_transform') is not None:
             # The session can miss the folded generation entirely. A hold
             # still hands direction back to Windows before taking the lock.
             document = dict(self.owned, written_transform=None, original_transform=state.transform)

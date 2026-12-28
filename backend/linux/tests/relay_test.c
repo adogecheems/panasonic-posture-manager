@@ -267,22 +267,35 @@ static void test_monitor_commands_and_input_release(void) {
     CHECK(dup2(commands[0], STDIN_FILENO) >= 0);
     close(commands[0]);
     relay_init(&relay, &options);
+    CHECK(relay.monitor_fd == -1 && relay.touch_fd == -1);
+    CHECK(relay.inputs.fds[0] == -1 && relay.inputs.fds[1] == -1);
     relay.next_scan = 100.0;
     for (i = 0; i < 4; i++) {
         CHECK(write(commands[1], sequence + i, 1) == 1);
-        CHECK(handle_stdin(&relay, POLLIN) == RELAY_EXIT_OK);
+        CHECK(poll_events(&relay) == RELAY_EXIT_OK);
         CHECK(relay.request == expected[i]);
         CHECK(relay.software == (sequence[i] == '1'));
         CHECK(relay.monitor == (sequence[i] == '0'));
     }
     CHECK(relay.next_scan == 0.0); /* First hardware command forces discovery. */
+    CHECK(relay.input_error == RELAY_ERROR_NONE);
     {
         double lease = relay.lease;
         unsigned int request = relay.request;
+        /* The command takes priority over simultaneous device hangups. */
+        CHECK(pipe(inputs) == 0);
+        relay.monitor_fd = inputs[0];
+        relay.touch_fd = dup(inputs[0]);
+        relay.inputs.fds[1] = dup(inputs[0]);
+        close(inputs[1]);
         CHECK(write(commands[1], "w", 1) == 1);
-        CHECK(handle_stdin(&relay, POLLIN) == RELAY_EXIT_OK);
+        CHECK(poll_events(&relay) == RELAY_EXIT_OK);
         CHECK(relay.lease == lease);
         CHECK(relay.request == request);
+        CHECK(relay.monitor_fd >= 0 && relay.touch_fd >= 0 && relay.inputs.fds[1] >= 0);
+        CHECK(poll_events(&relay) == RELAY_EXIT_OK);
+        CHECK(relay.monitor_fd == -1 && relay.touch_fd == -1);
+        CHECK(relay.inputs.fds[1] == -1 && relay.input_error == RELAY_ERROR_INPUT_GRAB);
     }
     relay.options.touch_only = 1;
     CHECK(write(commands[1], "0", 1) == 1);
@@ -293,6 +306,10 @@ static void test_monitor_commands_and_input_release(void) {
     close(commands[1]);
     CHECK(handle_stdin(&relay, POLLIN) == RELAY_EXIT_OK);
     CHECK(relay.release_requested == 1);
+    relay.release_requested = 0;
+    close(STDIN_FILENO);
+    CHECK(poll_events(&relay) == RELAY_EXIT_OK);
+    CHECK(relay.release_requested == 1); /* POLLNVAL must not spin until timeout. */
     CHECK(dup2(saved_stdin, STDIN_FILENO) >= 0);
     close(saved_stdin);
 

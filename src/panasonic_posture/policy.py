@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 
 from .model import SensorReading
+from .mounting import vector_components
 
 # --- Internal modes ---------------------------------------------------------
 
@@ -133,8 +134,8 @@ class PolicyConfig:
             value = getattr(self, name)
             if not math.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be a finite non-negative number")
-        if self.history_max_samples < 1:
-            raise ValueError("history_max_samples must be at least 1")
+        if type(self.history_max_samples) is not int or self.history_max_samples < 1:
+            raise ValueError("history_max_samples must be a positive integer")
 
 
 def geometry(
@@ -151,15 +152,9 @@ def geometry(
 
     if vector is None:
         raise ValueError("invalid accelerometer sample")
-    try:
-        values = tuple(float(component) for component in vector)
-    except (TypeError, ValueError):
-        raise ValueError("invalid accelerometer sample") from None
-    if len(values) != 3 or not all(math.isfinite(component) for component in values):
-        raise ValueError("invalid accelerometer sample")
-    x, y, z = values
-    magnitude = math.sqrt(x * x + y * y + z * z)
-    if magnitude < 1e-6:
+    x, y, z = vector_components(vector)
+    magnitude = math.hypot(x, y, z)
+    if not math.isfinite(magnitude) or magnitude < 1e-6:
         raise ValueError("no gravity direction")
     unit = (x / magnitude, y / magnitude, z / magnitude)
     unit_x, unit_y, unit_z = unit
@@ -227,7 +222,7 @@ class Policy:
         # Samples expire by age and count.
         self.history: deque[
             tuple[float, tuple[float, float, float]]
-        ] = deque()
+        ] = deque(maxlen=self.config.history_max_samples)
         # Only valid samples can advance the freshness deadline.
         self.last_stamp: float | None = None
         self.last_geometry: (
@@ -295,72 +290,31 @@ class Policy:
         and the same action is retried indefinitely.
         """
 
-        if self.mode == MODE_TENT_PROMPT:
-            return self._tent_confirmation_ready()
-        if self.mode == MODE_STAND_PROMPT:
-            return self._stand_confirmation_ready()
+        if self.hardware is not False or not self.stable or self.last_geometry is None:
+            return False
+        # Both the latest sample and the smoothed pose must allow entry.
+        _, _, pitch, roll, flat = self.last_geometry
+        if self.mode == MODE_TENT_PROMPT and in_tent_zone(pitch, roll):
+            pitch, roll, _ = self._classify()
+            return in_tent_zone(pitch, roll)
+        if self.mode == MODE_STAND_PROMPT and in_stand_zone(flat):
+            return in_stand_zone(self._classify()[2])
         return False
 
-    # -- public actions ------------------------------------------------------
-
     def confirm(self, epoch: int) -> bool:
-        """Turn a pending tent prompt into tent mode.
-
-        The prompt must still match the mode and epoch, the switch must be
-        off and the current readings must be stable inside the tent entry
-        range. The wider range for staying in tent mode cannot authorize entry.
-        """
-
-        if epoch != self.epoch or not self._tent_confirmation_ready():
-            return False
-        self._clear_timers()
-        self._set_mode(MODE_TENT)
-        return True
+        """Accept only a current, actionable tent prompt."""
+        return self._confirm(epoch, MODE_TENT_PROMPT, MODE_TENT)
 
     def confirm_stand(self, epoch: int) -> bool:
-        """Turn a pending stand prompt into stand mode.
+        """Accept only a current, actionable stand prompt."""
+        return self._confirm(epoch, MODE_STAND_PROMPT, MODE_STAND)
 
-        Succeeds only when the prompt is still current, the hardware switch is
-        known to be OFF, the sensor run is stable and the *current* geometry is
-        still inside the documented stand zone.
-        """
-
-        if epoch != self.epoch or not self._stand_confirmation_ready():
+    def _confirm(self, epoch: int, prompt: str, mode: str) -> bool:
+        if epoch != self.epoch or self.mode != prompt or not self.confirmation_ready:
             return False
         self._clear_timers()
-        self._set_mode(MODE_STAND)
+        self._set_mode(mode)
         return True
-
-    def _tent_confirmation_ready(self) -> bool:
-        if (
-            self.mode != MODE_TENT_PROMPT
-            or self.hardware is not False
-            or not self.stable
-            or self.last_geometry is None
-        ):
-            return False
-        _, _, pitch, roll, _ = self.last_geometry
-        if not in_tent_zone(pitch, roll):
-            return False
-        # The prompt is entered from the smoothed orientation.  Require that
-        # classification to agree as well so the action never outlives what the
-        # policy currently recognises as a confirmable tent posture.
-        pitch, roll, _ = self._classify()
-        return in_tent_zone(pitch, roll)
-
-    def _stand_confirmation_ready(self) -> bool:
-        if (
-            self.mode != MODE_STAND_PROMPT
-            or self.hardware is not False
-            or not self.stable
-            or self.last_geometry is None
-        ):
-            return False
-        _, _, _, _, flat = self.last_geometry
-        if not in_stand_zone(flat):
-            return False
-        _, _, flat = self._classify()
-        return in_stand_zone(flat)
 
     def adopt_next_stable_pose(self) -> None:
         """After the display wakes, settle once even if samples arrive late."""
@@ -437,13 +391,12 @@ class Policy:
 
         self._ingest(reading)
 
-        weather = (
+        self.fresh = (
             self.last_stamp is not None
             and 0.0 <= now - self.last_stamp <= self.config.stale_seconds
         )
-        self.fresh = weather
         self.stable = bool(
-            weather
+            self.fresh
             and self.stable_since is not None
             and self.last_stamp is not None
             # Polling a cached reading is not new evidence of a stable pose.
@@ -461,10 +414,10 @@ class Policy:
             self._set_mode(MODE_HARDWARE)
             return
 
-        if hardware is None or not weather or self.last_geometry is None:
+        if hardware is None or not self.fresh or self.last_geometry is None:
             # An unknown switch suspends control immediately. Keep the last
             # valid geometry only while its own timestamp is still fresh.
-            if not weather or self.last_geometry is None:
+            if not self.fresh or self.last_geometry is None:
                 self._reset_all()
             else:
                 self._clear_run()
@@ -520,7 +473,7 @@ class Policy:
             and TENT_HOLD_MIN_PITCH <= pitch <= TENT_HOLD_MAX_PITCH
             and abs(roll) <= TENT_HOLD_MAX_ROLL
         )
-        stand = flat is not None and flat >= STAND_MIN_FLAT
+        stand = in_stand_zone(flat)
         stand_hold = flat is not None and flat >= STAND_HOLD_MIN_FLAT
 
         if self._source.hardware_release_pending:
@@ -634,43 +587,26 @@ class Policy:
     ) -> None:
         """Debounce departure while allowing a software transfer to finish."""
 
-        hold = True
-        if self.mode == MODE_TENT:
-            hold = tent_hold
-        elif self.mode == MODE_STAND:
-            hold = stand_hold
-        if not hold:
-            if self.leave_since is None:
-                self.leave_since = now
-            leave_seconds = (
-                self.config.stand_leave_seconds
-                if self.mode == MODE_STAND
-                else self.config.tent_leave_seconds
-                if self.mode == MODE_TENT
-                else self.config.leave_seconds
-            )
-            # A departure only counts after the sensor has produced a stable
-            # run in the new posture.  Without this gate, several seconds of
-            # noisy samples below the hold edge could release stand mode and
-            # immediately re-enter it when the signal settles.
-            # A stable alternative software posture has its own entry timer.
-            # Let that timer finish without releasing input via a temporary L
-            # target. Motion, an abandoned candidate and real laptop poses
-            # still follow the existing exit rules; stale data and hardware
-            # changes have already revoked this path above.
-            transferring = self.pending in (MODE_TENT, MODE_STAND)
-            if self.stable and not transferring and now - self.leave_since >= leave_seconds:
-                self._set_mode(MODE_LAPTOP, now)
-                self._clear_timers()
+        if self.mode == MODE_TENT and not tent_hold:
+            leave_seconds = self.config.tent_leave_seconds
+        elif self.mode == MODE_STAND and not stand_hold:
+            leave_seconds = self.config.stand_leave_seconds
         else:
             self.leave_since = None
+            return
+
+        if self.leave_since is None:
+            self.leave_since = now
+        # A stable alternative posture has its own entry timer. Releasing
+        # through laptop in the meantime would briefly re-enable input.
+        transferring = self.pending in (MODE_TENT, MODE_STAND)
+        if self.stable and not transferring and now - self.leave_since >= leave_seconds:
+            self._set_mode(MODE_LAPTOP, now)
+            self._clear_timers()
 
     def _prune(self, now: float) -> None:
         window = self.config.history_seconds
         while self.history and now - self.history[0][0] > window:
-            self.history.popleft()
-        limit = self.config.history_max_samples
-        while len(self.history) > limit:
             self.history.popleft()
 
     def _set_mode(self, mode: str, now: float | None = None) -> None:
@@ -718,27 +654,26 @@ class Policy:
         self.last_geometry = None
         self.fresh = False
 
-    def _ingest(self, reading: SensorReading) -> bool:
+    def _ingest(self, reading: SensorReading) -> None:
         """Accept a sample only if it can contribute to posture detection.
 
         Rejected readings leave the last valid sample and stability timer intact.
         """
 
-        vector = reading.vector
         stamp = reading.stamp
-        if vector is None or stamp is None or not math.isfinite(stamp):
-            return False
         try:
-            sample = geometry(vector)
-        except ValueError:
-            return False
+            if stamp is None or not math.isfinite(stamp):
+                return
+            sample = geometry(reading.vector)
+        except (ValueError, TypeError, OverflowError):
+            return
         unit, magnitude, _, _, _ = sample
         if not (MIN_MAGNITUDE <= magnitude <= MAX_MAGNITUDE):
-            return False
+            return
         if self.last_stamp is not None:
             if stamp <= self.last_stamp:
                 # Duplicate or out-of-order report: not a new observation.
-                return False
+                return
             if stamp - self.last_stamp > self.config.stale_seconds:
                 # Valid data resumed after a long hole: old evidence is
                 # obsolete, start a fresh run.
@@ -759,13 +694,9 @@ class Policy:
                 # previous sample, not at this one.
                 self.stable_since = self.last_sample[0]
         self.history.append((stamp, unit))
-        limit = self.config.history_max_samples
-        while len(self.history) > limit:
-            self.history.popleft()
         self.last_sample = (stamp, unit)
         self.last_stamp = stamp
         self.last_geometry = sample
-        return True
 
     def _classify(self) -> tuple[float | None, float, float | None]:
         """Smooth the history and return ``(pitch, roll, flat)``."""

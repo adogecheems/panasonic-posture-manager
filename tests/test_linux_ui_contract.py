@@ -531,6 +531,9 @@ page.confirm_button.emit('clicked')
 old = service.calls[-1][2]
 page.set_unavailable()
 old.set_exception(Exception('old failure'))
+before = len(service.calls)
+page.confirm_button.emit('clicked')
+assert len(service.calls) == before
 assert page.detail.get_label() == 'Background service unavailable'
 page.close()
 ''')

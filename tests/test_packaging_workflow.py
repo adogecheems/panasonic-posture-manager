@@ -234,23 +234,10 @@ done
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_aur_bin_checker_parses(self) -> None:
-        result = subprocess.run(
-            [sys.executable, "-m", "py_compile", str(AUR_BIN_CHECK)],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_release_helper_parses(self) -> None:
-        result = subprocess.run(
-            [sys.executable, "-m", "py_compile", str(RELEASE_VERSION)],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def test_python_packaging_helpers_parse(self) -> None:
+        for path in (AUR_BIN_CHECK, RELEASE_VERSION):
+            with self.subTest(path=path):
+                compile(path.read_bytes(), str(path), "exec")
 
     def test_deb_control_declares_wayland_runtime(self) -> None:
         control = read("packaging/linux/deb/control.in")
@@ -476,7 +463,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("/tmp/ppm-arch/packaging/linux/aur/PKGBUILD.release /work/dist/aur/PKGBUILD", arch)
         self.assertIn('makepkg --printsrcinfo -p PKGBUILD.release', arch)
         self.assertIn('pin_aur_source.py packaging/linux/aur/PKGBUILD.release', arch)
-        self.assertIn("#tag=v${pkgver}", read("packaging/linux/aur/PKGBUILD"))
+        recipe = read("packaging/linux/aur/PKGBUILD")
+        self.assertIn("#tag=v${pkgver}", recipe)
+        self.assertNotRegex(recipe, r"(?m)^\s*check\s*\(|\bmake\s+check\b")
 
     def test_all_three_package_builders_are_present(self) -> None:
         for job in ("package-arch:", "package-deb:", "package-rpm:"):

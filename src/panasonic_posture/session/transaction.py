@@ -156,9 +156,7 @@ class SoftwareDisplay:
         state = self._read_transaction_state()
         transform = desired_transform(mode)
         self._validate(state, mode, transform)
-        if not self.owned:
-            self.owned = self._journal_document(state)
-            self._persist()
+        self._begin_transaction(state)
         try:
             if state.lock_supported:
                 self._write_owned_lock(state, True)
@@ -197,9 +195,7 @@ class SoftwareDisplay:
         merely because it happens to match our previous software direction.
         """
         state = self._read_transaction_state()
-        if not self.owned:
-            self.owned = self._journal_document(state)
-            self._persist()
+        self._begin_transaction(state)
         try:
             # Stabilize rotation before asking the shell to switch modes.  A
             # desktop/tablet transition can itself reset orientation.
@@ -216,7 +212,7 @@ class SoftwareDisplay:
             self._persist()
             if state.lock_supported:
                 self._write_owned_lock(state, False)
-            if not state.lock_supported:
+            else:
                 self.journal.clear()
                 self.owned = None
         except (DisplayError, OSError, ValueError):
@@ -234,9 +230,7 @@ class SoftwareDisplay:
                 )
             if not state.lock_supported:
                 raise DisplayError(ErrorCode.DISPLAY_LOCK, "orientation-lock-unavailable")
-            if not self.owned:
-                self.owned = self._journal_document(state)
-                self._persist()
+            self._begin_transaction(state)
             if held is None:
                 held = self._held_orientation = state
                 # Hardware mode relinquished rotation. A correction must not
@@ -302,10 +296,9 @@ class SoftwareDisplay:
 
         if owned_transforms and failure is None:
             if state.identity == identity and state.transform in owned_transforms:
-                original = 0 if normal else int(owned.get("original_transform") or 0)
-                if state.transform != original:
+                if state.transform != original_transform:
                     try:
-                        self._write_rotation(state, original)
+                        self._write_rotation(state, original_transform)
                     except DisplayError as error:
                         failure = error
                     if release_lock or has_owned_lock:
@@ -503,6 +496,14 @@ class SoftwareDisplay:
             self.restore()
             state = self._read_state()
         return state
+
+    def _begin_transaction(self, state: DisplayState) -> None:
+        if self.owned is not None:
+            return
+        # A failed first save must not pin an obsolete baseline for a retry.
+        document = self._journal_document(state)
+        self.journal.save(document)
+        self.owned = document
 
     def _journal_document(self, state: DisplayState) -> dict:
         document = {

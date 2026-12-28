@@ -1,14 +1,15 @@
 """Windows product-family profiles and capability-based fallback."""
 from pathlib import Path
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import DEFAULT, Mock, patch
 
-from panasonic_posture.windows.service.application import create_hardware_runtime
+from panasonic_posture.model import DeviceInfo
+from panasonic_posture.windows.hardware.indicator_switch import IndicatorSwitch
 from panasonic_posture.windows.hardware.machine_profile import (
     WINDOWS_PROFILE_DIR,
-    WindowsProfile,
     resolve_windows_profile,
 )
+from panasonic_posture.windows.service import application
 
 PROFILES = Path(__file__).resolve().parents[1] / 'data' / 'profiles'
 
@@ -70,49 +71,26 @@ class WindowsMachineProfileTests(unittest.TestCase):
         self.assertEqual(profile.id, 'generic')
         self.assertEqual(profile.support_tier, 'compatible')
 
-    def test_validated_composition_does_not_construct_an_event_consumer(self):
-        profile = resolve_windows_profile(
-            ('Panasonic Corporation', 'CFQV8'), profile_dirs=(PROFILES,))
-        with patch('panasonic_posture.windows.service.application.WindowsSensor'), \
-                patch('panasonic_posture.windows.service.application.AcpiPhysicalSwitch') as events, \
-                patch('panasonic_posture.windows.service.application.Engine'), \
-                patch('panasonic_posture.windows.service.application.HardwareRuntime') as runtime:
-            create_hardware_runtime(runtime=Mock(), settings=Mock(), wake=Mock(), profile=profile)
-        events.assert_not_called()
-        from panasonic_posture.windows.hardware.indicator_switch import IndicatorSwitch
-        self.assertIsInstance(runtime.call_args.kwargs['switch'], IndicatorSwitch)
-
-    def test_hardware_composition_uses_profile_capabilities_not_a_machine_gate(self):
-        profile = WindowsProfile(
-            id='generic',
-            vendor='Another Vendor',
-            product='Convertible-1',
-            support_tier='compatible',
-            mount_matrix=(1., 0., 0., 0., 1., 0., 0., 0., 1.),
-        )
-        with patch(
-            'panasonic_posture.windows.service.application.WindowsSensor',
-        ) as sensor_factory, patch(
-            'panasonic_posture.windows.service.application.AcpiPhysicalSwitch',
-        ) as switch_factory, patch(
-            'panasonic_posture.windows.service.application.Engine',
-        ) as engine_factory, patch(
-            'panasonic_posture.windows.service.application.HardwareRuntime',
-        ) as runtime_factory:
-            create_hardware_runtime(runtime=Mock(), settings=Mock(), wake=Mock(), profile=profile)
-        sensor_factory.assert_called_once_with(
-            mount_matrix=profile.mount_matrix,
-            include_orientation=False,
-        )
-        device = engine_factory.call_args.kwargs['device']
-        self.assertEqual(device.id, 'generic')
-        self.assertEqual(device.vendor, 'Another Vendor')
-        self.assertEqual(device.product, 'Convertible-1')
-        self.assertEqual(device.support_tier, 'compatible')
-        switch_factory.assert_not_called()
-        from panasonic_posture.windows.hardware.indicator_switch import IndicatorSwitch
-        self.assertIsInstance(runtime_factory.call_args.kwargs['switch'], IndicatorSwitch)
-        runtime_factory.assert_called_once()
+    def test_hardware_composition_probes_the_indicator_for_every_profile(self):
+        for vendor, product, identifier, tier in (
+            ('Panasonic Corporation', 'CFQV8', 'cfqv8', 'validated'),
+            ('Another Vendor', 'Convertible-1', 'generic', 'compatible'),
+        ):
+            with self.subTest(product=product), patch.multiple(
+                application, WindowsSensor=DEFAULT, AcpiPhysicalSwitch=DEFAULT,
+                Engine=DEFAULT, HardwareRuntime=DEFAULT,
+            ) as factories:
+                profile = resolve_windows_profile((vendor, product), profile_dirs=(PROFILES,))
+                application.create_hardware_runtime(
+                    runtime=Mock(), settings=Mock(), wake=Mock(), profile=profile)
+                factories['WindowsSensor'].assert_called_once_with(
+                    mount_matrix=profile.mount_matrix, include_orientation=False)
+                self.assertEqual(factories['Engine'].call_args.kwargs['device'], DeviceInfo(
+                    id=identifier, vendor=vendor, product=product, support_tier=tier, platform='windows'))
+                factories['AcpiPhysicalSwitch'].assert_not_called()
+                runtime = factories['HardwareRuntime']
+                runtime.assert_called_once()
+                self.assertIsInstance(runtime.call_args.kwargs['switch'], IndicatorSwitch)
 
 
 if __name__ == '__main__':

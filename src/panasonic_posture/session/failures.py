@@ -2,7 +2,7 @@
 
 from enum import StrEnum
 
-from ..contracts import ErrorCode
+from ..contracts import ErrorCode, error_message
 
 
 def describe_error(error: BaseException) -> str:
@@ -27,10 +27,7 @@ class SessionError(Exception):
     def __init__(self, code: str = ErrorCode.INTERNAL, detail: str | None = None):
         self.code = str(code or ErrorCode.INTERNAL)
         self.detail = detail or None
-        super().__init__(self.code if not self.detail else f"{self.code}: {self.detail}")
-
-    def __str__(self) -> str:  # pragma: no cover - inherited formatting is fine
-        return super().__str__()
+        super().__init__(error_message(self.code, self.detail))
 
 
 class FailureKind(StrEnum):

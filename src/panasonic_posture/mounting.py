@@ -8,6 +8,17 @@ from typing import Sequence
 MOUNT_TOLERANCE = 1e-3
 
 
+def vector_components(vector: Sequence[float]) -> tuple[float, float, float]:
+    """Convert one accelerometer vector, reporting malformed samples uniformly."""
+    try:
+        x, y, z = map(float, vector)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("vector must contain three finite numbers") from None
+    if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+        raise ValueError("vector must contain three finite numbers")
+    return x, y, z
+
+
 def orthonormal_matrix(
     entries: Sequence[object], *, tolerance: float, name: str
 ) -> tuple[float, ...]:
@@ -61,15 +72,17 @@ def parse_mount_matrix(value: object) -> tuple[float, ...] | None:
 
 def apply_mount(
     vector: Sequence[float], matrix: Sequence[float] | None
-) -> tuple[float, ...]:
+) -> tuple[float, float, float]:
     """Apply a row-major 3x3 mount matrix to an ``(x, y, z)`` vector."""
     if len(vector) != 3:
         raise ValueError("vector must have three components")
+    x, y, z = vector
     if not matrix:
-        return tuple(vector)
+        return x, y, z
     if len(matrix) != 9:
         raise ValueError("mount matrix must have nine entries")
-    return tuple(
-        sum(matrix[3 * row + column] * vector[column] for column in range(3))
-        for row in range(3)
+    return (
+        matrix[0] * x + matrix[1] * y + matrix[2] * z,
+        matrix[3] * x + matrix[4] * y + matrix[5] * z,
+        matrix[6] * x + matrix[7] * y + matrix[8] * z,
     )

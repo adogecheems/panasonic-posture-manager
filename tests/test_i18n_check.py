@@ -1,5 +1,6 @@
 """Regression tests for the repository-wide i18n gate."""
 
+import ast
 from collections import Counter
 from pathlib import Path
 import subprocess
@@ -56,18 +57,40 @@ class I18nCheckTests(unittest.TestCase):
             self.assertIn('ja description', errors[1])
 
     def test_source_scan_uses_python_syntax_and_handles_adjacent_literals(self):
+        tree = ast.parse(
+            "\"\"\"_('not a source string')\"\"\"\n"
+            "# _('not a comment')\n"
+            "# ErrorCode.OLD: _('removed')\n"
+            "messages = {ErrorCode.DISPLAY: _('First ' 'line.')}\n"
+        )
+        self.assertEqual(check_i18n.extracted_msgids(tree), ['First line.'])
+        self.assertEqual(check_i18n._error_mapping(tree), {'DISPLAY': 'First line.'})
+
+    def test_only_po_flags_mark_entries_as_fuzzy(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'sample.py'
+            path = Path(directory) / 'sample.po'
             path.write_text(
-                "\"\"\"_('not a source string')\"\"\"\n"
-                "# _('not a comment')\n"
-                "label = _('First ' 'line.')\n",
+                '#. Includes fuzzy search\nmsgid "Search"\nmsgstr "搜索"\n'
+                '#, python-format, fuzzy\nmsgid "Open"\nmsgstr ""\n'
+                'msgid "Save"\nmsgstr "保存"\n',
                 encoding='utf-8',
             )
-            self.assertEqual(
-                check_i18n.extracted_msgids(path),
-                ['First line.'],
+            entries, errors = check_i18n.parse_po(path)
+            self.assertEqual(errors, [])
+            self.assertEqual([(e.msgid, e.fuzzy, e.msgstr) for e in entries],
+                             [('Search', False, '搜索'), ('Open', True, ''), ('Save', False, '保存')])
+
+    def test_catalog_reports_bad_literals_and_preserves_escaped_backslashes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'sample.po'
+            path.write_text(
+                'msgid "Path"\nmsgstr "C:\\\\notes"\n'
+                'msgid "Bad"\nmsgstr "unclosed\n',
+                encoding='utf-8',
             )
+            entries, errors = check_i18n.parse_po(path)
+            self.assertEqual(entries[0].msgstr, r'C:\notes')
+            self.assertEqual(errors, [f'{path}:4: malformed msgstr line'])
 
     def test_placeholder_parity_checks_printf_and_braces(self):
         self.assertEqual(

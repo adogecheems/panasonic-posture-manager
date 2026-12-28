@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from collections import deque
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -64,7 +65,7 @@ class FakeSourceFactory:
         self.fail_open = False
         self.repeat_last = True
         self.empty_wait = 0.005
-        self.script: deque[tuple] = deque()
+        self.script: deque[tuple[float, float, float] | None] = deque()
         self.stop = threading.Event()
         self.last: tuple[float, float, float] | None = None
 
@@ -72,21 +73,15 @@ class FakeSourceFactory:
         return FakeSource(self)
 
     def vector(self, value=VECTOR):
-        self.script.append(("vector", value))
+        self.script.append(value)
         return self
 
     def none(self):
-        self.script.append(("none",))
-        return self
-
-    def failure(self, message: str = "synthetic failure"):
-        self.script.append(("raise", message))
+        self.script.append(None)
         return self
 
 
 class FakeSource:
-    kind = ""
-
     def __init__(self, factory: FakeSourceFactory) -> None:
         self.kind = factory.kind
         self._factory = factory
@@ -100,13 +95,10 @@ class FakeSource:
         factory = self._factory
         factory.reads += 1
         if factory.script:
-            item = factory.script.popleft()
-            if item[0] == "vector":
-                factory.last = item[1]
-                return item[1]
-            if item[0] == "raise":
-                raise SourceUnavailable(item[1])
-            return None
+            vector = factory.script.popleft()
+            if vector is not None:
+                factory.last = vector
+            return vector
         if factory.repeat_last and factory.last is not None:
             return factory.last
         factory.stop.wait(factory.empty_wait)
@@ -121,15 +113,10 @@ class SensorTestCase(unittest.TestCase):
         self.stop = threading.Event()
         self.clock = AutoClock()
         self.boot_clock = lambda: 1234.5
-        self.iio = FakeSourceFactory(str("iio"))
-        self.sysfs = FakeSourceFactory(str("sysfs"))
+        self.iio = FakeSourceFactory("iio")
+        self.sysfs = FakeSourceFactory("sysfs")
         self.iio.stop = self.stop
         self.sysfs.stop = self.stop
-        self.managers: list[SensorManager] = []
-
-    def tearDown(self) -> None:
-        for manager in self.managers:
-            manager.close()
 
     def make(self, *, managed: bool = True, clock: AutoClock | None = None,
              monotonic=None, boot_clock=None) -> SensorManager:
@@ -142,7 +129,7 @@ class SensorTestCase(unittest.TestCase):
             iio_factory=self.iio,
             sysfs_factory=self.sysfs,
         )
-        self.managers.append(manager)
+        self.addCleanup(manager.close)
         return manager
 
 
@@ -187,26 +174,26 @@ class SourceSelectionTests(SensorTestCase):
         self.assertEqual(reading.stamp, 1234.5)
         self.assertEqual(reading.vector, (0.1, 0.2, -9.8))
 
-    def test_falls_back_to_sysfs_when_iio_cannot_open(self) -> None:
-        self.iio.fail_open = True
-        self.sysfs.vector()
-        manager = self.make()
-        manager.start()
-        self.assertTrue(wait_for(lambda: manager.source == "sysfs"))
-        self.assertTrue(wait_for(lambda: manager.reading().vector == VECTOR))
-        self.assertGreaterEqual(self.iio.opens, 1)
-        self.assertEqual(manager.reading().source, "sysfs")
-        self.assertIsNone(manager.sensor_error)
-
-    def test_iio_without_samples_falls_back_to_sysfs(self) -> None:
-        self.iio.repeat_last = False  # opens fine but never produces a sample
-        self.sysfs.vector()
-        manager = self.make()
-        manager.start()
-        self.assertTrue(wait_for(lambda: manager.source == "sysfs"))
-        self.assertTrue(wait_for(lambda: manager.reading().vector == VECTOR))
-        self.assertGreaterEqual(self.iio.opens, 1)
-        self.assertGreaterEqual(self.iio.closes, 1)
+    def test_unusable_iio_falls_back_to_sysfs(self) -> None:
+        for failure in ("open", "no samples", "nonfinite"):
+            with self.subTest(failure=failure):
+                iio = FakeSourceFactory("iio")
+                iio.fail_open = failure == "open"
+                if failure == "nonfinite":
+                    iio.vector((0.0, float("inf"), 1.0))
+                manager = SensorManager(
+                    self.stop, PROFILE, monotonic=AutoClock(),
+                    iio_factory=iio, sysfs_factory=FakeSourceFactory("sysfs").vector(),
+                )
+                with closing(manager):
+                    manager.start()
+                    self.assertTrue(wait_for(lambda: manager.reading().source == "sysfs"))
+                self.assertEqual(manager.source, "sysfs")
+                self.assertEqual(manager.reading().vector, VECTOR)
+                self.assertGreaterEqual(iio.opens, 1)
+                if not iio.fail_open:
+                    self.assertGreaterEqual(iio.closes, 1)
+                self.assertIsNone(manager.sensor_error)
 
     def test_iio_shadow_trial_recovers_after_retry_interval(self) -> None:
         self.iio.fail_open = True
@@ -299,7 +286,7 @@ class SensorLifecycleTests(SensorTestCase):
         release = threading.Event()
 
         class BlockingSource:
-            kind = str("iio")
+            kind = "iio"
 
             def open(self) -> None:
                 pass
@@ -319,7 +306,7 @@ class SensorLifecycleTests(SensorTestCase):
             iio_factory=BlockingSource,
             sysfs_factory=self.sysfs,
         )
-        self.managers.append(manager)
+        self.addCleanup(manager.close)
         manager.start()
         self.assertTrue(wait_for(lambda: manager._thread is not None))
         with mock.patch.object(sensor_module, "SENSOR_CLOSE_TIMEOUT_SECONDS", 0.1):
@@ -494,6 +481,15 @@ class ShadowTrialTests(SensorTestCase):
         self.assertEqual(manager.source, "sysfs")
         self.assertIsNone(manager.sensor_error)
         self.assertTrue(wait_for(lambda: manager.reading().vector == VECTOR))
+
+    def test_nonfinite_samples_do_not_qualify_for_handover(self) -> None:
+        self.iio.vector((float("nan"), 0.0, 0.0))
+        manager = self.make(clock=AutoClock(step=0.005))
+        manager._start_iio_trial()
+        self.assertTrue(manager._trial.done.wait(1.0))
+        self.assertIsNone(manager._poll_shadow_trial())
+        self.assertEqual(self.iio.closes, 1)
+        self.assertIsNone(manager.sensor_error)
 
     def test_shadow_trial_switches_only_after_a_healthy_sample_window(self) -> None:
         self.iio.fail_open = True

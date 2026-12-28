@@ -120,14 +120,13 @@ def main() -> int:
         raise SystemExit(f"missing helper: {DAEMON}")
     with tempfile.TemporaryDirectory(prefix="posture-agent-") as config_dir:
         process = subprocess.Popen(
-            [sys.executable, str(DAEMON), str(Path(config_dir) / "settings.json"),
-             '--ready-fixture'],
+            [sys.executable, str(DAEMON), str(Path(config_dir) / "settings.json")],
             cwd=str(REPO_ROOT),
         )
         try:
             connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
             wait_for_state(
-                connection, lambda state: True, 5.0, "daemon to acquire its name"
+                connection, lambda state: state["profile"] == "integration", 5.0, "fixture daemon"
             )
 
             client = RecordingClient(connection)

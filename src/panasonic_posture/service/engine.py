@@ -43,6 +43,7 @@ from ..model import (
     StateSnapshot,
     Target,
     dumps_state,
+    ensure_support_tier,
 )
 from ..contracts import (
     ALL_ERROR_CODES,
@@ -51,7 +52,8 @@ from ..contracts import (
     MODES,
     SLOW_TICK_WARN_SECONDS,
     TOUCH_WAKE_SECONDS,
-    SUPPORT_TIERS,
+    PREFERENCES,
+    Preference,
     ErrorCode,
     error_message,
 )
@@ -155,13 +157,8 @@ class Engine:
         self._following_hardware = False
         self._handoff_until: float | None = None
 
-        support_tier = str(
-            device.support_tier or "compatible"
-        )
-        if support_tier not in SUPPORT_TIERS:
-            support_tier = "compatible"
-        self.support_tier = support_tier
-        self.supported = support_tier != "unsupported"
+        self.support_tier = ensure_support_tier(device.support_tier)
+        self.supported = self.support_tier != "unsupported"
         self._manage_actuator = self.supported and not self.development
 
         # Sensor-source preference follows the effective hardware state.
@@ -200,15 +197,10 @@ class Engine:
         except Exception:  # noqa: BLE001 - a broken store must not stop the service
             self._log.exception("cannot load settings")
             return
-        tent_enabled = getattr(settings, "tent_enabled", None)
-        if isinstance(tent_enabled, bool):
-            self._controller.tent_enabled = tent_enabled
-        tent_prompt = getattr(settings, "tent_prompt", None)
-        if isinstance(tent_prompt, bool):
-            self._controller.tent_prompt = tent_prompt
-        stand_prompt = getattr(settings, "stand_prompt", None)
-        if isinstance(stand_prompt, bool):
-            self._controller.stand_prompt = stand_prompt
+        for field in PREFERENCES:
+            value = getattr(settings, field, None)
+            if isinstance(value, bool):
+                setattr(self._controller, field, value)
         try:
             self._sensor_calibration = parse_calibration_matrix(
                 getattr(settings, "sensor_calibration", None)
@@ -299,36 +291,28 @@ class Engine:
         self._tick_error_detail = None
         self._log.info(
             "backend retry requested (generation %s)",
-            getattr(self._controller, "generation", 0),
+            self._controller.generation,
         )
         return True
 
     def set_tent_prompt(self, enabled: bool) -> bool:
-        """Persist the tent prompt preference; idempotent and transactional."""
-        value = bool(enabled)
-        if bool(getattr(self._controller, "tent_prompt", True)) == value:
-            return False
-        self._save_prompt_settings(tent_prompt=value)
-        self._controller.tent_prompt = value
-        return True
+        return self._set_preference("tent_prompt", enabled)
 
     def set_tent_enabled(self, enabled: bool) -> bool:
-        """Persist whether tent mode may be used; idempotent and transactional."""
-        value = bool(enabled)
-        if bool(getattr(self._controller, "tent_enabled", True)) == value:
-            return False
-        self._save_prompt_settings(tent_enabled=value)
-        self._controller.tent_enabled = value
-        self._log.info("tent mode %s", "enabled" if value else "disabled")
-        return True
+        return self._set_preference("tent_enabled", enabled)
 
     def set_stand_prompt(self, enabled: bool) -> bool:
-        """Persist the stand prompt preference; idempotent and transactional."""
+        return self._set_preference("stand_prompt", enabled)
+
+    def _set_preference(self, field: Preference, enabled: bool) -> bool:
+        """Commit to storage before changing the controller's live preference."""
         value = bool(enabled)
-        if bool(getattr(self._controller, "stand_prompt", False)) == value:
+        if getattr(self._controller, field) == value:
             return False
-        self._save_prompt_settings(stand_prompt=value)
-        self._controller.stand_prompt = value
+        self._save_settings(**{field: value})
+        setattr(self._controller, field, value)
+        if field == "tent_enabled":
+            self._log.info("tent mode %s", "enabled" if value else "disabled")
         return True
 
     def calibrate_sensor(self) -> bool:
@@ -352,16 +336,11 @@ class Engine:
             flat = geometry(gravity)[4]
         except ValueError:
             raise ServiceError(ErrorCode.CALIBRATION_NOT_READY) from None
-        if flat is None or flat > CALIBRATION_MAX_FLAT_DEGREES:
+        if flat > CALIBRATION_MAX_FLAT_DEGREES:
             raise ServiceError(ErrorCode.CALIBRATION_NOT_READY)
 
         calibration = calibration_matrix_from_gravity(gravity)
-        self._save_settings(
-            self._make_settings(sensor_calibration=calibration)
-        )
-        self._sensor_calibration = calibration
-        self._recent_raw_readings.clear()
-        self._reset_after_calibration()
+        self._set_calibration(calibration)
         self._log.info("accelerometer calibration updated")
         return True
 
@@ -370,73 +349,42 @@ class Engine:
 
         if self._sensor_calibration is None:
             return False
-        self._save_settings(self._make_settings(sensor_calibration=None))
-        self._sensor_calibration = None
-        self._recent_raw_readings.clear()
-        self._reset_after_calibration()
+        self._set_calibration(None)
         self._log.info("accelerometer calibration reset")
         return True
 
-    def _make_settings(self, **changes: Any) -> Settings:
-        values: dict[str, Any] = {
-            "tent_enabled": bool(getattr(self._controller, "tent_enabled", True)),
-            "tent_prompt": bool(getattr(self._controller, "tent_prompt", True)),
-            "stand_prompt": bool(getattr(self._controller, "stand_prompt", False)),
-            "sensor_calibration": self._sensor_calibration,
-        }
-        values.update(changes)
-        return Settings(**values)
-
-    def _reset_after_calibration(self) -> None:
+    def _set_calibration(self, calibration: tuple[float, ...] | None) -> None:
+        self._save_settings(sensor_calibration=calibration)
+        self._sensor_calibration = calibration
+        self._recent_raw_readings.clear()
         self._controller.reset_after_calibration()
         self._bump_generation()
         self._tick_error_code = None
         self._tick_error_detail = None
 
-    def _save_prompt_settings(
-        self,
-        *,
-        tent_enabled: bool | None = None,
-        tent_prompt: bool | None = None,
-        stand_prompt: bool | None = None,
-    ) -> None:
-        """Save preference values, preserving the ones not being changed."""
-
-        changes: dict[str, bool] = {}
-        if tent_enabled is not None:
-            changes["tent_enabled"] = tent_enabled
-        if tent_prompt is not None:
-            changes["tent_prompt"] = tent_prompt
-        if stand_prompt is not None:
-            changes["stand_prompt"] = stand_prompt
-        self._save_settings(self._make_settings(**changes))
-
-    def _save_settings(self, settings: Settings) -> None:
-        save = getattr(self._settings, "save", None)
-        if save is None:
+    def _save_settings(self, **changes: Any) -> None:
+        if self._settings is None:
             return
+        values = {field: getattr(self._controller, field) for field in PREFERENCES}
+        values["sensor_calibration"] = self._sensor_calibration
+        values.update(changes)
         try:
-            save(settings)
+            self._settings.save(Settings(**values))
         except OSError as error:
             self._log.error("cannot save settings: %s", error)
             raise ServiceError(ErrorCode.CONFIG_WRITE, str(error)) from None
 
     def confirm_tent(self, epoch: int) -> bool:
-        if not self.supported:
-            raise ServiceError(ErrorCode.UNSUPPORTED_MODEL)
-        try:
-            accepted = bool(self._controller.confirm_tent(int(epoch)))
-        except (TypeError, ValueError):
-            accepted = False
-        if not accepted:
-            raise ServiceError(ErrorCode.EXPIRED_CONFIRMATION, str(epoch))
-        return True
+        return self._confirm(epoch, self._controller.confirm_tent)
 
     def confirm_stand(self, epoch: int) -> bool:
+        return self._confirm(epoch, self._controller.confirm_stand)
+
+    def _confirm(self, epoch: int, confirm: Callable[[int], bool]) -> bool:
         if not self.supported:
             raise ServiceError(ErrorCode.UNSUPPORTED_MODEL)
         try:
-            accepted = bool(self._controller.confirm_stand(int(epoch)))
+            accepted = confirm(int(epoch))
         except (TypeError, ValueError):
             accepted = False
         if not accepted:
@@ -464,7 +412,7 @@ class Engine:
             generation_value = int(generation)
         except (TypeError, ValueError):
             return False
-        if generation_value != int(getattr(self._controller, "generation", 0)):
+        if generation_value != int(self._controller.generation):
             self._log.debug(
                 "ignoring session update for stale generation %s", generation
             )
@@ -733,10 +681,7 @@ class Engine:
     def _read_sensor(self) -> SensorReading:
         if self.suspended:
             return SensorReading()
-        reader = getattr(self._sensor, "reading", None)
-        if reader is None:
-            return SensorReading()
-        reading = reader()
+        reading = self._sensor.reading()
         if not isinstance(reading, SensorReading):
             return SensorReading()
         return reading
@@ -761,9 +706,7 @@ class Engine:
         if self._sensor_calibration is None or not reading.valid:
             return reading
         try:
-            vector = apply_calibration(
-                reading.vector or (0.0, 0.0, 0.0), self._sensor_calibration
-            )
+            vector = apply_calibration(reading.vector, self._sensor_calibration)
         except ValueError:
             self._log.exception("cannot apply sensor calibration")
             return reading
@@ -1060,8 +1003,8 @@ class Engine:
     # -- state -----------------------------------------------------------
 
     def _effective_error(self) -> tuple[str | None, str | None]:
-        code = getattr(self._controller, "error_code", None)
-        detail = getattr(self._controller, "error_detail", None)
+        code = self._controller.error_code
+        detail = self._controller.error_detail
         if code is None and self.agent_error_code is not None and self.agent_ready is None:
             code, detail = self.agent_error_code, self.agent_error_detail
         resetting = self._retry_requested or (
@@ -1092,35 +1035,21 @@ class Engine:
             if error_code
             else BackendState.READY
         )
-        try:
-            manual = Mode(getattr(self._controller, "manual", Mode.AUTO))
-        except ValueError:
-            manual = Mode.AUTO
-        applied = getattr(self._controller, "applied", None)
-        if not isinstance(applied, Target):
-            applied = None
+        controller = self._controller
         return StateSnapshot(
             instance=self._instance,
-            generation=int(getattr(self._controller, "generation", 0)),
+            generation=controller.generation,
             pose=self._pose,
             hardware=self._hardware_observation.effective,
             hardware_status=self._hardware_observation.status,
-            manual=manual,
-            tent_enabled=bool(getattr(self._controller, "tent_enabled", True)),
-            tent_prompt=bool(getattr(self._controller, "tent_prompt", True)),
-            stand_prompt=bool(getattr(self._controller, "stand_prompt", False)),
+            manual=controller.manual,
+            tent_enabled=controller.tent_enabled,
+            tent_prompt=controller.tent_prompt,
+            stand_prompt=controller.stand_prompt,
             target=target,
-            applied=applied,
-            pending_notification=(
-                None
-                if not self.supported
-                else getattr(self._controller, "pending_notification", None)
-            ),
-            pending_prompt=(
-                None
-                if not self.supported
-                else getattr(self._controller, "pending_prompt", None)
-            ),
+            applied=controller.applied,
+            pending_notification=controller.pending_notification if self.supported else None,
+            pending_prompt=controller.pending_prompt if self.supported else None,
             backend=backend,
             error_code=error_code,
             error_detail=error_detail,

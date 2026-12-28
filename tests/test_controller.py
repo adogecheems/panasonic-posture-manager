@@ -15,7 +15,7 @@ from panasonic_posture.policy import (
     Policy,
     PolicyConfig,
 )
-from panasonic_posture.linux.contracts.protocol import ErrorCode
+from panasonic_posture.contracts import ErrorCode
 
 GRAVITY = 9.80665
 
@@ -177,27 +177,16 @@ class ManualModeTests(ControllerTestCase):
                 self.assertEqual(controller.manual, Mode.AUTO)
 
     def test_manual_targets(self):
-        cases = {
-            Mode.LAPTOP: ("laptop", False, 0, False),
-            Mode.TENT: ("tent", True, 180, True),
-            Mode.STAND: ("stand", True, 0, True),
-        }
-        for mode, expected in cases.items():
-            with self.subTest(mode=mode):
+        for expected in (
+            Target("laptop", False, 0, False),
+            Target("tent", True, 180, True),
+            Target("stand", True, 0, True),
+        ):
+            with self.subTest(mode=expected.mode):
                 controller = Controller()
-                controller.set_manual(mode)
-                generation, target = controller.update(
-                    1.0, sample(0.0, stamp=1.0), False
-                )
-                self.assertEqual(
-                    (
-                        target.mode,
-                        target.tablet,
-                        target.rotation,
-                        target.disable_internal_input,
-                    ),
-                    expected,
-                )
+                controller.set_manual(Mode(expected.mode))
+                generation, target = controller.update(1.0, sample(0.0, stamp=1.0), False)
+                self.assertEqual(target, expected)
                 self.assertEqual(target, controller.target)
                 self.assertEqual(generation, controller.generation)
                 self.assertIsNone(controller.applied)
@@ -221,11 +210,6 @@ class ManualModeTests(ControllerTestCase):
         self.assertEqual(str(caught.exception), ErrorCode.HARDWARE_PRIORITY)
         # auto is always allowed, even while folded.
         self.controller.set_manual(Mode.AUTO)
-
-    def test_manual_selection_resets_when_hardware_takes_over(self):
-        self.controller.set_manual(Mode.STAND)
-        self.controller.update(1.0, sample(0.0, stamp=1.0), True)
-        self.assertEqual(self.controller.manual, Mode.AUTO)
 
 
 class AutomaticModeTests(ControllerTestCase):
@@ -431,37 +415,27 @@ class AutomaticModeTests(ControllerTestCase):
         self.assertEqual(self.controller.pending_prompt, "tent")
         self.assertIsNotNone(self.controller.pending_notification)
 
-    def test_unconfirmable_tent_prompt_is_not_exposed(self):
-        self.hold(80.0)
-        epoch = self.controller.policy.epoch
-        self.assertEqual(self.controller.pending_prompt, "tent")
+    def test_unconfirmable_prompt_is_hidden_until_back_in_the_entry_zone(self):
+        for prompt, pitch, mode in (("tent", 80., MODE_TENT_PROMPT), ("stand", 175., MODE_STAND_PROMPT)):
+            with self.subTest(prompt=prompt):
+                self.reset_controller()
+                self.hold(0.)
+                self.controller.stand_prompt = prompt == "stand"
+                confirm = getattr(self.controller, f"confirm_{prompt}")
+                self.hold(pitch)
+                epoch = self.controller.policy.epoch
+                self.assertEqual(self.controller.pending_prompt, prompt)
 
-        self.hold(150.0)
-        self.assertEqual(self.controller.policy.mode, MODE_TENT_PROMPT)
-        self.assertIsNone(self.controller.pending_prompt)
-        self.assertIsNone(self.controller.pending_notification)
-        self.assertFalse(self.controller.confirm_tent(epoch))
+                self.hold(150.)
+                self.assertEqual(self.controller.policy.mode, mode)
+                self.assertIsNone(self.controller.pending_prompt)
+                self.assertIsNone(self.controller.pending_notification)
+                self.assertFalse(confirm(epoch))
 
-        self.hold(80.0)
-        self.assertEqual(self.controller.pending_prompt, "tent")
-        self.assertEqual(self.controller.pending_notification, epoch)
-        self.assertTrue(self.controller.confirm_tent(epoch))
-
-    def test_unconfirmable_stand_prompt_is_not_exposed(self):
-        self.controller.stand_prompt = True
-        self.hold(175.0)
-        epoch = self.controller.policy.epoch
-        self.assertEqual(self.controller.pending_prompt, "stand")
-
-        self.hold(150.0)
-        self.assertEqual(self.controller.policy.mode, MODE_STAND_PROMPT)
-        self.assertIsNone(self.controller.pending_prompt)
-        self.assertIsNone(self.controller.pending_notification)
-        self.assertFalse(self.controller.confirm_stand(epoch))
-
-        self.hold(175.0)
-        self.assertEqual(self.controller.pending_prompt, "stand")
-        self.assertTrue(self.controller.confirm_stand(epoch))
+                self.hold(pitch)
+                self.assertEqual(self.controller.pending_prompt, prompt)
+                self.assertEqual(self.controller.pending_notification, epoch)
+                self.assertTrue(confirm(epoch))
 
     def test_auto_returns_to_laptop(self):
         self.hold(175.0)

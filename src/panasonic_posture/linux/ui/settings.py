@@ -24,7 +24,6 @@ class SettingsPage:
     def __init__(self, service: UIClient, toast: Callable[[str], None] = lambda message: None) -> None:
         self._service, self._toast = service, toast
         self._syncing = False
-        self._latest_state = None
         self._model = SettingsModel(service, self._refresh_widgets, self._write_failed)
         self._calibration = ActionRunner(self._calibration_state, self._calibration_failed,
                                          self._calibration_succeeded)
@@ -91,8 +90,12 @@ class SettingsPage:
         self.set_unavailable()
 
     def update(self, state: dict) -> None:
-        self._latest_state = state
         self._model.update(state)
+        self._refresh_widgets()
+
+    def _refresh_widgets(self) -> None:
+        if self._model.state is None:
+            return
         self._syncing = True
         try:
             for field, switch in self.switches.items():
@@ -110,7 +113,6 @@ class SettingsPage:
     def set_unavailable(self) -> None:
         self._model.disconnect()
         self._calibration.disconnect()
-        self._latest_state = None
         for widget in (*self.radios.values(), *self.switches.values(), self.calibrate_button, self.reset_button):
             widget.set_sensitive(False)
 
@@ -135,15 +137,11 @@ class SettingsPage:
     def _calibrating(self):
         return self._calibration.busy is not None
 
-    def _refresh_widgets(self):
-        if self._latest_state is not None:
-            self.update(self._latest_state)
-
     def _write_failed(self, error):
         self._toast(_('Could not change settings. {reason}').format(reason=describe_error(error)))
 
     def _calibration_state(self):
-        state = self._latest_state
+        state = self._model.state
         if state is None:
             return
         calibrated = state['sensor_calibrated']
@@ -157,7 +155,7 @@ class SettingsPage:
             self.reset_button.set_label(_('Reset'))
 
     def _show_calibration_dialog(self, button):
-        if self._calibrating or self._latest_state is None:
+        if self._calibrating or self._model.state is None:
             return
         dialog = Adw.MessageDialog(transient_for=self.widget.get_root(), modal=True,
             heading=_('Calibrate the sensor?'), body=_('Open the laptop and rest the base on a level, stable desk. Wait about two seconds without moving it, then select Calibrate. The sensor will treat this position as level.'))
@@ -171,7 +169,7 @@ class SettingsPage:
         dialog.present()
 
     def _calibrate(self, reset=False):
-        if self._calibrating or self._latest_state is None:
+        if self._calibrating or self._model.state is None:
             return
         self._calibration_reset = reset
         action = self._service.reset_calibration if reset else self._service.calibrate

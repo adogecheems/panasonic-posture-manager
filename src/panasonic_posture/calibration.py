@@ -12,7 +12,7 @@ import math
 from collections.abc import Sequence
 
 from .model import SensorReading
-from .mounting import orthonormal_matrix
+from .mounting import apply_mount, orthonormal_matrix, vector_components
 from .policy import MAX_MAGNITUDE, MIN_MAGNITUDE
 
 REFERENCE_GRAVITY = (0.0, 0.0, -1.0)
@@ -25,20 +25,10 @@ _MATRIX_TOLERANCE = 1e-5
 _VECTOR_EPSILON = 1e-9
 
 
-def _components(vector: Sequence[float]) -> tuple[float, float, float]:
-    try:
-        values = tuple(float(component) for component in vector)
-    except (TypeError, ValueError):
-        raise ValueError("vector must contain three finite numbers") from None
-    if len(values) != 3 or not all(math.isfinite(component) for component in values):
-        raise ValueError("vector must contain three finite numbers")
-    return values
-
-
 def _normalize(vector: Sequence[float]) -> tuple[float, float, float]:
-    x, y, z = _components(vector)
-    magnitude = math.sqrt(x * x + y * y + z * z)
-    if magnitude < _VECTOR_EPSILON:
+    x, y, z = vector_components(vector)
+    magnitude = math.hypot(x, y, z)
+    if not math.isfinite(magnitude) or magnitude < _VECTOR_EPSILON:
         raise ValueError("vector has no direction")
     return x / magnitude, y / magnitude, z / magnitude
 
@@ -50,8 +40,8 @@ def _dot(left: Sequence[float], right: Sequence[float]) -> float:
 def _cross(
     left: Sequence[float], right: Sequence[float]
 ) -> tuple[float, float, float]:
-    lx, ly, lz = _components(left)
-    rx, ry, rz = _components(right)
+    lx, ly, lz = left
+    rx, ry, rz = right
     return (
         ly * rz - lz * ry,
         lz * rx - lx * rz,
@@ -117,16 +107,7 @@ def apply_calibration(
 ) -> tuple[float, float, float]:
     """Apply a calibration rotation to an accelerometer vector."""
 
-    values = _components(vector)
-    if matrix is None:
-        return values
-    parsed = parse_calibration_matrix(matrix)
-    if parsed is None:  # pragma: no cover - defined only for type narrowing
-        return values
-    return tuple(
-        sum(parsed[3 * row + column] * values[column] for column in range(3))
-        for row in range(3)
-    )
+    return apply_mount(vector_components(vector), parse_calibration_matrix(matrix))
 
 
 def _angle_degrees(left: Sequence[float], right: Sequence[float]) -> float:
@@ -142,26 +123,18 @@ def stable_gravity_vector(readings: Sequence[SensorReading]) -> tuple[float, flo
     therefore invalidates calibration until the device has settled again.
     """
 
-    usable: list[tuple[float, ...]] = []
-    for reading in readings:
-        # Normalizing a shock or near-free-fall reading would make it look
-        # like a stable 1 g sample. Require a new run after such a break.
+    run: list[tuple[float, ...]] = []
+    for reading in reversed(readings):
+        # A shock or free fall breaks the run even if its direction matches.
         magnitude = reading.magnitude
         if reading.vector is None or not MIN_MAGNITUDE <= magnitude <= MAX_MAGNITUDE:
-            usable.clear()
-            continue
-        usable.append(tuple(value / magnitude for value in reading.vector))
-    if len(usable) < CALIBRATION_MIN_SAMPLES:
-        raise ValueError("not enough stable samples")
-
-    latest = usable[-1]
-    run: list[tuple[float, ...]] = []
-    for unit in reversed(usable):
-        if _angle_degrees(unit, latest) > CALIBRATION_STABILITY_DEGREES:
+            break
+        unit = tuple(value / magnitude for value in reading.vector)
+        if run and _angle_degrees(unit, run[0]) > CALIBRATION_STABILITY_DEGREES:
             break
         run.append(unit)
     if len(run) < CALIBRATION_MIN_SAMPLES:
-        raise ValueError("sensor is still moving")
+        raise ValueError("not enough stable samples")
 
     average = tuple(
         sum(unit[axis] for unit in run) / len(run) for axis in range(3)

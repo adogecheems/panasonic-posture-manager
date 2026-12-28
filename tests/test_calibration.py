@@ -73,8 +73,9 @@ class CalibrationMatrixTests(unittest.TestCase):
                 parse_calibration_matrix(value)
 
     def test_invalid_gravity_direction_rejected(self):
-        with self.assertRaises(ValueError):
-            calibration_matrix_from_gravity((0.0, 0.0, 0.0))
+        for x in (0.0, 10**400):
+            with self.subTest(x=x), self.assertRaises(ValueError):
+                calibration_matrix_from_gravity((x, 0.0, 0.0))
 
 
 class StableGravityVectorTests(unittest.TestCase):

@@ -37,7 +37,6 @@ from string import Formatter
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_ROOT = Path("src/panasonic_posture")
-SOURCE_SUFFIXES = {".py"}
 POTFILES = Path("po/POTFILES.in")
 CATALOGS = (Path("po/zh_CN.po"), Path("po/ja.po"))
 PROTOCOL = Path("src/panasonic_posture/contracts.py")
@@ -65,11 +64,6 @@ _LOCALIZED_COPY = {
 _INSTALLER_LOCALES = {"zh-CN": "zh_CN", "ja-JP": "ja"}
 _INSTALLER_NON_COPY_STRINGS = frozenset({"PostureInstallerFont"})
 
-#: Entries that are intentionally kept although currently unreferenced.
-STALE_WHITELIST: frozenset[str] = frozenset()
-
-_STRING = r"""(?P<quote>['"])(?P<text>(?:\\.|(?!\1).)*?)(?P=quote)"""
-_PY_MAP_RE = re.compile(r"ErrorCode\.([A-Z_]+):\s*_\(\s*" + _STRING + r"\s*\)", re.S)
 _PRINTF_PLACEHOLDER_RE = re.compile(r"%(?:\([^)]+\))?[a-zA-Z%]")
 
 
@@ -78,48 +72,19 @@ _PRINTF_PLACEHOLDER_RE = re.compile(r"%(?:\([^)]+\))?[a-zA-Z%]")
 # ---------------------------------------------------------------------------
 
 
-def _unescape(quote: str, text: str) -> str:
-    try:
-        return ast.literal_eval(quote + text + quote)
-    except (SyntaxError, ValueError):
-        return (
-            text.replace("\\n", "\n")
-            .replace("\\t", "\t")
-            .replace("\\'", "'")
-            .replace('\\"', '"')
-            .replace("\\\\", "\\")
-        )
+def _literal_msgid(node: ast.AST) -> str | None:
+    if not isinstance(node, ast.Call) or not node.args:
+        return None
+    match node.func:
+        case ast.Name(id="_" | "gettext") | ast.Attribute(attr="_" | "gettext"):
+            argument = node.args[0]
+            if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                return argument.value
+    return None
 
 
-def source_files() -> list[Path]:
-    base = REPO_ROOT / SOURCE_ROOT
-    if not base.is_dir():
-        return []
-    return [
-        path
-        for path in sorted(base.rglob("*"))
-        if path.is_file() and path.suffix in SOURCE_SUFFIXES
-    ]
-
-
-def extracted_msgids(path: Path) -> list[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    msgids: list[str] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not node.args:
-            continue
-        function = node.func
-        name = (
-            function.id if isinstance(function, ast.Name)
-            else function.attr if isinstance(function, ast.Attribute)
-            else None
-        )
-        if name not in {"_", "gettext"}:
-            continue
-        argument = node.args[0]
-        if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
-            msgids.append(argument.value)
-    return msgids
+def extracted_msgids(tree: ast.Module) -> list[str]:
+    return [text for node in ast.walk(tree) if (text := _literal_msgid(node)) is not None]
 
 
 def placeholders(text: str) -> tuple[Counter[str], Counter[str]]:
@@ -141,105 +106,78 @@ def placeholders(text: str) -> tuple[Counter[str], Counter[str]]:
 
 @dataclass
 class CatalogEntry:
-    msgid: str
-    msgstr: str
-    fuzzy: bool
-    line: int
-
-
-def _po_unquote(text: str) -> str:
-    return (
-        text.replace("\\n", "\n")
-        .replace("\\t", "\t")
-        .replace('\\"', '"')
-        .replace("\\\\", "\\")
-    )
+    msgid: str = ""
+    msgstr: str = ""
+    fuzzy: bool = False
+    line: int = 0
 
 
 def parse_po(path: Path) -> tuple[list[CatalogEntry], list[str]]:
     entries: list[CatalogEntry] = []
     errors: list[str] = []
-    current = {"msgid": "", "msgstr": "", "fuzzy": False, "line": 0}
+    entry = CatalogEntry()
     part = None
-    have_entry = False
 
-    def flush() -> None:
-        nonlocal current, have_entry
-        if not have_entry:
-            return
-        if current["msgid"]:
-            entries.append(
-                CatalogEntry(
-                    msgid=current["msgid"],
-                    msgstr=current["msgstr"],
-                    fuzzy=current["fuzzy"],
-                    line=current["line"],
-                )
-            )
-        current = {"msgid": "", "msgstr": "", "fuzzy": False, "line": 0}
-        have_entry = False
-
-    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines() + [""], 1):
         line = raw.strip()
-        if not line:
-            flush()
+        # A new entry can follow an empty translation without a blank line.
+        if not line or (part is not None and line.startswith(("#", "msgid "))):
+            if entry.msgid:
+                entries.append(entry)
+            entry = CatalogEntry()
             part = None
+        if not line:
             continue
-        if line.startswith("#,") or line.startswith("#"):
-            if "fuzzy" in line:
-                current["fuzzy"] = True
+        if line.startswith("#"):
+            if line.startswith("#,") and "fuzzy" in map(str.strip, line[2:].split(",")):
+                entry.fuzzy = True
             continue
         if line.startswith("msgid "):
-            if have_entry and current["msgstr"]:
-                flush()
-            if not have_entry:
-                current["line"] = number
-                have_entry = True
+            entry.line = number
             part = "msgid"
-            value = re.fullmatch(r'msgid "(.*)"', line)
-            if value is None:
-                errors.append(f"{path}:{number}: malformed msgid line")
-                continue
-            current["msgid"] += _po_unquote(value.group(1))
-        elif line.startswith("msgstr "):
+            line = line[6:]
+        elif line.startswith("msgstr ") and part == "msgid":
             part = "msgstr"
-            value = re.fullmatch(r'msgstr "(.*)"', line)
-            if value is None:
-                errors.append(f"{path}:{number}: malformed msgstr line")
-                continue
-            current["msgstr"] += _po_unquote(value.group(1))
-        elif line.startswith('"'):
-            value = re.fullmatch(r'"(.*)"', line)
-            if value is None or part is None:
-                errors.append(f"{path}:{number}: malformed continuation line")
-                continue
-            current[part] += _po_unquote(value.group(1))
-        else:
+            line = line[7:]
+        elif part is None or not line.startswith('"'):
             errors.append(f"{path}:{number}: unexpected line {line[:40]!r}")
-    flush()
+            continue
+        try:
+            value = ast.literal_eval(line)
+        except (SyntaxError, ValueError):
+            value = None
+        if not line.startswith('"') or not line.endswith('"') or not isinstance(value, str):
+            errors.append(f"{path}:{number}: malformed {part} line")
+        elif part == "msgid":
+            entry.msgid += value
+        else:
+            entry.msgstr += value
     return entries, errors
 
 
-# ---------------------------------------------------------------------------
-# Mapping parity
-# ---------------------------------------------------------------------------
+def _error_codes(tree: ast.Module) -> set[str]:
+    names = set()
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef) or node.name != "ErrorCode":
+            continue
+        for item in node.body:
+            match item:
+                case ast.Assign(targets=[ast.Name(id=name)], value=ast.Constant(value=str())):
+                    names.add(name)
+    return names
 
 
-def _error_code_values() -> dict[str, str]:
-    text = (REPO_ROOT / PROTOCOL).read_text(encoding="utf-8")
-    block = re.search(r"class ErrorCode:\n(.*?)\n\nALL_ERROR_CODES", text, re.S)
-    if block is None:
-        return {}
-    return dict(re.findall(r'^[ \t]+([A-Z_]+) = "([^"]+)"$', block.group(1), re.M))
-
-
-def _error_mapping(path: Path) -> dict[str, str]:
-    text = (REPO_ROOT / path).read_text(encoding="utf-8")
-    return {
-        name: _unescape(match.group("quote"), match.group("text"))
-        for match in _PY_MAP_RE.finditer(text)
-        for name in [match.group(1)]
-    }
+def _error_mapping(tree: ast.Module) -> dict[str, str]:
+    messages = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Dict):
+            continue
+        for key, value in zip(node.keys, node.values):
+            match key:
+                case ast.Attribute(value=ast.Name(id="ErrorCode"), attr=code):
+                    if (msgid := _literal_msgid(value)) is not None:
+                        messages[code] = msgid
+    return messages
 
 
 def _check_desktop_metadata(errors: list[str]) -> None:
@@ -362,18 +300,24 @@ def run(allow_stale: bool = False) -> int:
     warnings: list[str] = []
 
     # 1. sources -----------------------------------------------------------
-    occurrences: dict[str, set[str]] = {}
+    occurrences: set[str] = set()
     files_with_strings: set[str] = set()
-    for path in source_files():
-        relative = path.relative_to(REPO_ROOT).as_posix()
+    codes: set[str] = set()
+    mappings: dict[Path, dict[str, str]] = {PY_ERRORS: {}, WINDOWS_UI_ERRORS: {}}
+    for path in sorted((REPO_ROOT / SOURCE_ROOT).rglob("*.py")):
+        relative = path.relative_to(REPO_ROOT)
         try:
-            msgids = extracted_msgids(path)
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         except (OSError, SyntaxError, UnicodeError) as error:
             errors.append(f"{relative}: cannot scan translatable strings: {error}")
             continue
-        for msgid in msgids:
-            occurrences.setdefault(msgid, set()).add(relative)
-            files_with_strings.add(relative)
+        if relative == PROTOCOL:
+            codes = _error_codes(tree)
+        if relative in mappings:
+            mappings[relative] = _error_mapping(tree)
+        if msgids := extracted_msgids(tree):
+            occurrences.update(msgids)
+            files_with_strings.add(relative.as_posix())
     if not occurrences:
         errors.append("no translatable strings were found; source scan is broken")
 
@@ -416,7 +360,7 @@ def run(allow_stale: bool = False) -> int:
                         f"placeholders differ for {msgid!r}"
                     )
             translated += 1
-        stale = sorted(set(catalog) - set(occurrences) - STALE_WHITELIST)
+        stale = sorted(set(catalog) - occurrences)
         if stale:
             message = f"{catalog_path}: {len(stale)} unreferenced msgid(s): {stale}"
             if allow_stale:
@@ -451,23 +395,17 @@ def run(allow_stale: bool = False) -> int:
             errors.append(f"{POTFILES}: listed but no translatable strings: {unused}")
 
     # 4. error code parity -------------------------------------------------
-    codes = _error_code_values()
-    python_mapping = _error_mapping(PY_ERRORS)
-    windows_ui_mapping = _error_mapping(WINDOWS_UI_ERRORS)
     if not codes:
         errors.append(f"{PROTOCOL}: cannot read the ErrorCode constants")
-    if set(python_mapping) != set(codes):
-        errors.append(
-            "session/errors.py mapping does not cover exactly protocol.ErrorCode: "
-            f"missing={sorted(set(codes) - set(python_mapping))} "
-            f"unknown={sorted(set(python_mapping) - set(codes))}"
-        )
-    if set(windows_ui_mapping) != set(codes):
-        errors.append(
-            "windows/ui/pages.py mapping does not cover exactly protocol.ErrorCode: "
-            f"missing={sorted(set(codes) - set(windows_ui_mapping))} "
-            f"unknown={sorted(set(windows_ui_mapping) - set(codes))}"
-        )
+    for path, mapping in mappings.items():
+        if mapping.keys() != codes:
+            errors.append(
+                f"{path} mapping does not cover exactly protocol.ErrorCode: "
+                f"missing={sorted(codes - mapping.keys())} "
+                f"unknown={sorted(mapping.keys() - codes)}"
+            )
+    python_mapping = mappings[PY_ERRORS]
+    windows_ui_mapping = mappings[WINDOWS_UI_ERRORS]
     if python_mapping != windows_ui_mapping:
         errors.append(
             "Linux session and Windows UI error mappings use different source msgids: "

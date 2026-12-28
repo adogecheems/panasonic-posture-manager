@@ -370,6 +370,17 @@ class WindowsDisplayTests(unittest.TestCase):
         self.assertEqual(writes[1][0]['written_transform'], 2)
         self.assertEqual(writes[1][1], [('rotate', 2)])
 
+    def test_failed_first_hold_retries_with_the_new_native_direction(self):
+        api, journal = Api(), MemoryJournal()
+        display = self.make(api, journal)
+        with mock.patch.object(journal, 'save', side_effect=OSError), self.assertRaises(OSError):
+            display.hold_orientation()
+        self.assertIsNone(display.owned)
+        self.assertEqual(api.events, [])
+        api.current = replace(api.current, transform=1)
+        display.hold_orientation()
+        self.assertEqual(journal.document['original_transform'], 1)
+
     def test_steady_release_hold_only_saves_a_changed_native_baseline(self):
         api, journal = Api(), MemoryJournal()
         display = self.make(api, journal)

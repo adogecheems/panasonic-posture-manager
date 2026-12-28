@@ -54,25 +54,16 @@ class JournalTests(unittest.TestCase):
         self.journal.save(updated)
         self.assertEqual(self.journal.load(), updated)
 
-    def test_plasma_document_round_trip_with_policy(self):
-        data = document(
-            backend="plasma",
-            spec=["eDP-1"],
-            original_policy="in-tablet-mode",
-        )
-        self.journal.save(data)
-        self.assertEqual(self.journal.load(), data)
-
-    def test_windows_document_round_trip_with_shell_mode(self):
-        data = document(
-            backend="windows",
-            spec=["panel-1"],
-            original_shell_mode=0,
-            written_shell_mode=1,
-            pending_shell_mode=0,
-        )
-        self.journal.save(data)
-        self.assertEqual(self.journal.load(), data)
+    def test_backend_specific_fields_round_trip(self):
+        for data in (
+            document(backend="plasma", spec=["eDP-1"], original_policy="in-tablet-mode"),
+            document(backend="windows", spec=["panel-1"], original_shell_mode=0,
+                     written_shell_mode=1, pending_shell_mode=0),
+        ):
+            with self.subTest(backend=data["backend"]):
+                journal = Journal(self.directory / (data["backend"] + ".json"))
+                journal.save(data)
+                self.assertEqual(journal.load(), data)
 
     def test_clear_removes_the_file(self):
         self.journal.save(document())
@@ -105,45 +96,25 @@ class JournalTests(unittest.TestCase):
 
     # -- corruption isolation --------------------------------------------
 
-    def test_non_utf8_journal_is_quarantined_and_can_be_replaced(self):
-        self.directory.mkdir(parents=True)
-        corrupt = b"\xff\xfe\x00"
-        self.path.write_bytes(corrupt)
-        self.assertIsNone(self.journal.load())
-        self.assertFalse(self.path.exists())
-        quarantined = self.directory / "display.json.corrupt-1234"
-        self.assertEqual(quarantined.read_bytes(), corrupt)
-        self.assertIsNone(self.journal.load())
-        self.journal.save(document())
-        self.assertEqual(self.journal.load(), document())
-
-    def test_invalid_json_is_quarantined(self):
-        self.directory.mkdir(parents=True)
-        self.path.write_text("not json at all", encoding="utf-8")
-        self.assertIsNone(self.journal.load())
-        self.assertFalse(self.path.exists())
-        quarantined = self.directory / "display.json.corrupt-1234"
-        self.assertTrue(quarantined.is_file())
-        self.assertEqual(quarantined.read_text(encoding="utf-8"), "not json at all")
-
-    def test_deeply_nested_json_is_quarantined(self):
-        self.directory.mkdir(parents=True)
-        self.path.write_text('[' * 20000 + '0' + ']' * 20000, encoding='utf-8')
-        self.assertIsNone(self.journal.load())
-        self.assertFalse(self.path.exists())
-        self.assertTrue((self.directory / 'display.json.corrupt-1234').is_file())
-
-    def test_non_object_json_is_quarantined(self):
-        self.directory.mkdir(parents=True)
-        self.path.write_text("[1, 2, 3]", encoding="utf-8")
-        self.assertIsNone(self.journal.load())
-        self.assertTrue((self.directory / "display.json.corrupt-1234").is_file())
-
-    def test_wrong_version_is_quarantined(self):
-        self.directory.mkdir(parents=True)
-        self.path.write_text(json.dumps(document(version=99)), encoding="utf-8")
-        self.assertIsNone(self.journal.load())
-        self.assertTrue((self.directory / "display.json.corrupt-1234").is_file())
+    def test_invalid_journal_is_quarantined_before_reuse(self):
+        cases = {
+            "encoding": b"\xff\xfe\x00",
+            "syntax": b"not json at all",
+            "depth": b"[" * 20000 + b"0" + b"]" * 20000,
+            "non-object": b"[1, 2, 3]",
+            "version": json.dumps(document(version=99)).encode(),
+        }
+        for name, corrupt in cases.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "display.json"
+                path.write_bytes(corrupt)
+                journal = Journal(path, clock=lambda: 1234)
+                self.assertIsNone(journal.load())
+                self.assertFalse(path.exists())
+                self.assertIsNone(journal.load())
+                journal.save(document())
+                self.assertEqual(journal.load(), document())
+                self.assertEqual((path.parent / "display.json.corrupt-1234").read_bytes(), corrupt)
 
     def test_invalid_field_types_are_quarantined(self):
         for override in (
@@ -157,35 +128,20 @@ class JournalTests(unittest.TestCase):
             {"pending_transform": False},
             {"original_policy": 0},
             {"backend": "plasma", "spec": ["eDP-1", "extra"]},
-        ):
-            with self.subTest(override=override):
-                self.directory.mkdir(parents=True, exist_ok=True)
-                for entry in self.directory.iterdir():
-                    entry.unlink()
-                self.path.write_text(json.dumps(document(**override)), encoding="utf-8")
-                self.assertIsNone(self.journal.load())
-                self.assertTrue((self.directory / "display.json.corrupt-1234").is_file())
-
-    def test_invalid_shell_modes_are_quarantined(self):
-        for override in (
             {"original_shell_mode": True},
             {"original_shell_mode": ""},
             {"original_shell_mode": None, "written_shell_mode": 1},
             {"original_shell_mode": 0, "written_shell_mode": False},
             {"original_shell_mode": 0, "pending_shell_mode": 1.5},
         ):
-            with self.subTest(override=override):
-                self.directory.mkdir(parents=True, exist_ok=True)
-                for entry in self.directory.iterdir():
-                    entry.unlink()
-                data = document(
-                    backend="windows",
-                    spec=["panel-1"],
-                    **override,
-                )
-                self.path.write_text(json.dumps(data), encoding="utf-8")
-                self.assertIsNone(self.journal.load())
-                self.assertTrue((self.directory / "display.json.corrupt-1234").is_file())
+            with self.subTest(override=override), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "display.json"
+                data = document(**override)
+                if any(key.endswith("_shell_mode") for key in override):
+                    data.update(backend="windows", spec=["panel-1"])
+                path.write_text(json.dumps(data), encoding="utf-8")
+                self.assertIsNone(Journal(path, clock=lambda: 1234).load())
+                self.assertTrue((path.parent / "display.json.corrupt-1234").is_file())
 
     def test_corrupt_files_do_not_overwrite_each_other(self):
         self.directory.mkdir(parents=True)

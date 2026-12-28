@@ -1,6 +1,7 @@
 """Windows MSI payload, service registration and release-source contracts."""
 import hashlib
 import importlib.util
+import io
 import json
 import ntpath
 import os
@@ -110,39 +111,28 @@ class MsiPayloadTests(unittest.TestCase):
             if sequence.tag.endswith(('InstallExecuteSequence', 'InstallUISequence')):
                 self.assertFalse(any(e.get('Action') == 'LaunchFrontend' for e in sequence))
 
-    def test_finish_launch_shortcut_uses_protected_python_and_isolated_entry(self):
-        root = ET.fromstring(msi.render_components(msi.payload_files(self.runtime, self.dependencies)))
-        shortcut = next(e for e in root.iter() if e.tag.endswith('Shortcut') and e.get('Id') == 'ApplicationLaunchShortcut')
-        self.assertEqual(shortcut.get('Directory'), 'INSTALLFOLDER')
-        self.assertEqual(shortcut.get('Name'), 'LaunchFrontend')
-        parents = {child: parent for parent in root.iter() for child in parent}
-        self.assertEqual(parents[shortcut].get('Id'), 'ServicePythonwExe')
-        self.assertIsNone(shortcut.get('Target'))
-        self.assertEqual(shortcut.get('Arguments'), '-B -I "[#LaunchScript]"')
-        self.assertEqual(shortcut.get('WorkingDirectory'), 'INSTALLFOLDER')
-        self.assertEqual(shortcut.get('Advertise'), 'no')
-
     def setUp(self):
         # Exercise orchestration with a fake Windows host and subprocess runner;
         # patch only the builder's sys reference, never pathlib's host platform.
         host = SimpleNamespace(**vars(sys))
         host.platform = 'win32'
-        self.host_patch = patch.object(msi, 'sys', host)
-        self.host_patch.start()
-        self.addCleanup(self.host_patch.stop)
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
-        self.runtime = self.root / 'python'
-        self.dependencies = self.root / 'dependencies'
+        self.enterContext(patch.object(msi, 'sys', host))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    @classmethod
+    def setUpClass(cls):
+        # The runtime and dependencies are read-only inputs to all builds.
+        root = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        cls.runtime = root / 'python'
+        cls.dependencies = root / 'dependencies'
         for name in ('python.exe', 'pythonw.exe', 'LICENSE.txt', 'Lib/os.py',
                      'Lib/a&b.py'):
-            path = self.runtime / name
+            path = cls.runtime / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('runtime', encoding='utf-8')
         for name in ('PyQt6', 'qfluentwidgets', 'qframelesswindow',
                      'Qt-1.dist-info/licenses'):
-            (self.dependencies / name).mkdir(parents=True)
+            (cls.dependencies / name).mkdir(parents=True)
         for name in (
             'winrt/_winrt.cp313-win_amd64.pyd',
             'winrt/windows/ui/notifications/_table.pywinrt',
@@ -158,13 +148,13 @@ class MsiPayloadTests(unittest.TestCase):
             'pywin32_system32/pywintypes312.dll',
             'pywin32_system32/pythoncom312.dll',
         ):
-            path = self.dependencies / name
+            path = cls.dependencies / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'pywin32')
-        (self.dependencies / 'Qt-1.dist-info/licenses/LICENSE').write_text(
+        (cls.dependencies / 'Qt-1.dist-info/licenses/LICENSE').write_text(
             'license', encoding='utf-8'
         )
-        (self.dependencies / 'qfluentwidgets/__init__.py').write_text(
+        (cls.dependencies / 'qfluentwidgets/__init__.py').write_text(
             '', encoding='utf-8'
         )
 
@@ -196,6 +186,7 @@ class MsiPayloadTests(unittest.TestCase):
         for role in (main, service):
             self.assertIn('po/zh_CN.po', role)
             self.assertIn('po/ja.po', role)
+            self.assertFalse(any('/' not in name and name.endswith('.cmd') for name in role))
         self.assertNotIn('data/profiles/cfqv8.json', main)
         self.assertNotIn('Install Hardware Service.cmd', service)
         self.assertNotIn('Configure Slate Device.cmd', service)
@@ -247,35 +238,35 @@ class MsiPayloadTests(unittest.TestCase):
             for parent in root.iter()
             for child in parent
         }
-        shortcut = next(
-            element for element in root.iter()
-            if element.tag.endswith('Shortcut')
-            and element.get('Id') == 'ApplicationStartMenuShortcut'
-        )
-        shortcut_file = parents[shortcut]
-        self.assertTrue(shortcut_file.tag.endswith('File'))
-        self.assertEqual(shortcut_file.get('Id'), 'ServicePythonwExe')
-        self.assertIsNone(shortcut.get('Target'))
-        self.assertEqual(shortcut.get('Directory'), 'ProgramMenuFolder')
-        self.assertEqual(
-            shortcut.get('Arguments'),
-            '-B -I "[#LaunchScript]"',
-        )
+        shortcuts = {element.get('Id'): element for element in root.iter()
+                     if element.tag.endswith('}Shortcut')}
+        for key, directory, name, advertised in (
+            ('ApplicationStartMenuShortcut', 'ProgramMenuFolder', msi.APPLICATION_DISPLAY_NAME, 'yes'),
+            ('ApplicationLaunchShortcut', 'INSTALLFOLDER', 'LaunchFrontend', 'no'),
+        ):
+            with self.subTest(shortcut=key):
+                shortcut = shortcuts[key]
+                self.assertTrue(parents[shortcut].tag.endswith('File'))
+                self.assertEqual(parents[shortcut].get('Id'), 'ServicePythonwExe')
+                self.assertIsNone(shortcut.get('Target'))
+                self.assertEqual(shortcut.get('Directory'), directory)
+                self.assertEqual(shortcut.get('Arguments'), '-B -I "[#LaunchScript]"')
+                self.assertEqual(shortcut.get('WorkingDirectory'), 'INSTALLFOLDER')
+                self.assertEqual(shortcut.get('Name'), name)
+                self.assertEqual(shortcut.get('Advertise'), advertised)
+        self.assertEqual(shortcuts['ApplicationStartMenuShortcut'].get('Description'),
+                         '!(loc.ShortcutDescription)')
         self.assertIn('Name="a&amp;b.py"', first)
         self.assertIn('Id="ServicePythonHardwareExe"', first)
         self.assertIn('Id="ServiceHardwareServiceScript"', first)
         self.assertIn('Id="ServiceShortcutRepairScript"', first)
         self.assertIn('DirectoryRef Id="SERVICEINSTALLFOLDER"', first)
         self.assertIn('DirectoryRef Id="INSTALLFOLDER"', first)
-        self.assertIn('Id="ApplicationStartMenuShortcut"', first)
-        self.assertIn('Advertise="yes"', first)
         self.assertIn('Icon="ProductIcon.ico"', first)
         self.assertNotIn('ApplicationProgramsFolder', first)
         self.assertNotIn('RemoveFolder', first)
         self.assertIn('Key="System.AppUserModel.ID"', first)
         self.assertIn('Value="work.mmoe.panasonic.PostureManager"', first)
-        self.assertIn(f'Name="{msi.APPLICATION_DISPLAY_NAME}"', first)
-        self.assertEqual(shortcut.get('Description'), '!(loc.ShortcutDescription)')
         service = next(
             element for element in root.iter()
             if element.tag.endswith('ServiceInstall')
@@ -294,6 +285,19 @@ class MsiPayloadTests(unittest.TestCase):
         self.assertEqual(control.get('Wait'), 'yes')
         self.assertIsNone(control.get('Start'))
         self.assertIn('Remove="uninstall"', first)
+
+    def test_component_sources_match_the_single_staged_payload(self):
+        groups = {'main': {'launch.py': b'main'}, 'service': {'daemon.py': b'service'}}
+        with patch.object(msi, 'payload_files', return_value=groups) as payload:
+            path = msi.generate_components(self.root, self.runtime, self.dependencies)
+        payload.assert_called_once_with(self.runtime, self.dependencies)
+        root = self.root / 'payload'
+        self.assertCountEqual(
+            [element.get('Source') for element in ET.parse(path).iter()
+             if element.tag.endswith('}File')],
+            ['$(var.PayloadDir)\\' + str(file.relative_to(root)).replace('/', '\\')
+             for file in root.rglob('*') if file.is_file()],
+        )
 
     def test_service_restart_uses_checked_configuration_after_registration(self):
         root = ET.parse(ROOT / 'packaging/windows/msi/Package.wxs').getroot()
@@ -897,7 +901,6 @@ class MsiPayloadTests(unittest.TestCase):
         self.assertIn("$japaneseName = 'パナソニック 2-in-1 タブレット姿勢管理ツール'", source)
         self.assertIn('    "$displayName を開く"', source)
 
-    @unittest.skipUnless(sys.platform == 'win32', 'MSI build runs on Windows')
     def test_failed_msi_build_preserves_the_existing_artifact(self):
         version = msi.project_version()
         output = self.root / 'output'
@@ -934,10 +937,6 @@ class MsiPayloadTests(unittest.TestCase):
         self.assertEqual(
             msi.artifact_name(version, 'en-US'),
             f'panasonic-posture-manager-{version}-en-US-windows-x64.msi',
-        )
-        self.assertEqual(
-            msi.product_code('2.4.0'),
-            msi.product_code('2.4.0'),
         )
         self.assertNotEqual(
             msi.product_code('2.4.0'),
@@ -976,6 +975,7 @@ class MsiPayloadTests(unittest.TestCase):
 
     def test_next_installation_test_build_ignores_other_releases(self):
         output = self.root / 'numbered-output'
+        self.assertEqual(msi.next_test_build(output, '2.4.0'), 1)
         output.mkdir()
         for name in (
             msi.artifact_name('2.4.0', 'zh-CN', test_build=2),
@@ -986,123 +986,50 @@ class MsiPayloadTests(unittest.TestCase):
         ):
             (output / name).write_bytes(b'msi')
         self.assertEqual(msi.next_test_build(output, '2.4.0'), 8)
+        (output / msi.artifact_name('2.4.0', 'zh-CN', 65535)).touch()
+        with self.assertRaises(ValueError):
+            msi.next_test_build(output, '2.4.0')
 
-    def test_test_build_injects_label_and_numeric_product_version(self):
+    def test_localized_build_shares_payload_and_identity_and_validates_each_msi(self):
         version = msi.project_version()
-        output = self.root / 'test-build-output'
-        commands = []
-
-        def build_with_fixture(command, **options):
-            commands.append(command)
-            if command[0] == 'wix-fixture' and command[1] == 'build':
-                components = Path(command[-1]).read_text(encoding='utf-8')
-                root = ET.fromstring(components)
-                sources = [
-                    element.get('Source')
-                    for element in root.iter()
-                    if element.tag.endswith('File')
-                    and (element.get('Source') or '').endswith('BUILD-VERSION')
-                ]
-                self.assertEqual(len(sources), 2)
-                self.assertTrue(all(
-                    Path(source).read_text(encoding='ascii')
-                    == f'{version}-build7\n'
-                    for source in sources
-                ))
-                destination = Path(command[command.index('-o') + 1])
-                destination.write_bytes(b'msi fixture')
-            return None
-
-        package = msi.build(
-            output,
-            self.runtime,
-            self.dependencies,
-            version=version,
-            culture='zh-CN',
-            test_build=7,
-            wix='wix-fixture',
-            runner=build_with_fixture,
-        )
-        self.assertEqual(package.name,
-                         f'panasonic-posture-manager-{version}-build7-'
-                         'zh-CN-windows-x64.msi')
-        compile_command = commands[0]
-        self.assertIn(f'ProductVersion={version}.7', compile_command)
-        self.assertIn(
-            f'ProductCode={msi.product_code(version, test_build=7)}',
-            compile_command,
-        )
-
-    def test_all_cultures_build_with_distinct_names_and_one_product_identity(self):
-        version = msi.project_version()
-        output = self.root / 'localized-output'
-        commands = []
-
-        def build_with_fixture(command, **options):
-            commands.append(command)
-            if 'build' in command:
-                destination = Path(command[command.index('-o') + 1])
-                destination.write_bytes('msi fixture'.encode('utf-8'))
-            return None
-
-        packages = [
-            msi.build(
-                output,
-                self.runtime,
-                self.dependencies,
-                version=version,
-                culture=culture,
-                test_build=7,
-                wix='wix-fixture',
-                runner=build_with_fixture,
-            )
-            for culture in ('zh-CN', 'en-US', 'ja-JP')
-        ]
-        self.assertEqual(
-            [package.name for package in packages],
-            [
-                f'panasonic-posture-manager-{version}-build7-'
-                'zh-CN-windows-x64.msi',
-                f'panasonic-posture-manager-{version}-build7-'
-                'en-US-windows-x64.msi',
-                f'panasonic-posture-manager-{version}-build7-'
-                'ja-JP-windows-x64.msi',
-            ],
-        )
-        build_commands = [command for command in commands if 'build' in command]
-        self.assertEqual(len(build_commands), 3)
-        for command in build_commands:
-            self.assertIn(
-                f'ProductCode={msi.product_code(version, test_build=7)}',
-                command,
-            )
-            self.assertIn(f'ProductVersion={version}.7', command)
-        self.assertEqual(
-            {command[command.index('-culture') + 1] for command in build_commands},
-            {'zh-CN', 'en-US', 'ja-JP'},
-        )
-
-    def test_localized_build_prepares_payload_once_and_validates_each_msi(self):
+        cultures = ('zh-CN', 'en-US', 'ja-JP')
         commands = []
 
         def runner(command, **options):
             commands.append(command)
-            if command[1] == 'build':
-                Path(command[command.index('-o') + 1]).write_bytes(b'msi')
+            if command[1] != 'build':
+                return
+            if len(commands) == 1:
+                sources = [Path(element.get('Source'))
+                           for element in ET.parse(command[-1]).iter()
+                           if element.tag.endswith('}File') and element.get('Name') == 'BUILD-VERSION']
+                self.assertEqual(len(sources), 2)
+                for source in sources:
+                    self.assertEqual(source.read_text(encoding='ascii'), f'{version}-build7\n')
+            Path(command[command.index('-o') + 1]).write_bytes(b'msi')
 
         with patch.object(msi, 'payload_files', wraps=msi.payload_files) as payload:
             packages = msi.build_many(
                 self.root / 'localized', self.runtime, self.dependencies,
-                cultures=('zh-CN', 'en-US'), test_build=7, runner=runner,
+                version=version, cultures=cultures, test_build=7, wix='wix-fixture', runner=runner,
             )
-        self.assertEqual(payload.call_count, 1)
-        self.assertEqual(len(packages), 2)
-        self.assertEqual([c[1] for c in commands], ['build', 'msi', 'build', 'msi'])
-        self.assertEqual(commands[0][-1], commands[2][-1])
-        for package in packages:
-            self.assertEqual(package.read_bytes(), b'msi')
-            self.assertIn('build7', package.name)
-            self.assertTrue(package.with_suffix('.msi.sha256').is_file())
+        payload.assert_called_once_with(self.runtime, self.dependencies)
+        self.assertEqual([c[1] for c in commands], ['build', 'msi'] * len(cultures))
+        self.assertEqual(len(packages), len(cultures))
+        for culture, package, command, validate in zip(
+                cultures, packages, commands[::2], commands[1::2], strict=True):
+            with self.subTest(culture=culture):
+                self.assertEqual(package.name,
+                                 f'panasonic-posture-manager-{version}-build7-{culture}-windows-x64.msi')
+                self.assertEqual(package.read_bytes(), b'msi')
+                self.assertTrue(package.with_suffix('.msi.sha256').is_file())
+                self.assertEqual(command[0], 'wix-fixture')
+                self.assertEqual(command[-1], commands[0][-1])
+                self.assertEqual(command[command.index('-culture') + 1], culture)
+                self.assertIn(f'ProductVersion={version}.7', command)
+                self.assertIn(f'ProductCode={msi.product_code(version, test_build=7)}', command)
+                self.assertEqual(validate[2], 'validate')
+                self.assertEqual(validate[-1], command[command.index('-o') + 1])
 
     def test_second_culture_validation_failure_preserves_both_existing_packages(self):
         output = self.root / 'localized'
@@ -1174,6 +1101,15 @@ class MsiPayloadTests(unittest.TestCase):
             self.assertEqual(msi.main(['--dependencies', str(self.dependencies),
                                       '--check-environment']), 0)
         payload.assert_called_once()
+        build.assert_not_called()
+
+    def test_cli_zero_is_not_an_automatic_build_number(self):
+        with patch.object(msi, 'check_environment'), \
+                patch.object(msi, 'build_many') as build, \
+                patch('sys.stderr', new_callable=io.StringIO) as errors, \
+                self.assertRaises(SystemExit):
+            msi.main(['--dependencies', str(self.dependencies), '--test-build', '0'])
+        self.assertIn('1 to 65535', errors.getvalue())
         build.assert_not_called()
 
     def test_invalid_culture_sets_fail_before_preparing_payload(self):

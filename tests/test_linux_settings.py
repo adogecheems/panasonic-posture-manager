@@ -32,40 +32,28 @@ class SettingsLoadTests(unittest.TestCase):
         self.assertEqual(self.store().load(), Settings(tent_prompt=True))
         self.assertFalse(self.path.exists())
 
-    def test_round_trip_false(self) -> None:
-        self.store().save(Settings(tent_prompt=False))
-        self.assertEqual(self.store().load(), Settings(tent_prompt=False))
+    def test_preference_and_calibration_round_trips(self) -> None:
+        identity = (1., 0., 0., 0., 1., 0., 0., 0., 1.)
+        for settings in (
+            Settings(), Settings(tent_prompt=False), Settings(stand_prompt=True),
+            Settings(tent_enabled=False), Settings(sensor_calibration=identity),
+        ):
+            with self.subTest(settings=settings), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "settings.json"
+                SettingsStore(path).save(settings)
+                self.assertEqual(SettingsStore(path).load(), settings)
 
-    def test_round_trip_true(self) -> None:
-        self.store().save(Settings(tent_prompt=True))
-        self.assertEqual(self.store().load(), Settings(tent_prompt=True))
-
-    def test_round_trip_stand_prompt(self) -> None:
-        self.store().save(Settings(tent_prompt=True, stand_prompt=True))
-        self.assertEqual(
-            self.store().load(), Settings(tent_prompt=True, stand_prompt=True)
-        )
-
-    def test_retired_suspend_wake_preference_is_ignored_and_removed_on_save(self):
-        self.path.write_text(
-            '{"version": 1, "tent_prompt": true, "suspend_touch_wake": true}',
-            encoding="utf-8",
-        )
-        settings = self.store().load()
-        self.assertEqual(settings, Settings())
-        self.store().save(settings)
-        self.assertNotIn("suspend_touch_wake", json.loads(self.path.read_text()))
-
-    def test_round_trip_tent_enabled(self) -> None:
-        self.store().save(Settings(tent_enabled=False))
-        self.assertEqual(self.store().load(), Settings(tent_enabled=False))
-
-    def test_round_trip_sensor_calibration(self) -> None:
-        matrix = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
-        self.store().save(Settings(sensor_calibration=matrix))
-        self.assertEqual(
-            self.store().load(), Settings(sensor_calibration=matrix)
-        )
+    def test_legacy_defaults_and_retired_preference(self):
+        for extra in ({}, {"stand_prompt": False}, {"suspend_touch_wake": True}):
+            with self.subTest(extra=extra):
+                data = {"version": 1, "tent_prompt": True, **extra}
+                self.path.write_text(json.dumps(data), encoding="utf-8")
+                store = self.store()
+                settings = store.load()
+                self.assertEqual(settings, Settings())
+                self.assertEqual(list(self.path.parent.glob(CORRUPT_GLOB)), [])
+                store.save(settings)
+                self.assertNotIn("suspend_touch_wake", json.loads(self.path.read_text()))
 
     def test_payload_has_version_and_boolean(self) -> None:
         self.store().save(Settings(tent_prompt=False))
@@ -80,21 +68,6 @@ class SettingsLoadTests(unittest.TestCase):
                 "sensor_calibration": None,
             },
         )
-
-    def test_legacy_payload_without_stand_prompt_uses_safe_default(self) -> None:
-        self.path.write_text(
-            '{"version": 1, "tent_prompt": true}', encoding="utf-8"
-        )
-        self.assertEqual(self.store().load(), Settings(tent_prompt=True))
-        self.assertEqual(list(self.path.parent.glob(CORRUPT_GLOB)), [])
-
-    def test_legacy_payload_without_tent_enabled_defaults_to_enabled(self) -> None:
-        self.path.write_text(
-            '{"version": 1, "tent_prompt": true, "stand_prompt": false}',
-            encoding="utf-8",
-        )
-        self.assertTrue(self.store().load().tent_enabled)
-        self.assertEqual(list(self.path.parent.glob(CORRUPT_GLOB)), [])
 
     def test_save_is_atomic_and_private(self) -> None:
         store = self.store()
@@ -156,31 +129,19 @@ class SettingsCorruptionTests(unittest.TestCase):
     def corrupt_files(self) -> list[Path]:
         return sorted(self.path.parent.glob(CORRUPT_GLOB))
 
-    def test_non_utf8_file_is_quarantined(self) -> None:
-        payload = b'\xff\xfe{"version": 1, "tent_prompt": true}'
-        self.path.write_bytes(payload)
-        store = SettingsStore(self.path)
-        self.assertEqual(store.load(), Settings())
-        self.assertFalse(self.path.exists())
-        quarantined = self.corrupt_files()
-        self.assertEqual(len(quarantined), 1)
-        self.assertEqual(quarantined[0].read_bytes(), payload)
-        # The corrupt file is gone, so the next load is quiet and uses defaults.
-        self.assertEqual(store.load(), Settings())
-        self.assertEqual(len(self.corrupt_files()), 1)
-
-    def test_invalid_json_is_quarantined(self) -> None:
-        text = "{this is not json"
-        self.path.write_text(text, encoding="utf-8")
-        store = SettingsStore(self.path)
-        self.assertEqual(store.load(), Settings())
-        self.assertFalse(self.path.exists())
-        quarantined = self.corrupt_files()
-        self.assertEqual(len(quarantined), 1)
-        self.assertEqual(quarantined[0].read_text(encoding="utf-8"), text)
-        # A second load uses defaults and does not quarantine again.
-        self.assertEqual(store.load(), Settings())
-        self.assertEqual(len(self.corrupt_files()), 1)
+    def test_invalid_settings_are_quarantined_once_and_can_be_replaced(self):
+        for original in (b'\xff\xfe{"version": 1, "tent_prompt": true}', b"{this is not json"):
+            with self.subTest(original=original), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "settings.json"
+                path.write_bytes(original)
+                store = SettingsStore(path)
+                self.assertEqual(store.load(), Settings())
+                self.assertFalse(path.exists())
+                self.assertEqual(store.load(), Settings())
+                store.save(Settings(tent_prompt=False))
+                self.assertEqual(store.load(), Settings(tent_prompt=False))
+                quarantined, = path.parent.glob(CORRUPT_GLOB)
+                self.assertEqual(quarantined.read_bytes(), original)
 
     def test_invalid_schemas_are_quarantined(self) -> None:
         cases = [
@@ -199,7 +160,7 @@ class SettingsCorruptionTests(unittest.TestCase):
             '{"version": 1, "tent_prompt": true, "sensor_calibration": [2, 0, 0, 0, 2, 0, 0, 0, 2]}',
             '{"tent_prompt": true}',
         ]
-        for index, text in enumerate(cases):
+        for text in cases:
             with self.subTest(text=text):
                 for old in self.corrupt_files():
                     old.unlink()
@@ -219,14 +180,6 @@ class SettingsCorruptionTests(unittest.TestCase):
         self.assertEqual(len(names), 2)
         self.assertRegex(names[0], r"^settings\.json\.corrupt-\d{8}T\d{6}$")
         self.assertRegex(names[1], r"^settings\.json\.corrupt-\d{8}T\d{6}-1$")
-
-    def test_save_after_corruption_writes_valid_file(self) -> None:
-        self.path.write_text("{broken", encoding="utf-8")
-        store = SettingsStore(self.path)
-        self.assertEqual(store.load(), Settings())
-        store.save(Settings(tent_prompt=False))
-        self.assertEqual(store.load(), Settings(tent_prompt=False))
-        self.assertEqual(len(self.corrupt_files()), 1)
 
 
 if __name__ == "__main__":

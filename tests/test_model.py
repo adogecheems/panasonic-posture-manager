@@ -1,4 +1,4 @@
-"""Tests for the shared data model (Lead integration scope)."""
+"""Shared data model and snapshot validation."""
 
 import json
 import unittest
@@ -14,26 +14,19 @@ from panasonic_posture.model import (
     dumps_state,
     loads_state,
 )
-from panasonic_posture.linux.contracts.state_codec import parse_state_snapshot
-from panasonic_posture.linux.contracts.protocol import STATE_VERSION
-from panasonic_posture.snapshot_codec import parse_snapshot_data
+from panasonic_posture.contracts import STATE_VERSION
+from panasonic_posture.snapshot_codec import parse_snapshot, parse_snapshot_data
 
 
 class TargetTests(unittest.TestCase):
     def test_round_trip(self):
-        target = Target("tent", True, 180, True)
-        self.assertEqual(Target.from_dict(target.to_dict()), target)
-
-    def test_unavailable_target(self):
-        target = Target("unavailable", None, None, False)
-        self.assertEqual(Target.from_dict(target.to_dict()), target)
-
-    def test_from_dict_rejects_non_object(self):
-        with self.assertRaises(ValueError):
-            Target.from_dict([])
+        for target in (Target("tent", True, 180, True), Target()):
+            with self.subTest(mode=target.mode):
+                self.assertEqual(Target.from_dict(target.to_dict()), target)
 
     def test_from_dict_rejects_coercible_but_wrong_types(self):
         for target in (
+            [],
             {"mode": "sideways"},
             {"mode": "stand", "tablet": 1},
             {"mode": "stand", "tablet": "true"},
@@ -64,14 +57,10 @@ class SensorReadingTests(unittest.TestCase):
         self.assertAlmostEqual(reading.magnitude, 9.80665, places=3)
 
     def test_invalid_reading(self):
-        for vector in (None, (0.0, 0.0), (float("nan"), 0.0, 0.0)):
-            self.assertFalse(SensorReading(vector, 1.0).valid)
-
-    def test_missing_stamp_is_invalid(self):
-        self.assertFalse(SensorReading((0.0, 0.0, -9.8), None).valid)
-
-    def test_nonfinite_timestamp_is_invalid(self):
-        for stamp in (float("nan"), float("inf"), float("-inf")):
+        for vector in (None, (0., 0.), (float("nan"), 0., 0.), (10**400, 0, 0), (0, None, 9.81)):
+            with self.subTest(vector=vector):
+                self.assertFalse(SensorReading(vector, 1.0).valid)
+        for stamp in (None, float("nan"), float("inf"), float("-inf"), 10**400):
             with self.subTest(stamp=stamp):
                 self.assertFalse(SensorReading((0., 0., -9.8), stamp).valid)
 
@@ -121,7 +110,7 @@ class StateSnapshotTests(unittest.TestCase):
         )
         text = dumps_state(state)
         self.assertNotIn(" ", text)  # compact encoding for D-Bus
-        parsed = parse_state_snapshot(text)
+        parsed = parse_snapshot(text)
         self.assertEqual(parsed.instance, "x")
         self.assertEqual(parsed.generation, 5)
         self.assertEqual(parsed.target, state.target)
@@ -137,7 +126,7 @@ class StateSnapshotTests(unittest.TestCase):
     def test_legacy_state_defaults_to_no_posture_wait(self):
         state = StateSnapshot().to_dict()
         state.pop("posture_pending")
-        self.assertFalse(parse_state_snapshot(json.dumps(state)).posture_pending)
+        self.assertFalse(parse_snapshot(json.dumps(state)).posture_pending)
 
     def test_parsed_state_object_uses_the_same_strict_decoder(self):
         document = StateSnapshot(instance="parsed", generation=7,
@@ -157,7 +146,7 @@ class StateSnapshotTests(unittest.TestCase):
     def test_legacy_unsupported_state_without_tier_remains_unsupported(self):
         legacy = StateSnapshot(instance="old", supported=False).to_dict()
         legacy.pop("support_tier")
-        parsed = parse_state_snapshot(json.dumps(legacy))
+        parsed = parse_snapshot(json.dumps(legacy))
         self.assertFalse(parsed.supported)
         self.assertEqual(parsed.support_tier, "unsupported")
 
@@ -182,7 +171,7 @@ class StateSnapshotTests(unittest.TestCase):
                 document = dict(base)
                 document[key] = value
                 with self.assertRaises(ValueError):
-                    parse_state_snapshot(json.dumps(document))
+                    parse_snapshot(json.dumps(document))
 
 
 if __name__ == "__main__":

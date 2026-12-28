@@ -134,15 +134,19 @@ class SensorReading:
 
     @property
     def valid(self) -> bool:
-        if self.vector is None or self.stamp is None or len(self.vector) != 3:
+        if self.vector is None or self.stamp is None:
             return False
-        return math.isfinite(self.stamp) and all(math.isfinite(value) for value in self.vector)
+        try:
+            return (len(self.vector) == 3 and math.isfinite(self.stamp)
+                    and all(map(math.isfinite, self.vector)))
+        except (TypeError, OverflowError):
+            return False
 
     @property
     def magnitude(self) -> float:
         if not self.valid:
             return 0.0
-        return math.sqrt(sum(value * value for value in self.vector or ()))
+        return math.hypot(*self.vector)
 
 
 @dataclass

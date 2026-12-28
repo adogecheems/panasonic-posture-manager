@@ -4,8 +4,8 @@
 This helper is spawned by ``tests/integration/linux/check_dbus.py`` inside
 ``dbus-run-session``.  It starts the real daemon implementation (not a fake)
 with a private settings file and without touching the system bus, so the
-D-Bus contract and state serialization can be tested without root. The agent
-check selects healthy hardware fixtures through this test-only helper.
+D-Bus contract and state serialization can be tested without root. Both checks
+use the same hardware fixtures and never start device discovery.
 
 Usage::
 
@@ -15,6 +15,7 @@ Usage::
 from __future__ import annotations
 
 import sys
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -40,31 +41,21 @@ class Sensor:
         return SensorReading((0., 0., -9.81), linux_sample_clock(), 'sysfs')
 
 
-def ready_application(**options):
-    # Replace only hardware edges; the real daemon, policy, engine, persistence
-    # and authenticated session-bus protocol still run in the child process.
-    return CREATE_APPLICATION(
-        **options,
+def run(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 1:
+        raise SystemExit("usage: session_daemon.py <config-path>")
+    # The private bus isolates messages only. Always replace the hardware
+    # ports before constructing the real application and starting its engine.
+    create = partial(
+        ServiceApplication.create,
         profile=SimpleNamespace(id='integration', support_tier='validated'),
         sensor=Sensor(),
         switch=SimpleNamespace(read=lambda: (False, HardwareStatus.OK)),
         actuator=SimpleNamespace(release=lambda: None),
     )
-
-
-CREATE_APPLICATION = ServiceApplication.create
-
-
-def run(argv: list[str] | None = None) -> int:
-    args = list(sys.argv[1:] if argv is None else argv)
-    if not args:
-        raise SystemExit("usage: session_daemon.py <config-path>")
-    if args[1:] == ['--ready-fixture']:
-        with patch.object(ServiceApplication, 'create', side_effect=ready_application):
-            return main(["--session-bus", "--config", args[0]])
-    if args[1:]:
-        raise SystemExit('unknown integration fixture option')
-    return main(["--session-bus", "--config", args[0]])
+    with patch.object(ServiceApplication, 'create', create):
+        return main(["--session-bus", "--config", args[0]])
 
 
 if __name__ == "__main__":

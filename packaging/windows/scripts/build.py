@@ -202,7 +202,11 @@ def stage_application(destination: Path, runtime: Path, dependencies: Path) -> N
     """Materialize the same file set for fixtures or explicit tree inspection."""
     if destination.exists():
         raise ValueError('destination already exists')
-    files = application_files(runtime, dependencies)
+    stage_files(destination, application_files(runtime, dependencies))
+
+
+def stage_files(destination: Path, files: dict[str, Path | bytes]) -> dict[str, str]:
+    """Write one install root and hash the files as staged."""
     destination.mkdir(parents=True)
     manifest = {}
     for name, value in sorted(files.items()):
@@ -214,6 +218,7 @@ def stage_application(destination: Path, runtime: Path, dependencies: Path) -> N
             shutil.copy2(value, target)
         manifest[name] = file_digest(target)
     (destination / 'MANIFEST.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8', newline='\n')
+    return manifest
 
 
 def build(output: Path, runtime: Path, dependencies: Path) -> Path:

@@ -48,17 +48,8 @@ def make_input(root, event, name, *, phys="", capabilities=None, properties="0",
     write_text(device / "id" / "vendor", vendor)
     write_text(device / "id" / "product", product)
     write_text(device / "properties", properties)
-    values = {
-        "ev": "21",
-        "key": "0",
-        "rel": "0",
-        "abs": "0",
-        "msc": "0",
-        "sw": "0",
-        "led": "0",
-        "snd": "0",
-        "ff": "0",
-    }
+    values = dict.fromkeys(CAPABILITY_NAMES, "0")
+    values["ev"] = "21"
     values.update(capabilities or {})
     for capability, value in values.items():
         if value is None:
@@ -156,25 +147,16 @@ class BitmapTests(unittest.TestCase):
         self.assertEqual(sysfs.read_bitmap("FE"), 0xFE)
         self.assertEqual(sysfs.read_bitmap("0000000000000001"), 1)
 
-    def test_empty_bitmap_is_invalid(self):
-        for text in ("", "   ", "\n"):
-            with self.assertRaises(ValueError, msg=repr(text)):
-                sysfs.read_bitmap(text)
-
     def test_invalid_words_are_rejected(self):
-        for text in ("zz", "12gg", "-1", "1 2 3 4 x"):
-            with self.assertRaises(ValueError, msg=repr(text)):
+        too_wide = "1" * (sysfs.WORD_BITS // 4 + 1)
+        for text in ("", "   ", "\n", "zz", "12gg", "-1", "1 2 3 4 x", too_wide):
+            with self.subTest(text=text), self.assertRaises(ValueError):
                 sysfs.read_bitmap(text)
-
-    def test_word_too_wide_is_rejected(self):
-        with self.assertRaises(ValueError):
-            sysfs.read_bitmap("1" * (sysfs.WORD_BITS // 4 + 1))
 
     def test_invalid_word_width_is_rejected(self):
-        with self.assertRaises(ValueError):
-            sysfs.read_bitmap("1", word_bits=0)
-        with self.assertRaises(ValueError):
-            sysfs.read_bitmap("1", word_bits=63)
+        for bits in (0, 63):
+            with self.subTest(bits=bits), self.assertRaises(ValueError):
+                sysfs.read_bitmap("1", word_bits=bits)
 
 
 class CapabilityTests(unittest.TestCase):
@@ -384,103 +366,47 @@ class QuerySwitchTests(unittest.TestCase):
         self.assertIs(state, True)
         self.assertIs(status, HardwareStatus.OK)
 
-    def test_permission_error_is_not_reported_as_false(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "Intel HID switches",
-                       capabilities=switch_capabilities())
-            state, status = self.query(
-                tmp,
-                {"event0": {"name": "Intel HID switches",
-                            "open_error": PermissionError(errno.EACCES, "denied")}},
-            )
-        self.assertIsNone(state)
-        self.assertIs(status, HardwareStatus.PERMISSION)
+    def test_switch_device_errors_never_report_laptop(self):
+        name = "Intel HID switches"
+        for case, entry, expected in (
+            ("permission", {"name": name, "open_error": PermissionError(errno.EACCES, "denied")},
+             HardwareStatus.PERMISSION),
+            ("ioctl", {"name": name, "state_error": OSError(errno.EIO, "io error")},
+             HardwareStatus.READ_ERROR),
+            ("identity", {"name": "recycled device", "state": True}, HardwareStatus.READ_ERROR),
+            ("missing node", None, HardwareStatus.READ_ERROR),
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                make_input(tmp, "event0", name, capabilities=switch_capabilities())
+                state, status = self.query(tmp, {"event0": entry} if entry else {})
+                self.assertIsNone(state)
+                self.assertIs(status, expected)
 
-    def test_state_read_error_is_not_reported_as_false(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "Intel HID switches",
-                       capabilities=switch_capabilities())
-            state, status = self.query(
-                tmp,
-                {"event0": {"name": "Intel HID switches",
-                            "state_error": OSError(errno.EIO, "io error")}},
-            )
-        self.assertIsNone(state)
-        self.assertIs(status, HardwareStatus.READ_ERROR)
+    def test_unverifiable_switch_capabilities_fail_closed(self):
+        # A missing bitmap cannot prove that the device has no keys.
+        for field in ("ev", "key"):
+            for value in (None, "not-hex"):
+                with self.subTest(field=field, value=value), tempfile.TemporaryDirectory() as tmp:
+                    caps = switch_capabilities(**{field: value})
+                    make_input(tmp, "event0", "Intel HID switches", capabilities=caps)
+                    state, status = self.query(
+                        tmp, {"event0": {"name": "Intel HID switches", "state": True}}
+                    )
+                    self.assertIsNone(state)
+                    self.assertIs(status, HardwareStatus.READ_ERROR)
 
-    def test_malformed_capability_fails_closed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "Intel HID switches",
-                       capabilities=switch_capabilities(key="not-hex"))
-            state, status = self.query(
-                tmp, {"event0": {"name": "Intel HID switches", "state": True}}
-            )
-        self.assertIsNone(state)
-        self.assertIs(status, HardwareStatus.READ_ERROR)
-
-    def test_device_with_keys_is_never_used_as_switch(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "Intel HID switches",
-                       capabilities=switch_capabilities(key="1"))
-            state, status = self.query(
-                tmp, {"event0": {"name": "Intel HID switches", "state": True}}
-            )
-        self.assertFalse(state)
-        self.assertIs(status, HardwareStatus.ABSENT)
-
-    def test_switch_with_extra_switch_bits_is_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "Lid Switch",
-                       capabilities=switch_capabilities(sw="3"))
-            state, status = self.query(
-                tmp, {"event0": {"name": "Lid Switch", "state": True}}
-            )
-        self.assertFalse(state)
-        self.assertIs(status, HardwareStatus.ABSENT)
-
-    def test_missing_key_capability_fails_closed(self):
-        # Without the key bitmap we cannot prove "no EV_KEY": the device claims
-        # the tablet switch, so this is a read error rather than "absent".
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "Intel HID switches",
-                       capabilities=switch_capabilities(key=None))
-            state, status = self.query(
-                tmp, {"event0": {"name": "Intel HID switches", "state": True}}
-            )
-        self.assertIsNone(state)
-        self.assertIs(status, HardwareStatus.READ_ERROR)
-
-    def test_ev_declaring_key_type_is_rejected(self):
-        # backend/linux/switch.c rejects devices that declare EV_KEY events even
-        # when the key code bitmap is empty; Python must agree.
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "Intel HID switches",
-                       capabilities=switch_capabilities(ev="22"))
-            state, status = self.query(
-                tmp, {"event0": {"name": "Intel HID switches", "state": True}}
-            )
-        self.assertFalse(state)
-        self.assertIs(status, HardwareStatus.ABSENT)
-
-    def test_missing_ev_capability_fails_closed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "Intel HID switches",
-                       capabilities=switch_capabilities(ev=None))
-            state, status = self.query(
-                tmp, {"event0": {"name": "Intel HID switches", "state": True}}
-            )
-        self.assertIsNone(state)
-        self.assertIs(status, HardwareStatus.READ_ERROR)
-
-    def test_malformed_ev_capability_fails_closed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "Intel HID switches",
-                       capabilities=switch_capabilities(ev="not-hex"))
-            state, status = self.query(
-                tmp, {"event0": {"name": "Intel HID switches", "state": True}}
-            )
-        self.assertIsNone(state)
-        self.assertIs(status, HardwareStatus.READ_ERROR)
+    def test_only_dedicated_switches_are_candidates(self):
+        # Match the relay even if EV_KEY is declared with an empty key bitmap.
+        for name, overrides in (
+            ("Intel HID switches", {"key": "1"}),
+            ("Intel HID switches", {"ev": "22"}),
+            ("Lid Switch", {"sw": "3"}),
+        ):
+            with self.subTest(overrides=overrides), tempfile.TemporaryDirectory() as tmp:
+                make_input(tmp, "event0", name, capabilities=switch_capabilities(**overrides))
+                state, status = self.query(tmp, {"event0": {"name": name, "state": True}})
+                self.assertIs(state, False)
+                self.assertIs(status, HardwareStatus.ABSENT)
 
     def test_unreadable_ev_capability_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -492,24 +418,6 @@ class QuerySwitchTests(unittest.TestCase):
             )
         self.assertIsNone(state)
         self.assertIs(status, HardwareStatus.PERMISSION)
-
-    def test_identity_mismatch_is_a_read_error(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "Intel HID switches",
-                       capabilities=switch_capabilities())
-            state, status = self.query(
-                tmp, {"event0": {"name": "recycled device", "state": True}}
-            )
-        self.assertIsNone(state)
-        self.assertIs(status, HardwareStatus.READ_ERROR)
-
-    def test_missing_device_node_is_a_read_error(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "Intel HID switches",
-                       capabilities=switch_capabilities())
-            state, status = self.query(tmp, {})
-        self.assertIsNone(state)
-        self.assertIs(status, HardwareStatus.READ_ERROR)
 
     def test_unreadable_sysfs_name_is_treated_as_absent_or_error(self):
         with tempfile.TemporaryDirectory() as tmp:

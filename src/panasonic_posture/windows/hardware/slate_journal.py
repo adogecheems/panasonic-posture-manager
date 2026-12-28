@@ -6,8 +6,9 @@ import json
 import logging
 import os
 from pathlib import Path
-import tempfile
 import time
+
+from ..._storage import clear_journal, quarantine as quarantine_file, save_journal
 
 VERSION = 1
 MAX_JOURNAL_BYTES = 4096
@@ -34,13 +35,6 @@ class SlateJournal:
             if len(raw) > MAX_JOURNAL_BYTES:
                 raise ValueError('slate journal exceeds the size limit')
             document = json.loads(raw.decode('utf-8'))
-        except FileNotFoundError:
-            return None
-        except (ValueError, RecursionError) as error:
-            if quarantine:
-                self._quarantine(error)
-            return None
-        try:
             if not isinstance(document, dict) or set(document) != {
                     'version', 'original', 'desired'}:
                 raise ValueError('unexpected slate journal fields')
@@ -49,83 +43,22 @@ class SlateJournal:
             original, desired = document['original'], document['desired']
             if type(original) is not bool or type(desired) is not bool:
                 raise ValueError('slate journal states must be booleans')
-        except ValueError as error:
-            if quarantine:
-                self._quarantine(error)
+            return SlateLease(original, desired)
+        except FileNotFoundError:
             return None
-        return SlateLease(original, desired)
+        except (ValueError, RecursionError) as error:
+            if quarantine:
+                target = quarantine_file(self.path, int(self._clock()))
+                log.warning('invalid slate journal %s (%s), moved to %s', self.path, error, target)
+            return None
 
     def save(self, original: bool, desired: bool) -> None:
         if type(original) is not bool or type(desired) is not bool:
             raise ValueError('slate journal states must be booleans')
-        directory = self.path.parent
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        try:
-            os.chmod(directory, 0o700)
-        except OSError:
-            pass
-        payload = json.dumps(
-            {'version': VERSION, 'original': original, 'desired': desired},
-            separators=(',', ':'),
-        )
-        descriptor, temporary = tempfile.mkstemp(
-            prefix=f'.{self.path.name}.', suffix='.tmp', dir=directory
-        )
-        try:
-            with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.chmod(temporary, 0o600)
-            os.replace(temporary, self.path)
-            self._fsync_directory()
-        except BaseException:
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
-            raise
+        save_journal(self.path, {'version': VERSION, 'original': original, 'desired': desired})
 
     def clear(self) -> None:
-        try:
-            self.path.unlink()
-        except FileNotFoundError:
-            return
-        except OSError as error:
-            log.warning('cannot remove slate journal %s: %s', self.path, error)
-            raise
-        self._fsync_directory()
-
-    def _quarantine(self, reason: BaseException | str) -> None:
-        stamp = int(self._clock())
-        target = self.path.with_name(f'{self.path.name}.corrupt-{stamp}')
-        counter = 0
-        while target.exists():
-            counter += 1
-            target = self.path.with_name(f'{self.path.name}.corrupt-{stamp}-{counter}')
-        try:
-            self.path.replace(target)
-            log.warning(
-                'slate journal %s was invalid (%s); moved to %s',
-                self.path, reason, target.name,
-            )
-        except OSError as error:
-            log.warning('slate journal %s is invalid (%s): %s', self.path, reason, error)
-            raise
-
-    def _fsync_directory(self) -> None:
-        try:
-            descriptor = os.open(
-                self.path.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0)
-            )
-        except OSError:
-            return
-        try:
-            os.fsync(descriptor)
-        except OSError:
-            pass
-        finally:
-            os.close(descriptor)
+        clear_journal(self.path)
 
 
 def lease_path(display_journal_path: str | os.PathLike[str]) -> Path:

@@ -4,6 +4,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from panasonic_posture.linux.contracts import protocol
+from panasonic_posture.policy import PolicyConfig
 
 
 class ErrorCodeTests(unittest.TestCase):
@@ -49,6 +50,9 @@ class ContractTests(unittest.TestCase):
         )
         self.assertIsNotNone(method, name)
         return method
+
+    def test_iio_failover_leaves_time_for_the_first_sysfs_sample(self):
+        self.assertGreaterEqual(PolicyConfig().stale_seconds - protocol.IIO_NO_SAMPLE_SECONDS, 2.0)
 
     def test_identity_constants(self):
         self.assertEqual(protocol.NAME, "work.mmoe.panasonic.Posture")

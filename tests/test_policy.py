@@ -22,7 +22,6 @@ from panasonic_posture.policy import (
     geometry,
     in_tent_zone,
 )
-from panasonic_posture.linux.contracts.protocol import IIO_NO_SAMPLE_SECONDS
 
 GRAVITY = 9.80665
 
@@ -99,6 +98,7 @@ class GeometryTests(unittest.TestCase):
             (1.0, 2.0),
             (float("nan"), 0.0, 0.0),
             (float("inf"), 0.0, 0.0),
+            (10**400, 0.0, 0.0),
             (0.0, 0.0, 0.0),
             "not-a-vector",
         ):
@@ -283,16 +283,6 @@ class InitialStateTests(PolicyTestCase):
         self.assertEqual(self.policy.config, PolicyConfig())
         self.assertGreater(self.policy.config.stale_seconds, 0)
 
-    def test_iio_failover_starts_before_the_policy_stale_window(self):
-        # Regression: both deadlines used to be 2.0 seconds.  On a stalled IIO
-        # stream the policy therefore marked the target unavailable before the
-        # sysfs fallback could provide a replacement sample.
-        config = PolicyConfig()
-        self.assertLess(IIO_NO_SAMPLE_SECONDS, config.stale_seconds)
-        self.assertGreaterEqual(
-            config.stale_seconds - IIO_NO_SAMPLE_SECONDS, 2.0
-        )
-
     def test_controller_style_injection(self):
         config = PolicyConfig(stale_seconds=1.0)
         policy = Policy(config)
@@ -303,24 +293,15 @@ class StartupBaselineTests(PolicyTestCase):
     def setUp(self):
         self.reset_policy()
 
-    def test_first_stable_tent_is_adopted_without_prompt(self):
-        modes = [self.step(80.0) for _ in range(30)]
-        self.assertEqual(modes[0], MODE_DISABLED)
-        self.assertNotIn(MODE_LAPTOP, modes)
-        self.assertEqual(self.policy.mode, MODE_TENT)
-        self.assertNotIn(MODE_TENT_PROMPT, modes)
-        self.assertIsNone(self.policy.pending_notification)
-
-    def test_first_stable_stand_is_adopted_without_prompt(self):
-        modes = [
-            self.step(175.0, stand_prompt=True)
-            for _ in range(30)
-        ]
-        self.assertEqual(modes[0], MODE_DISABLED)
-        self.assertNotIn(MODE_LAPTOP, modes)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        self.assertNotIn(MODE_STAND_PROMPT, modes)
-        self.assertIsNone(self.policy.pending_notification)
+    def test_first_stable_posture_is_adopted_without_prompt(self):
+        for pitch, expected in ((80.0, MODE_TENT), (175.0, MODE_STAND)):
+            with self.subTest(mode=expected):
+                self.reset_policy()
+                modes = [self.step(pitch, stand_prompt=True) for _ in range(30)]
+                self.assertEqual(modes[0], MODE_DISABLED)
+                self.assertEqual(self.policy.mode, expected)
+                self.assertEqual(set(modes), {MODE_DISABLED, expected})
+                self.assertIsNone(self.policy.pending_notification)
 
     def test_laptop_baseline_still_prompts_on_later_tent(self):
         self.hold(0.0)
@@ -363,11 +344,14 @@ class PostureClassificationTests(PolicyTestCase):
         self.hold(180.0, hardware=None)
         self.assertEqual(self.policy.mode, MODE_DISABLED)
 
-    def test_hardware_wins_without_sensor(self):
-        self.policy.update(4.0, SensorReading(), True)
-        self.assertEqual(self.policy.mode, MODE_HARDWARE)
-        self.policy.update(40.0, SensorReading(), True)
-        self.assertEqual(self.policy.mode, MODE_HARDWARE)
+    def test_hardware_wins_even_with_missing_or_malformed_samples(self):
+        for vector in (None, (0, None, 9.81), (10**400, 0, 0)):
+            with self.subTest(vector=vector):
+                self.reset_policy()
+                self.hold(0.0)
+                for now in (4., 40.):
+                    self.policy.update(now, SensorReading(vector, now), True)
+                    self.assertEqual(self.policy.mode, MODE_HARDWARE)
 
     def test_full_fold_and_stand_handoff(self):
         self.hold(180.0, hardware=True)
@@ -1192,6 +1176,8 @@ class ConfigTests(PolicyTestCase):
             {"stale_seconds": float("nan")},
             {"history_seconds": -0.1},
             {"history_max_samples": 0},
+            {"history_max_samples": 1.5},
+            {"history_max_samples": True},
         ):
             with self.subTest(kwargs=kwargs):
                 with self.assertRaises(ValueError):

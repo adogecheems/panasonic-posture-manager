@@ -31,7 +31,6 @@ def resident_icon():
 
 
 class ResidentTray(QObject):
-    confirmation_failed = pyqtSignal()
     _toast_clicked = pyqtSignal(object)
     _toast_failed = pyqtSignal(object)
 
@@ -54,14 +53,14 @@ class ResidentTray(QObject):
         self.quitting = False
         self._stop_future = None
         self._stop_deadline = None
-        self.sent = set()
+        self._sent_epochs = {}
         self._toast_factory = toast_factory
         self._toast = None
         # WinRT callbacks may run off the Qt thread or arrive after replacement.
         self._toast_clicked.connect(self._native_click, Qt.ConnectionType.QueuedConnection)
         self._toast_failed.connect(self._native_failure, Qt.ConnectionType.QueuedConnection)
         self.notice = None
-        self._pending_notice = None
+        self._tray_notice = None
         self._notice_click_until = 0.0
         self.instance = None
         self._tooltip = None
@@ -92,7 +91,6 @@ class ResidentTray(QObject):
             window.connection_lost.connect(self.unavailable)
             window.destroyed.connect(self.window_destroyed)
         else:
-            self.confirmation_failed.connect(self._show_confirmation_failure)
             self.timer.timeout.connect(self._poll_client)
             self.client.start(self.update_state, self.unavailable)
             # The tray owns this client until a window exists, so it also owns
@@ -143,12 +141,7 @@ class ResidentTray(QObject):
             log.exception('cannot construct the native window')
             if not self.quitting:
                 self.timer.start(max(1, round(TICK_SECONDS * 1000)))
-                title = self._('Could not open the window')
-                detail = self._('Please try again.')
-                if self.enabled:
-                    self.tray.showMessage(title, detail, self.icon, 5000)
-                else:
-                    QMessageBox.critical(None, title, detail)
+                self._show_error(self._('Could not open the window'), self._('Please try again.'))
             return False
         finally:
             self._loading_window = False
@@ -164,21 +157,19 @@ class ResidentTray(QObject):
         return True
 
     def eventFilter(self, watched, event):
-        if watched is self.window and event.type() == QEvent.Type.Close and not self.enabled and not self.quitting:
+        if watched is self.window and event.type() == QEvent.Type.Close and not self.quitting:
             event.ignore()
-            self.quit()
-            return True
-        if watched is self.window and event.type() == QEvent.Type.Close and self.enabled and not self.quitting:
-            event.ignore()
-            self.window.hide()
+            if self.enabled:
+                self.window.hide()
+            else:
+                self.quit()
             return True
         return super().eventFilter(watched, event)
 
     def activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             self._tray_activation.stop()
-            if not self._notice_click_consumed():
-                self.show_window()
+            self._finish_tray_activation()
         elif reason == QSystemTrayIcon.ActivationReason.Trigger:
             # Windows may report one toast click as this tray trigger followed
             # by messageClicked. Delay the tray action so a following notice
@@ -203,11 +194,21 @@ class ResidentTray(QObject):
         if toast is not None:
             toast.close()
 
+    def _show_error(self, title, detail):
+        # Qt emits the same messageClicked signal for errors and prompts.
+        self._tray_notice = None
+        if self.enabled:
+            self.tray.showMessage(title, detail, self.icon, 5000)
+        else:
+            QMessageBox.critical(self.window, title, detail)
+
     def _tray_click(self):
-        if self._toast is None:
-            self.open_notice()
-        elif not self.quitting:
+        if self._tray_notice is None:
             self.show_window()
+        elif self._tray_notice == self.notice:
+            self.open_notice()
+        else:
+            self._finish_tray_activation()
 
     def _native_click(self, toast):
         if self.quitting:
@@ -225,6 +226,7 @@ class ResidentTray(QObject):
             self._send_notice(self.notice[2], native=False)
 
     def _send_notice(self, prompt, *, native=True):
+        self._tray_notice = None
         _ = self._
         if prompt == 'tent':
             title = _('Switch to tent mode?')
@@ -237,6 +239,7 @@ class ResidentTray(QObject):
             if self._toast.show(title, body):
                 return
             self._close_toast()
+        self._tray_notice = self.notice
         self.tray.showMessage(title, body, self.icon, 15000)
 
     def open_notice(self):
@@ -251,37 +254,28 @@ class ResidentTray(QObject):
         notice = self.notice
         self._close_toast()
         self.notice = None
-        if self._lazy and self.window is None:
-            self._pending_notice = notice
+        if self.window is None:
             future = self.client.confirm_prompt(notice[2], notice[1])
-            future.add_done_callback(self._notice_finished)
+            future.add_done_callback(lambda result: self._notice_finished(notice, result))
             return
         # The page owns busy/error handling and rechecks the same snapshot before
         # sending the epoch-bound confirmation.
         self.window.home.confirm()
 
-    def _notice_finished(self, future):
-        try:
-            future.result()
-        except BaseException:
-            notice = getattr(self, '_pending_notice', None)
-            if notice_confirmable(self._latest_state, notice):
-                self.notice = notice
-            self.confirmation_failed.emit()
-        finally:
-            self._pending_notice = None
-
-    def _show_confirmation_failure(self):
-        if not self.quitting:
-            self.tray.showMessage(
-                self._('Could not confirm the mode change'),
-                self._('Open the app and check the Current posture page.'),
-                self.icon,
-                5000,
-            )
+    def _notice_finished(self, notice, future):
+        if self.quitting or notice_token(self._latest_state) != notice:
+            return
+        if not future.cancelled() and future.exception() is None:
+            return
+        if notice_confirmable(self._latest_state, notice):
+            self.notice = notice
+        self._show_error(
+            self._('Could not confirm the mode change'),
+            self._('Open the app and check the Current posture page.'),
+        )
 
     def _notice_confirmable(self) -> bool:
-        if self._lazy and self.window is None:
+        if self.window is None:
             return notice_confirmable(self._latest_state, self.notice)
         # A local action already in flight cannot submit another confirmation.
         # Treat that like any other temporarily unconfirmable notice so the
@@ -306,35 +300,25 @@ class ResidentTray(QObject):
         self._latest_state = state
         mode = (state.get('applied') or {}).get('mode')
         text = mode_label('tablet' if mode == 'hardware' else mode, _)
-        tooltip = self._title + ' · ' + text
+        tooltip = self._title + ' ' + text
         if tooltip != self._tooltip:
             self._tooltip = tooltip
             self.tray.setToolTip(tooltip)
         if state['instance'] != self.instance:
             self._close_toast()
             self.instance = state['instance']
-            self.sent.clear()
+            self._sent_epochs.clear()
         epoch, prompt = state['pending_notification'], state['pending_prompt']
-        if (not self.enabled or not self.tray.supportsMessages() or not state['supported'] or
-                not state['session_connected'] or state['error_code'] or state['hardware'] is not False or
-                epoch is None or prompt not in ('tent', 'stand')):
-            # Keep the token across temporary unconfirmable snapshots. A
-            # toast already handed to Windows may still be clicked in Action
-            # Center after the prompt briefly disappears and returns with the
-            # same epoch. _notice_confirmable() still validates the current
-            # snapshot before sending anything.
-            if self._lazy and self.window is not None:
-                self.window.update_state(state)
-            return
-        key = epoch, prompt
-        if key not in self.sent:
-            # Policy epochs only advance. Keep one latest notice per prompt type;
-            # temporarily hidden/unconfirmable prompts must not pop up again.
-            self.sent = {old for old in self.sent if old[1] != prompt}
-            self.sent.add(key)
+        # Keep each delivered prompt across temporary gaps in confirmability.
+        # A click still has to match the current snapshot.
+        notice = notice_token(state)
+        if (epoch is not None and self._sent_epochs.get(prompt) != epoch
+                and self.enabled and self.tray.supportsMessages()
+                and notice_confirmable(state, notice)):
+            self._sent_epochs[prompt] = epoch
             self._close_toast()
             self._notice_click_until = 0.0
-            self.notice = notice_token(state)
+            self.notice = notice
             self._send_notice(prompt)
         if self._lazy and self.window is not None:
             self.window.update_state(state)
@@ -345,7 +329,7 @@ class ResidentTray(QObject):
         self.notice = None
         self._notice_click_until = 0.0
         self._tooltip = None
-        self.tray.setToolTip(self._title + ' · ' + self._('Connecting to the background service…'))
+        self.tray.setToolTip(self._title + ' ' + self._('Connecting to the background service…'))
         if self._lazy and self.window is not None:
             self.window.unavailable()
 
@@ -399,12 +383,10 @@ class ResidentTray(QObject):
             log.exception('cannot stop posture control')
             self._stop_deadline = None
             self.quit_action.setEnabled(True)
-            title = self._('Could not quit the app')
-            detail = self._('The app is still running. Wait a moment and try quitting again.')
-            if self.enabled:
-                self.tray.showMessage(title, detail, self.icon, 5000)
-            else:
-                QMessageBox.critical(self.window, title, detail)
+            self._show_error(
+                self._('Could not quit the app'),
+                self._('The app is still running. Wait a moment and try quitting again.'),
+            )
             return
         self._finish_quit()
 
@@ -415,14 +397,8 @@ class ResidentTray(QObject):
         self.app.quit()
 
     def window_destroyed(self):
-        if not self.quitting:
-            self.quitting = True
-            self.timer.stop()
-            self.activation_timer.stop()
-            self._tray_activation.stop()
-            self._close_observers()
-            self.tray.hide()
-            self.client.stop()
+        self.window = None
+        self.shutdown()
         self.app.quit()
 
 

@@ -44,8 +44,6 @@ class PosePresentation:
     ) -> Pose:
         """Return the pose to draw for this tick."""
 
-        pose = candidate if isinstance(candidate, Pose) else Pose(candidate)
-
         if hardware is True:
             # The physical switch confirms tablet mode without any delay.
             self.value = Pose.TABLET
@@ -58,13 +56,13 @@ class PosePresentation:
             self._reset()
             return self.value
 
+        pose = Pose(candidate)
         if pose == Pose.UNKNOWN:
             # Do not let an unclassified frame discard an in-flight candidate.
             return self.value
 
         if pose == self.value:
-            self.pending = None
-            self.pending_since = None
+            self._reset()
             return self.value
         if pose != self.pending:
             # New candidate: it has to persist for settle_seconds.

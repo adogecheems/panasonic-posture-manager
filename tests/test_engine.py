@@ -120,10 +120,8 @@ class FakeController:
         self.update_calls: list = []
         self.acknowledge_calls: list = []
         self.set_manual_calls: list = []
-        self.confirm_calls: list = []
-        self.stand_confirm_calls: list = []
-        self.confirm_result = True
-        self.stand_confirm_result = True
+        self.confirm_tent = mock.Mock(return_value=True)
+        self.confirm_stand = mock.Mock(return_value=True)
         self.reset_calls = 0
 
     @property
@@ -179,14 +177,6 @@ class FakeController:
             self.error_code = error_code or ErrorCode.INTERNAL
             self.error_detail = error_detail
         return True
-
-    def confirm_tent(self, epoch) -> bool:
-        self.confirm_calls.append(epoch)
-        return self.confirm_result
-
-    def confirm_stand(self, epoch) -> bool:
-        self.stand_confirm_calls.append(epoch)
-        return self.stand_confirm_result
 
     def reset_after_suspend(self) -> None:
         self.reset_calls += 1
@@ -553,23 +543,13 @@ class StateSnapshotTests(EngineTestCase):
         self.assertEqual(engine.state.support_tier, "compatible")
         self.assertEqual(engine.state.backend.value, "ready")
 
-    def test_settings_apply_tent_prompt_at_construction(self) -> None:
-        self.settings = FakeSettings(tent_prompt=False)
-        engine = self.make()
-        self.assertFalse(engine.state.tent_prompt)
-        self.assertFalse(self.controller.tent_prompt)
-
-    def test_settings_apply_tent_enabled_at_construction(self) -> None:
-        self.settings = FakeSettings(tent_enabled=False)
-        engine = self.make()
-        self.assertFalse(engine.state.tent_enabled)
-        self.assertFalse(self.controller.tent_enabled)
-
-    def test_settings_apply_stand_prompt_at_construction(self) -> None:
-        self.settings = FakeSettings(stand_prompt=True)
-        engine = self.make()
-        self.assertTrue(engine.state.stand_prompt)
-        self.assertTrue(self.controller.stand_prompt)
+    def test_saved_preferences_reach_the_controller_and_initial_snapshot(self):
+        for field, value in (("tent_prompt", False), ("tent_enabled", False), ("stand_prompt", True)):
+            with self.subTest(field=field):
+                controller = FakeController()
+                engine = self.make(controller=controller, settings=FakeSettings(**{field: value}))
+                self.assertIs(getattr(controller, field), value)
+                self.assertIs(getattr(engine.state, field), value)
 
     def test_settings_load_failure_keeps_defaults(self) -> None:
         self.settings.load_error = OSError("cannot read")
@@ -1299,84 +1279,45 @@ class ModeMethodTests(EngineTestCase):
         self.assertTrue(engine.set_mode("tent"))
         self.assertNotIn("retry", self.actuator.calls)
 
-    def test_set_tent_prompt_persists_and_is_idempotent(self) -> None:
-        engine = self.make()
-        self.assertTrue(engine.set_tent_prompt(False))
-        self.assertEqual(self.settings.saved, [Settings(tent_prompt=False)])
-        self.assertFalse(self.controller.tent_prompt)
-        self.assertFalse(engine.set_tent_prompt(False))
-        self.assertEqual(len(self.settings.saved), 1)
+    def test_preference_changes_are_transactional_and_idempotent(self):
+        for field, value in (("tent_prompt", False), ("tent_enabled", False), ("stand_prompt", True)):
+            with self.subTest(field=field):
+                controller, settings = FakeController(), FakeSettings()
+                engine = self.make(controller=controller, settings=settings)
+                change = getattr(engine, f"set_{field}")
 
-    def test_set_tent_enabled_persists_and_is_idempotent(self) -> None:
-        engine = self.make()
-        self.assertTrue(engine.set_tent_enabled(False))
-        self.assertEqual(self.settings.saved, [Settings(tent_enabled=False)])
-        self.assertFalse(self.controller.tent_enabled)
-        self.assertFalse(engine.set_tent_enabled(False))
-        self.assertEqual(len(self.settings.saved), 1)
+                settings.fail = True
+                with self.assertRaises(ServiceError) as caught:
+                    change(value)
+                self.assertEqual(caught.exception.code, ErrorCode.CONFIG_WRITE)
+                self.assertIs(getattr(controller, field), not value)
+                self.assertIs(getattr(engine.state, field), not value)
 
-    def test_set_tent_enabled_write_failure_keeps_old_value(self) -> None:
-        engine = self.make()
-        self.settings.fail = True
-        with self.assertRaises(ServiceError) as caught:
-            engine.set_tent_enabled(False)
-        self.assertEqual(caught.exception.code, ErrorCode.CONFIG_WRITE)
-        self.assertTrue(self.controller.tent_enabled)
-        self.assertTrue(engine.state.tent_enabled)
+                settings.fail = False
+                self.assertTrue(change(value))
+                self.assertIs(getattr(controller, field), value)
+                self.assertFalse(change(value))
+                self.assertEqual(settings.saved, [Settings(**{field: value})])
 
-    def test_set_tent_prompt_write_failure_keeps_old_value(self) -> None:
-        engine = self.make()
-        self.settings.fail = True
-        with self.assertRaises(ServiceError) as caught:
-            engine.set_tent_prompt(False)
-        self.assertEqual(caught.exception.code, ErrorCode.CONFIG_WRITE)
-        self.assertTrue(self.controller.tent_prompt)
-        self.assertTrue(engine.state.tent_prompt)
-
-    def test_set_stand_prompt_persists_and_preserves_tent_prompt(self) -> None:
+    def test_changing_one_preference_keeps_the_others(self):
         engine = self.make()
         self.assertTrue(engine.set_stand_prompt(True))
-        self.assertEqual(
-            self.settings.saved,
-            [Settings(tent_prompt=True, stand_prompt=True)],
-        )
-        self.assertTrue(self.controller.stand_prompt)
-        self.assertFalse(engine.set_stand_prompt(True))
-        self.assertEqual(len(self.settings.saved), 1)
         self.assertTrue(engine.set_tent_prompt(False))
-        self.assertEqual(
-            self.settings.saved[-1],
-            Settings(tent_prompt=False, stand_prompt=True),
-        )
+        self.assertEqual(self.settings.saved[-1], Settings(tent_prompt=False, stand_prompt=True))
 
-    def test_set_stand_prompt_write_failure_keeps_old_value(self) -> None:
-        engine = self.make()
-        self.settings.fail = True
-        with self.assertRaises(ServiceError) as caught:
-            engine.set_stand_prompt(True)
-        self.assertEqual(caught.exception.code, ErrorCode.CONFIG_WRITE)
-        self.assertFalse(self.controller.stand_prompt)
-        self.assertFalse(engine.state.stand_prompt)
-
-    def test_confirm_tent_success_and_expiry(self) -> None:
-        engine = self.make()
-        self.controller.confirm_result = True
-        self.assertTrue(engine.confirm_tent(3))
-        self.assertEqual(self.controller.confirm_calls[-1], 3)
-        self.controller.confirm_result = False
-        with self.assertRaises(ServiceError) as caught:
-            engine.confirm_tent(4)
-        self.assertEqual(caught.exception.code, ErrorCode.EXPIRED_CONFIRMATION)
-
-    def test_confirm_stand_success_and_expiry(self) -> None:
-        engine = self.make()
-        self.controller.stand_confirm_result = True
-        self.assertTrue(engine.confirm_stand(3))
-        self.assertEqual(self.controller.stand_confirm_calls[-1], 3)
-        self.controller.stand_confirm_result = False
-        with self.assertRaises(ServiceError) as caught:
-            engine.confirm_stand(4)
-        self.assertEqual(caught.exception.code, ErrorCode.EXPIRED_CONFIRMATION)
+    def test_confirm_prompt_success_and_expiry(self):
+        for prompt in ("tent", "stand"):
+            with self.subTest(prompt=prompt):
+                controller = FakeController()
+                engine = self.make(controller=controller)
+                confirm = getattr(engine, f"confirm_{prompt}")
+                self.assertTrue(confirm(3))
+                handler = getattr(controller, f"confirm_{prompt}")
+                handler.assert_called_once_with(3)
+                handler.return_value = False
+                with self.assertRaises(ServiceError) as caught:
+                    confirm(4)
+                self.assertEqual(caught.exception.code, ErrorCode.EXPIRED_CONFIRMATION)
 
 
 class RetryTests(EngineTestCase):

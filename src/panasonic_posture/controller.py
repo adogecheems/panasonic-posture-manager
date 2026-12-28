@@ -143,7 +143,7 @@ class Controller:
         """
 
         try:
-            normalized = mode if isinstance(mode, Mode) else Mode(str(mode))
+            normalized = Mode(mode)
         except ValueError:
             raise ValueError(ErrorCode.INVALID_MODE) from None
         if normalized == Mode.TABLET:
@@ -255,19 +255,16 @@ class Controller:
             # The geometry reached the tent zone before the switch released.
             # Apply that target on the first released tick instead of waiting
             # through another settle window exposed as laptop orientation.
-            target = Target(
-                mode=TARGET_TENT,
-                tablet=True,
-                rotation=180,
-                disable_internal_input=self._input_control,
-            )
+            target = self._software_target(TARGET_TENT)
         elif self.policy.mode == MODE_DISABLED:
             # Stale/invalid sensor data releases the software takeover even in
             # manual mode: without sensor evidence we cannot keep a fake
             # tablet posture.
             target = Target()
         else:
-            target = self._software_target()
+            mode = (AUTO_TARGET_MODES.get(self.policy.mode, TARGET_LAPTOP)
+                    if self.manual == Mode.AUTO else str(self.manual))
+            target = self._software_target(mode)
 
         if target != self.target:
             self.generation += 1
@@ -303,35 +300,11 @@ class Controller:
 
     # -- internals -----------------------------------------------------------
 
-    def _software_target(self) -> Target:
-        if self.manual == Mode.AUTO:
-            mode = AUTO_TARGET_MODES.get(self.policy.mode, TARGET_LAPTOP)
-        else:
-            mode = str(self.manual)
-        if mode == TARGET_LAPTOP:
-            return Target(
-                mode=TARGET_LAPTOP,
-                tablet=False,
-                rotation=0,
-                disable_internal_input=False,
-            )
-        if mode == TARGET_TENT:
-            return Target(
-                mode=TARGET_TENT,
-                tablet=True,
-                rotation=180,
-                disable_internal_input=self._input_control,
-            )
-        if mode == TARGET_STAND:
-            return Target(
-                mode=TARGET_STAND,
-                tablet=True,
-                rotation=0,
-                disable_internal_input=self._input_control,
-            )
+    def _software_target(self, mode: str) -> Target:
+        takeover = mode in (TARGET_TENT, TARGET_STAND)
         return Target(
-            mode=TARGET_LAPTOP,
-            tablet=False,
-            rotation=0,
-            disable_internal_input=False,
+            mode=mode,
+            tablet=takeover,
+            rotation=180 if mode == TARGET_TENT else 0,
+            disable_internal_input=takeover and self._input_control,
         )
