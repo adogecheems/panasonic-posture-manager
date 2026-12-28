@@ -4,13 +4,13 @@
 
 # Panasonic 2-in-1 Tablet Posture Management Tool
 
-[简体中文](README.md) · English · [日本語](README.ja.md)
+[简体中文](README.md) | English | [日本語](README.ja.md)
 
 On **Windows and Linux**, this app automatically adjusts the built-in screen orientation to match how you position your convertible laptop.
 
 The display on a Panasonic Let's note can turn the wrong way in tent or stand mode. I built this app to rotate the picture 180° in tent mode and keep it in normal landscape orientation in stand mode.
 
-**Current version: 3.2.3** · [Download the app](https://github.com/adogecheems/panasonic-posture-manager/releases)
+**Current version: 3.4.0** | [Download the app](https://github.com/adogecheems/panasonic-posture-manager/releases)
 
 ## Supported devices and installation
 
@@ -69,4 +69,4 @@ On both platforms, the laptop and operating system handle input when the screen 
 | The app shows “Posture unconfirmed” after startup or doesn't detect tablet mode | Some devices only report their posture when the hinge moves. Open the laptop, then fold the screen all the way back against the base. You don't need to restart the app. |
 | The keyboard can't wake Windows in tablet mode | Press the power button briefly. If you unfolded the laptop while the screen was off and the keyboard still can't wake it, see [Windows wake troubleshooting (in Chinese)](MAINTENANCE.md#windows). |
 
-[Installation, removal and maintenance guide (in Chinese)](MAINTENANCE.md) · [License (AGPL-3.0-or-later)](LICENSE)
+[Installation, removal and maintenance guide (in Chinese)](MAINTENANCE.md) | [License (AGPL-3.0-or-later)](LICENSE)

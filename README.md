@@ -4,13 +4,13 @@
 
 # 松下二合一平板电脑姿态管理工具
 
-简体中文 · [English](README.en.md) · [日本語](README.ja.md)
+简体中文 | [English](README.en.md) | [日本語](README.ja.md)
 
 这款工具支持 **Windows 和 Linux**，能根据翻转本的摆放方式自动调整内屏方向。
 
 松下 Let's note 立成帐篷或用作支架时，系统有时会把画面转错方向。为了让画面在帐篷模式下翻转 180°、在支架模式下保持正常横屏，我写了这款应用。
 
-**当前版本：3.2.3** · [下载安装包](https://github.com/adogecheems/panasonic-posture-manager/releases)
+**当前版本：3.4.0** | [下载安装包](https://github.com/adogecheems/panasonic-posture-manager/releases)
 
 ## 适用设备与安装
 
@@ -69,4 +69,4 @@
 | 折成平板开机后显示“姿态待确认”，或未进入平板姿态 | 部分设备要到首次翻折才会报告姿态。请先展开屏幕，再完全折到机身背面，无需重启应用。 |
 | Windows 平板姿态下，键盘无法唤醒电脑 | 请短按电源键唤醒。如果熄屏期间已展开为笔记本，键盘仍无法唤醒电脑，请查看 [Windows 唤醒排查步骤](MAINTENANCE.md#windows)。 |
 
-[安装、卸载与维护指南](MAINTENANCE.md) · [许可证（AGPL-3.0-or-later）](LICENSE)
+[安装、卸载与维护指南](MAINTENANCE.md) | [许可证（AGPL-3.0-or-later）](LICENSE)

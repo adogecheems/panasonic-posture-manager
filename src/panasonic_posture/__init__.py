@@ -4,4 +4,4 @@ The distribution version is the single source of truth used by packaging and
 the runtime state schema.
 """
 
-__version__ = "3.2.3"
+__version__ = "3.4.0"
