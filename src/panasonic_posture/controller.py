@@ -286,7 +286,7 @@ class Controller:
             self._clear_release_candidate()
             return
         pitch, roll, _flat = self.policy.current_geometry
-        if not in_tent_zone(pitch, roll):
+        if not in_tent_zone(pitch, roll, self.config):
             self._clear_release_candidate()
             return
         # After release, only retain a confirmed candidate while the new

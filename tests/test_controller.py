@@ -6,6 +6,7 @@ import unittest
 from panasonic_posture.controller import Controller
 from panasonic_posture.model import Mode, SensorReading, Target
 from panasonic_posture.contracts import ErrorCode
+from panasonic_posture.policy import PolicyConfig
 
 
 def sample(pitch, stamp, magnitude=9.81):
@@ -96,6 +97,13 @@ class ManualModeTests(ControllerTestCase):
 
 
 class AutomaticModeTests(ControllerTestCase):
+    def test_hardware_exit_uses_the_same_tent_zone_as_automatic_detection(self):
+        for minimum, pitch, expected in ((60., 62., "tent"), (75., 70., "unavailable")):
+            with self.subTest(minimum=minimum):
+                self.controller = Controller(config=PolicyConfig(tent_min_pitch=minimum))
+                self.assertEqual(self.hold(pitch, hardware=True)[1].mode, "hardware")
+                self.assertEqual(self.step(pitch)[1].mode, expected)
+
     def test_tent_reentry_after_laptop_keeps_input_enabled_until_confirmed(self):
         self.hold(80.0)
         old_epoch = self.controller.pending_notification

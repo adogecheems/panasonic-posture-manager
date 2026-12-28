@@ -92,13 +92,15 @@ class ServiceApplication:
         real hardware, D-Bus, root-only device nodes or the user's settings.
         """
         resolved_profile = profile if profile is not None else load_profile()
-        resolved_controller = controller if controller is not None else Controller()
+        resolved_controller = controller if controller is not None else Controller(
+            config=getattr(resolved_profile, "policy", None)
+        )
         if resolved_controller.generation == 0:
             # A random starting generation makes feedback from a previous
             # service instance useless instead of accidentally matching.
             resolved_controller.generation = secrets.randbits(31)
         resolved_presentation = (
-            presentation if presentation is not None else PosePresentation()
+            presentation if presentation is not None else PosePresentation(resolved_controller.config)
         )
         resolved_settings = settings if settings is not None else SettingsStore(config_path)
         resolved_access = access if access is not None else AccessControl(None)

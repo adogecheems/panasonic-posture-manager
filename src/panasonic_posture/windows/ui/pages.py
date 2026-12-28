@@ -18,6 +18,7 @@ from ...contracts import ALL_ERROR_CODES, MODES, ErrorCode
 from ...frontend.actions import ActionRunner, SettingsModel
 from ...frontend.ports import UIClient
 from ...frontend.state import PostureModel, Detail
+from ...product import AUTHOR_NAME, GITHUB_LABEL, GITHUB_URL
 from .widgets import (
     WINDOW_LIGHT, WINDOW_DARK, TEXT_LIGHT, TEXT_DARK, MUTED_LIGHT, MUTED_DARK,
     Illustration, Page, ModeRadio, SettingRow, SwitchRow, row_style,
@@ -27,7 +28,6 @@ from .update_check import UpdateChecker
 from .labels import mode_label
 
 
-GITHUB_URL = 'https://github.com/adogecheems/panasonic-posture-manager'
 APP_VERSION = display_version()
 CARD_INSET = 16
 APPEARANCE_MODES = (Theme.AUTO, Theme.LIGHT, Theme.DARK)
@@ -374,12 +374,10 @@ class Settings(Page):
         )
         self.version_card.hBoxLayout.addSpacing(CARD_INSET)
         self.add_card(group, self.version_card, (self.update_button,))
-        self.add_card(group, SettingRow(QIcon(), _('Author'), 'adogecheems'))
+        self.add_card(group, SettingRow(QIcon(), _('Author'), AUTHOR_NAME))
         self.github_button = HyperlinkButton(GITHUB_URL, _('Open repository'))
         self.github_button.setAccessibleName(_('Open repository'))
-        github = SettingRow(
-            QIcon(), _('GitHub'), 'github.com/adogecheems/panasonic-posture-manager'
-        )
+        github = SettingRow(QIcon(), _('GitHub'), GITHUB_LABEL)
         github.hBoxLayout.addWidget(
             self.github_button, 0, Qt.AlignmentFlag.AlignVCenter
         )

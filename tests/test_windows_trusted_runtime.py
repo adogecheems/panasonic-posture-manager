@@ -39,6 +39,8 @@ class Guard:
 
 
 class RuntimeTests(unittest.TestCase):
+    PROFILES = ('data/profiles/cfqv8.json', 'data/profiles/cfqv9.json', 'data/profiles/cfqv1.json')
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -48,9 +50,7 @@ class RuntimeTests(unittest.TestCase):
                      'runtime/DLLs/dummy.dll',
                      'app/panasonic_posture/windows/service/daemon.py',
                      'app/panasonic_posture/windows/session/agent.py',
-                     'data/profiles/cfqv8.json',
-                     'data/profiles/cfqv9.json',
-                     'data/profiles/cfqv1.json'):
+                     *self.PROFILES):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'fixture')
@@ -68,6 +68,8 @@ class RuntimeTests(unittest.TestCase):
         return runtime
 
     def test_fixed_program_and_isolated_arguments_are_derived_from_pinned_installation(self):
+        extra_profile = self.root / 'data/profiles/other.json'
+        extra_profile.write_bytes(b'fixture')
         runtime = self.runtime()
         journal = self.root.parent / 'user data' / 'display.json'
         self.assertEqual(runtime.agent_arguments(journal), [str(self.root / 'runtime/python-hardware.exe'),
@@ -75,6 +77,7 @@ class RuntimeTests(unittest.TestCase):
         paths = [path for path, _ in self.guard.paths]
         self.assertIn(self.root / 'runtime/python-hardware.exe', paths)
         self.assertIn(self.root / 'app/panasonic_posture/windows/session/agent.py', paths)
+        self.assertIn(extra_profile, paths)
         stop = 'Global\\PanasonicPostureManager.Stop.' + 'a' * 32
         self.assertEqual(runtime.agent_arguments(journal, stop_event=stop)[-2:], ['--stop-event', stop])
         with self.assertRaises(ValueError):
@@ -114,7 +117,14 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(guard.closed)
 
     def test_missing_product_profiles_are_rejected_as_an_incomplete_runtime(self):
-        (self.root / 'data/profiles/cfqv9.json').unlink()
-        with self.assertRaisesRegex(ValueError, 'data/profiles/cfqv9.json'):
-            TrustedRuntime(self.root, verifier=self.guard)
-        self.assertTrue(self.guard.closed)
+        for name in self.PROFILES:
+            with self.subTest(missing=name):
+                guard = Guard()
+                path = self.root / name
+                path.unlink()
+                try:
+                    with self.assertRaisesRegex(ValueError, name):
+                        TrustedRuntime(self.root, verifier=guard)
+                    self.assertTrue(guard.closed)
+                finally:
+                    path.write_bytes(b'fixture')

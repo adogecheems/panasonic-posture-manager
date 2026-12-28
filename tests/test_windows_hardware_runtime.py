@@ -1,12 +1,14 @@
 """Hardware-service composition: ordering, physical gating and cleanup."""
+from pathlib import Path
 import struct
+from tempfile import TemporaryDirectory
 import threading
 import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from panasonic_posture.model import HardwareStatus, Pose
+from panasonic_posture.model import HardwareStatus, Pose, SensorInfo, SensorReading
 from panasonic_posture.windows.hardware.convertible_slate import NativeSlateDevice, SlateDeviceAbsent
 from panasonic_posture.windows.hardware.machine_profile import resolve_windows_profile
 from panasonic_posture.windows.service.application import create_hardware_runtime
@@ -151,6 +153,39 @@ class Supervisor:
 
 
 class HardwareRuntimeTests(unittest.TestCase):
+    def test_only_the_matching_profile_changes_automatic_tent_detection(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        (directory / 'custom.json').write_text(
+            '{"match":"Custom","policy":{"tent_min_pitch":60.0}}', encoding='utf-8')
+        for product, expected in (('Custom', Pose.TENT), ('Other', Pose.LAPTOP)):
+            with self.subTest(product=product):
+                profile = resolve_windows_profile(('Vendor', product), profile_dirs=[directory])
+                # A 62 degree pitch falls between the custom and default entry thresholds.
+                now = 0.
+                sensor = SimpleNamespace(
+                    info=SensorInfo(ready=True, backend='windows-winrt'),
+                    reading=lambda: SensorReading((0., -8.7, -4.6), now),
+                )
+                switch = Switch([])
+                with patch.multiple(
+                    'panasonic_posture.windows.service.application',
+                    WindowsSensor=Mock(return_value=sensor), IndicatorSwitch=Mock(return_value=switch),
+                ):
+                    engine = create_hardware_runtime(runtime=Mock(), settings=object(), profile=profile,
+                                                     wake=Mock(), clock=lambda: now).engine
+                self.addCleanup(engine.shutdown)
+                for now in (0., .5, 1.):
+                    engine.tick()
+                self.assertEqual(engine.state.target.mode, expected.value)
+                self.assertIs(engine.state.pose, expected)
+                self.assertFalse(engine.state.target.disable_internal_input)
+                switch.value = True
+                now += .1
+                engine.tick()
+                self.assertEqual(engine.state.target.mode, 'hardware')
+                self.assertIs(engine.state.pose, Pose.TABLET)
+                self.assertIsNone(engine.state.applied)
+
     def start_production_runtime(self, open_device, clock, *, identity=('Panasonic Corporation', 'CFQV8')):
         events = []
         backend = Mock(failure=None)

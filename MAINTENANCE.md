@@ -251,6 +251,34 @@ packaging\windows\dev\run.cmd --language zh_CN
 
 Linux 默认使用会话语言，开发时可在启动命令前加 `LANGUAGE=ja` 测试日语界面。Windows 默认使用系统显示语言，可用 `--language en|zh_CN|ja` 指定语言，或用 `--background` 在后台启动。
 
+### 按机型调整姿态识别
+
+两个平台都先按实际硬件能力工作。找不到机型文件时使用通用配置，仍会探测物理开关、传感器和显示能力。Linux 还会探测内置输入设备。只有一个合格加速度计时，无需指定驱动名称。存在多个候选时须由机型配置明确区分，名称相同或能力无法核实时拒绝猜测。
+
+共享的 v1 机型文件位于 [data/profiles/](data/profiles/)。Linux 优先查找 `/etc/panasonic-posture-manager/profiles/`。Windows 使用随 MSI 安装的受保护文件，调整后需重新构建安装包。不要在用户设置文件中写入机型参数。
+
+只需调参时可以放置一个只包含 `match`、`policy` 和可选 `version` 的 JSON 文件。下面的示例将指定设备的帐篷俯仰角下限改为 60°，进入延迟改为 0.8 秒。请将厂商和产品名换成实际值。
+
+```json
+{
+  "match": {"vendor": "Example Vendor", "product": "Example Convertible"},
+  "policy": {"tent_min_pitch": 60, "enter_seconds": 0.8}
+}
+```
+
+按目录优先级和文件名字典序查找。第一份匹配的完整机型文件提供硬件信息。排在它之前的第一份匹配调参文件只替换识别参数，保留设备名称、传感器安装方向和支持级别。也可以直接在完整机型文件中添加 `policy`。只填写有实测依据的差异，未填写的参数使用 [PolicyConfig](src/panasonic_posture/policy.py) 的默认值。
+
+| 可选参数 | 含义 |
+| --- | --- |
+| `tent_min_pitch`、`tent_max_pitch`、`tent_max_roll` | 进入帐篷的俯仰角范围和最大侧倾角 |
+| `tent_hold_min_pitch`、`tent_hold_max_pitch`、`tent_hold_max_roll` | 保持帐篷的角度范围，须覆盖进入范围 |
+| `stand_min_flat`、`stand_hold_min_flat` | 进入与保持支架的最小平放角 |
+| `settle_max_angle_degrees`、`stable_seconds`、`history_seconds` | 相邻样本的稳定角度差上限、稳定时长和平滑窗口 |
+| `enter_seconds`、`tent_leave_seconds`、`stand_leave_seconds` | 进入延迟及两种姿态各自的退出延迟 |
+| `tent_reentry_seconds`、`stale_seconds` | 帐篷重新进入宽限期和样本有效期 |
+
+角度使用度。帐篷进入范围须跨过 90°，上限低于支架进入角。时间使用秒，取值为 0 到 5，样本有效期必须大于 0。未知字段、错误类型、非有限值或矛盾的范围会使整组 `policy` 失效，服务记录警告并保留有效的硬件配置。调参不会改变物理折叠优先级、用户确认偏好、租约或输入控制权限。
+
 ## 构建与验证
 
 ### 测试

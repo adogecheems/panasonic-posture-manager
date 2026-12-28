@@ -15,12 +15,13 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from ..contracts import SensorSource
+from ..hardware import iio
+from ..hardware.iio import IIO_DEVICE_GLOB
+from ..hardware.profile import DEFAULT_ACCEL_NAME, apply_mount
 
 # Intel-ISH reads on the CFQV8 take 0.57-0.66 s. Allow normal jitter before
 # treating a slow sysfs read as a source failure.
 SYSFS_SLOW_READ_SECONDS = 1.8
-IIO_DEVICE_GLOB = "iio:device*"
-DEFAULT_ACCEL_NAME = "accel_3d"
 LOG = logging.getLogger(__name__)
 
 
@@ -111,13 +112,13 @@ class SysfsSampleSource:
         self,
         profile: Any,
         *,
-        root: str | Path = "/sys/bus/iio/devices",
+        root: str | Path | None = None,
         apply_mount: Callable[[Sequence[float], Sequence[float] | None], Iterable[Any]]
         | None = None,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._profile = profile
-        self._root = Path(root)
+        self._root = Path(root) if root is not None else iio.IIO_ROOT
         self._apply_mount = apply_mount
         self._monotonic = monotonic
         self._scale = 1.0
@@ -126,21 +127,13 @@ class SysfsSampleSource:
         self._matrix: tuple[float, ...] | None = None
 
     def _mount(self, values: list[float]) -> tuple[float, float, float]:
-        mounted: Iterable[Any]
-        if self._apply_mount is None:
-            from ..hardware.profile import apply_mount
-
-            mounted = apply_mount(values, self._matrix)
-        else:
-            mounted = self._apply_mount(values, self._matrix)
-        return _vector3(mounted, "sysfs")
+        mount = self._apply_mount if self._apply_mount is not None else apply_mount
+        return _vector3(mount(values, self._matrix), "sysfs")
 
     def open(self) -> None:
         name = getattr(self._profile, "accel_name", None) or DEFAULT_ACCEL_NAME
-        from ..hardware.iio import find_sysfs_accel
-
         try:
-            device = find_sysfs_accel(self._root, name)
+            device = iio.find_sysfs_accel(self._root, name)
         except (OSError, RuntimeError) as error:
             raise SourceUnavailable(f"sysfs: {error}") from error
         try:
@@ -173,10 +166,8 @@ class SysfsSampleSource:
         # Profile override first, then the device's mount matrix, then identity.
         matrix = getattr(self._profile, "mount_matrix", None)
         if matrix is None:
-            from ..hardware.iio import read_iio_mount
-
             try:
-                matrix = read_iio_mount(device)
+                matrix = iio.read_iio_mount(device)
             except ValueError:
                 matrix = None
         self._matrix = (

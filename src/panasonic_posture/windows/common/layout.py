@@ -1,5 +1,13 @@
-"""Locate the repository or installed bundle that contains Windows modules."""
+"""Windows bundle layout shared by the installer and runtime."""
 from pathlib import Path
+
+# Check for missing files even if the profile directory itself is incomplete.
+# Additional profiles are discovered independently of these installation checks.
+REQUIRED_PROFILE_FILES = (
+    'data/profiles/cfqv8.json',
+    'data/profiles/cfqv9.json',
+    'data/profiles/cfqv1.json',
+)
 
 
 def distribution_root(module_file: str | Path) -> Path:
@@ -21,4 +29,4 @@ def distribution_root(module_file: str | Path) -> Path:
     return root
 
 
-__all__ = ['distribution_root']
+__all__ = ['REQUIRED_PROFILE_FILES', 'distribution_root']

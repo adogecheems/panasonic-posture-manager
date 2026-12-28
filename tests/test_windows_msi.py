@@ -15,6 +15,7 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 from panasonic_posture.windows.app.identity import APP_USER_MODEL_ID
+from panasonic_posture.windows.common.layout import REQUIRED_PROFILE_FILES
 from tests.test_windows_packaging import runtime_inputs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -106,6 +107,21 @@ class MsiPayloadTests(unittest.TestCase):
             self.assertIn(script, service)
             self.assertNotIn(script, main)
         self.assertFalse(any(name.endswith('.cmd') for name in main.keys() | service.keys()))
+
+    def test_extra_profile_is_shipped_but_cannot_replace_a_required_profile(self):
+        extra = 'data/profiles/other.json'
+        files = self.roles['main'] | self.roles['service'] | {extra: b'{}'}
+        with patch.object(msi.BUNDLE, 'application_files', return_value=files.copy()):
+            roles = msi.payload_files(self.runtime, self.dependencies)
+        self.assertIn(extra, roles['service'])
+        self.assertNotIn(extra, roles['main'])
+        for name in REQUIRED_PROFILE_FILES:
+            with self.subTest(missing=name):
+                incomplete = files.copy()
+                del incomplete[name]
+                with patch.object(msi.BUNDLE, 'application_files', return_value=incomplete):
+                    with self.assertRaisesRegex(ValueError, f'service MSI payload is missing {name}'):
+                        msi.payload_files(self.runtime, self.dependencies)
 
     def test_generated_components_are_deterministic_and_register_the_service(self):
         groups = self.roles

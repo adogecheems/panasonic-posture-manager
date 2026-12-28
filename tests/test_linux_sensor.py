@@ -16,6 +16,8 @@ from tests._test_support import require_linux
 
 require_linux()
 
+from panasonic_posture.linux.hardware import iio
+from panasonic_posture.linux.hardware.profile import Profile
 from panasonic_posture.linux.service import sensor as sensor_module
 from panasonic_posture.linux.service.sensor import (
     IioSampleSource,
@@ -382,6 +384,34 @@ class SysfsSampleSourceTests(unittest.TestCase):
 
     def source(self, **kwargs) -> SysfsSampleSource:
         return SysfsSampleSource(None, root=self.root, **kwargs)
+
+    def test_sysfs_uses_the_iio_root_and_only_explicit_name_preferences(self):
+        self.make_device(name="panel", scale="1")
+        self.device = self.root / "iio:device1"
+        self.device.mkdir()
+        self.make_device(scale="2")
+        for profile, expected in (
+            (Profile(accel_name="accel_3d"), (2., 4., -6.)),
+            (Profile(accel_name="panel"), (1., 2., -3.)),
+        ):
+            with self.subTest(name=profile.accel_name), mock.patch.object(iio, "IIO_ROOT", self.root):
+                with closing(SysfsSampleSource(profile)) as source:
+                    source.open()
+                    self._assert_vector(source.read(), expected)
+        with self.assertRaises(SourceUnavailable):
+            SysfsSampleSource(Profile(), root=self.root).open()
+
+    def test_incomplete_default_device_cannot_hide_a_usable_sensor(self):
+        self.make_device(name="panel")
+        junk = self.root / "iio:device1"
+        junk.mkdir()
+        (junk / "name").write_text("accel_3d\n", encoding="utf-8")
+        for profile in (Profile(), Profile(accel_name="accel_3d")):
+            with self.subTest(name=profile.accel_name), closing(
+                SysfsSampleSource(profile, root=self.root)
+            ) as source:
+                source.open()
+                self._assert_vector(source.read(), (0.1, 0.2, -0.3))
 
     def test_scales_the_single_usable_generic_accelerometer(self) -> None:
         self.make_device(name="kxcjk1013", offset="1")

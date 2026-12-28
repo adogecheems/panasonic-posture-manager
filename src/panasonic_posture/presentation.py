@@ -9,7 +9,7 @@ Fresh, non-unknown candidates need ``settle_seconds`` before replacing it.
 from __future__ import annotations
 
 from .model import Pose
-from .policy import PolicyConfig
+from .policy import DEFAULT_POLICY, PolicyConfig
 
 # How long a new recognised pose must persist before it replaces the drawing.
 SETTLE_SECONDS = 0.3
@@ -24,7 +24,7 @@ class PosePresentation:
         settle_seconds: float = SETTLE_SECONDS,
         stale_seconds: float | None = None,
     ) -> None:
-        self.config = config if config is not None else PolicyConfig()
+        self.config = config if config is not None else DEFAULT_POLICY
         self.settle_seconds = settle_seconds
         self.stale_seconds = (
             self.config.stale_seconds if stale_seconds is None else stale_seconds

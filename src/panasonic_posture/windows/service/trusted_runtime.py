@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 from typing import Protocol
 
-from panasonic_posture.windows.common.layout import distribution_root
+from panasonic_posture.windows.common.layout import REQUIRED_PROFILE_FILES, distribution_root
 from panasonic_posture.windows.common.security import WindowsSecurity, U32, I32, HANDLE
 
 SYSTEM = 'S-1-5-18'
@@ -176,9 +176,7 @@ class TrustedRuntime:
                          HARDWARE_PTH,
                          'app/panasonic_posture/windows/service/daemon.py',
                          'app/panasonic_posture/windows/session/agent.py',
-                         'data/profiles/cfqv8.json',
-                         'data/profiles/cfqv9.json',
-                         'data/profiles/cfqv1.json'):
+                         *REQUIRED_PROFILE_FILES):
                 if not (self.root / name).is_file():
                     raise ValueError(f'incomplete installed runtime: {name}')
             paths = list((self.root / 'runtime').glob('python*._pth'))

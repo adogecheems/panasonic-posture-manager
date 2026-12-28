@@ -4,15 +4,14 @@ import json
 import re
 from urllib.parse import unquote, urlsplit
 
+from ...product import GITHUB_REPOSITORY, GITHUB_URL
+
 
 PROXY_ENDPOINT = 'https://proxy.mmoe.work/'
-GITHUB_REPOSITORY = 'adogecheems/panasonic-posture-manager'
 GITHUB_RELEASE_API = (
     f'https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/latest'
 )
-GITHUB_RELEASE_REDIRECT = (
-    f'https://github.com/{GITHUB_REPOSITORY}/releases/latest'
-)
+GITHUB_RELEASE_REDIRECT = f'{GITHUB_URL}/releases/latest'
 MAX_RELEASE_RESPONSE = 256 * 1024
 _VERSION = re.compile(r'[vV]?(\d+(?:\.\d+){0,3})')
 

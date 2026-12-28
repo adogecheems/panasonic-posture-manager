@@ -15,6 +15,7 @@ require_linux()
 
 from panasonic_posture.frontend.state import PostureModel
 from panasonic_posture.linux.contracts.state_codec import parse_state_snapshot
+from panasonic_posture.linux.hardware.profile import load_profile
 from panasonic_posture.linux.hardware.sysfs import SwitchReader
 from panasonic_posture.linux.service import application
 from panasonic_posture.model import HardwareStatus, Pose, SensorReading, SensorInfo
@@ -22,19 +23,42 @@ from tests.test_linux_sysfs import FakeDevices, make_input, switch_capabilities
 
 
 class ApplicationTests(unittest.TestCase):
-    def make(self, switch, *, name=None, development=False):
+    def make(self, switch, *, name=None, development=False, profile=None):
         sensor = mock.Mock(info=SensorInfo())
         sensor.reading.return_value = SensorReading()
         config = Path(self.enterContext(tempfile.TemporaryDirectory())) / "settings.json"
         return application.ServiceApplication.create(
             stop=threading.Event(),
             config_path=config,
-            profile=SimpleNamespace(id="generic", support_tier="compatible", switch_name=name),
+            profile=profile or SimpleNamespace(id="generic", support_tier="compatible", switch_name=name),
             development=development,
             sensor=sensor,
             switch=switch,
             actuator=mock.Mock(error_code=None, state=None, running=False),
         )
+
+    def test_profile_tunes_detection_without_restricting_other_devices(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (directory / "custom.json").write_text(
+            '{"match":"Custom","policy":{"tent_min_pitch":75}}', encoding="utf-8")
+        for product, expected in (("Custom", "laptop"), ("Other", "tent")):
+            with self.subTest(product=product):
+                profile = load_profile(("Vendor", product), directory)
+                switch = mock.Mock()
+                switch.read.return_value = (False, HardwareStatus.OK)
+                with mock.patch.object(application, "linux_sample_clock", return_value=0.) as clock:
+                    app = self.make(switch, profile=profile)
+                self.addCleanup(app.close)
+                app.start()
+                for stamp in (0., 0.5, 1.):
+                    clock.return_value = stamp
+                    app.sensor.reading.return_value = SensorReading((0., -9.2, -3.35), stamp)
+                    app.engine.tick(stamp)
+                self.assertEqual(app.engine.state.target.mode, expected)
+                self.assertIsNone(app.engine.state.applied)
+                switch.read.return_value = (True, HardwareStatus.OK)
+                app.engine.tick(1.1)
+                self.assertEqual(app.engine.state.target.mode, "hardware")
 
     def boot(self, sample, *, reader=None, switch=None, **options):
         if reader is None:

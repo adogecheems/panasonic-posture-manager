@@ -81,7 +81,8 @@ class SourceTests(unittest.TestCase):
                 PowerShellSource()
         spawn.assert_not_called()
 
-    def test_optional_direction_script_has_no_sensor_setting_writes_and_never_uses_a_shell(self):
+    @patch('panasonic_posture.windows.hardware.sensor.SAMPLE_MAX_AGE', 1.25)
+    def test_script_rechecks_identity_at_sample_expiry_without_sensor_writes_or_shell(self):
         import base64
         process = SimpleNamespace(stdout=io.BytesIO(b''), poll=lambda: 0, wait=lambda timeout: 0)
         for enabled in (False, True):
@@ -95,6 +96,10 @@ class SourceTests(unittest.TestCase):
                 script = base64.b64decode(arguments[-1]).decode('utf-16-le')
                 self.assertEqual('SimpleOrientationSensor' in script, enabled)
                 self.assertNotIn('__ORIENTATION_', script)
+                self.assertIn('$sampleMaxAgeSeconds=1.25', script)
+                self.assertEqual(script.count('$identityCheck.Elapsed.TotalSeconds -ge $sampleMaxAgeSeconds'), 2)
+                self.assertIn('$enumerationTimeoutMs=2000', script)
+                self.assertEqual(script.count('$task.Wait($enumerationTimeoutMs)'), 2 if enabled else 1)
                 self.assertNotRegex(script, r'\.(ReportInterval|ReadingTransform)\s*=')
                 self.assertNotIn('shell', spawn.call_args.kwargs)
 
@@ -131,6 +136,24 @@ class SourceTests(unittest.TestCase):
 
 
 class ManagerTests(unittest.TestCase):
+    def test_acquisition_clock_tolerance_does_not_extend_published_sample_lifetime(self):
+        observed = datetime.fromtimestamp(1000., timezone.utc).isoformat()
+        for offset, accepted in ((.049, True), (.051, False), (-2., True), (-2.001, False)):
+            with self.subTest(offset=offset):
+                now = 50.
+                sensor = WindowsSensor(mount_matrix=IDENTITY, clock=lambda: now)
+                self.addCleanup(sensor.close)
+                sample = frame(1000. + offset, observed_at=observed)
+                if not accepted:
+                    with self.assertRaises(SensorError):
+                        sensor._publish(sample, now, 1000.)
+                    continue
+                sensor._publish(sample, now, 1000.)
+                self.assertEqual(sensor.reading().stamp, min(now, now + offset))
+                now += -.001 if offset > 0 else .001
+                self.assertFalse(sensor.info.ready)
+                self.assertFalse(sensor.reading().valid)
+
     def test_live_stream_can_supply_a_fresh_frame_after_sleep(self):
         for fresh in (True, False):
             with self.subTest(fresh=fresh):

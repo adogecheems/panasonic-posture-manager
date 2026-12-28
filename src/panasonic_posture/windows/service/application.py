@@ -65,11 +65,12 @@ def create_hardware_runtime(
         clock=clock,
         fallback_factory=lambda: AcpiPhysicalSwitch(trusted_startup_baseline=False),
     )
+    controller = Controller(config=getattr(resolved_profile, 'policy', None), input_control=False)
     engine = Engine(
-        controller=Controller(input_control=False),
+        controller=controller,
         sensor=sensor,
         actuator=DisplayOnlyInput(),
-        presentation=PosePresentation(),
+        presentation=PosePresentation(config=controller.config),
         settings=settings,
         device=device or DeviceInfo(
             id=resolved_profile.id,

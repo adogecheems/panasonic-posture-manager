@@ -56,11 +56,13 @@ __ORIENTATION_SETUP__
 $selector=[Windows.Devices.Sensors.Accelerometer]::GetDeviceSelector([Windows.Devices.Sensors.AccelerometerReadingType]::Standard)
 $sensor=$null
 $ids=@()
+$sampleMaxAgeSeconds=__SAMPLE_MAX_AGE_SECONDS__
+$enumerationTimeoutMs=2000
 $identityCheck=[Diagnostics.Stopwatch]::StartNew()
 while (-not $parent.HasExited) {
     # Device enumeration is expensive. Keep the authenticated sensor object
     # and revalidate selection at the sample freshness horizon.
-    if ($ids.Count -eq 0 -or $identityCheck.Elapsed.TotalSeconds -ge 2) {
+    if ($ids.Count -eq 0 -or $identityCheck.Elapsed.TotalSeconds -ge $sampleMaxAgeSeconds) {
         $operation=[Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($selector)
         $task=$asTask.MakeGenericMethod([Windows.Devices.Enumeration.DeviceInformationCollection]).Invoke($null,@($operation))
         $opening=$null -eq $sensor
@@ -69,10 +71,10 @@ while (-not $parent.HasExited) {
             if ($null -eq $sensor) { throw 'Windows accelerometer is unavailable' }
             $deviceId=$sensor.DeviceId
         }
-        if (-not $task.Wait(2000)) { throw 'Accelerometer enumeration timed out' }
+        if (-not $task.Wait($enumerationTimeoutMs)) { throw 'Accelerometer enumeration timed out' }
         # If opening the sensor was slow, refresh discovery once against the
         # opened sensor before publishing the first sample.
-        if ($opening -and $identityCheck.Elapsed.TotalSeconds -ge 2) {
+        if ($opening -and $identityCheck.Elapsed.TotalSeconds -ge $sampleMaxAgeSeconds) {
             continue
         }
         $ids=@($task.Result | ForEach-Object { $_.Id })
@@ -119,7 +121,7 @@ if ($orientationTypeAvailable) {
         if ($null -eq $orientationSensor) { throw 'Simple orientation is unavailable' }
         $operation=[Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($orientationSelector)
         $task=$asTask.MakeGenericMethod([Windows.Devices.Enumeration.DeviceInformationCollection]).Invoke($null,@($operation))
-        if (-not $task.Wait(2000)) { throw 'Simple orientation enumeration timed out' }
+        if (-not $task.Wait($enumerationTimeoutMs)) { throw 'Simple orientation enumeration timed out' }
         $orientationIds=@($task.Result | ForEach-Object { $_.Id })
         if ($orientationIds.Count -ne 1 -or $orientationIds[0] -ne $orientationSensor.DeviceId) {
             throw 'Simple orientation identity is ambiguous or changed'
@@ -145,6 +147,11 @@ class SensorError(ValueError):
 
 class StaleSample(SensorError):
     """A cached frame may be followed by fresh data on the same connection."""
+
+
+def _valid_acquisition_age(age: float) -> bool:
+    # Allow small clock skew only before clamping a reading to its receipt time.
+    return -.05 <= age <= SAMPLE_MAX_AGE
 
 
 def _timestamp(value: object) -> float:
@@ -190,7 +197,7 @@ class SampleTracker:
             raise SensorError('acquisition time moved backwards')
         # Check both the child observation and receipt age. Pipe backlog and
         # a sensor returning an old cached frame must fail before publication.
-        if not -.05 <= observed - stamp <= SAMPLE_MAX_AGE or not -.05 <= wall_time - observed <= SAMPLE_MAX_AGE:
+        if not _valid_acquisition_age(observed - stamp) or not _valid_acquisition_age(wall_time - observed):
             raise StaleSample('sensor sample is old or from the future')
         if self.anchor is None:
             self.anchor = received_at, wall_time
@@ -198,7 +205,7 @@ class SampleTracker:
         if abs((wall_time - anchor_wall) - (received_at - anchor_mono)) > CLOCK_TOLERANCE:
             raise SensorError('wall clock changed during acquisition')
         mapped = anchor_mono + stamp - anchor_wall
-        if not -.05 <= received_at - mapped <= SAMPLE_MAX_AGE:
+        if not _valid_acquisition_age(received_at - mapped):
             raise StaleSample('sensor sample is stale')
         self.last_received = received_at
         if self.last_timestamp is not None:
@@ -236,6 +243,7 @@ class PowerShellSource:
             raise ValueError('orientation acquisition must be explicitly enabled')
         program = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
         script = STREAM_SCRIPT.replace('__PARENT_PID__', str(os.getpid())).replace('__PARENT_START__', str(_parent_start_time()))
+        script = script.replace('__SAMPLE_MAX_AGE_SECONDS__', str(SAMPLE_MAX_AGE))
         script = script.replace('__ORIENTATION_SETUP__', ORIENTATION_SETUP if include_orientation else '')
         script = script.replace('__ORIENTATION_READ__', ORIENTATION_READ if include_orientation else '')
         encoded = base64.b64encode(script.encode('utf-16-le')).decode('ascii')
@@ -324,12 +332,12 @@ class WindowsSensor:
                     if not isinstance(value, dict):
                         raise OrientationError('orientation-sensor-unavailable')
                     observed = _timestamp(value.get('observed_at'))
-                    if (not -.05 <= _timestamp(frame.get('observed_at')) - observed <= SAMPLE_MAX_AGE or
-                            not -.05 <= wall - observed <= SAMPLE_MAX_AGE):
+                    if (not _valid_acquisition_age(_timestamp(frame.get('observed_at')) - observed) or
+                            not _valid_acquisition_age(wall - observed)):
                         raise OrientationError('orientation-observation-is-stale')
                     anchor_mono, anchor_wall = self.tracker.anchor
                     mapped = anchor_mono + observed - anchor_wall
-                    if not -.05 <= received - mapped <= SAMPLE_MAX_AGE:
+                    if not _valid_acquisition_age(received - mapped):
                         raise OrientationError('orientation-observation-clock-invalid')
                     self._orientation.accept(value, stamp=min(received, mapped))
                 except (OrientationError, SensorError) as error:

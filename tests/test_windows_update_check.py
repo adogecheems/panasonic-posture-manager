@@ -6,10 +6,25 @@ from panasonic_posture.windows.app.update_check import (
     UpdateCheckError,
     parse_latest_release,
     parse_release_redirect,
+    proxied_release_redirect_url,
+    proxied_release_url,
 )
 
 
 class ReleaseLookupTests(unittest.TestCase):
+    repository = 'adogecheems/panasonic-posture-manager'
+
+    def test_release_routes_target_the_published_repository(self):
+        proxy = 'https://proxy.mmoe.work/http/'
+        self.assertEqual(
+            proxied_release_url(),
+            f'{proxy}https://api.github.com/repos/{self.repository}/releases/latest',
+        )
+        self.assertEqual(
+            proxied_release_redirect_url(),
+            f'{proxy}https://github.com/{self.repository}/releases/latest',
+        )
+
     def test_newer_release_is_detected_and_normalized(self):
         result = parse_latest_release(
             json.dumps({'tag_name': 'v2.5.1'}).encode(), '2.4.0'
@@ -39,16 +54,15 @@ class ReleaseLookupTests(unittest.TestCase):
 
     def test_release_redirect_is_a_bounded_api_limit_fallback(self):
         result = parse_release_redirect(
-            'https://github.com/adogecheems/panasonic-posture-manager/'
-            'releases/tag/v2.5.0',
+            f'https://github.com/{self.repository}/releases/tag/v2.5.0',
             '2.4.0',
         )
         self.assertEqual(result.latest, '2.5.0')
         self.assertTrue(result.update_available)
         for location in (
-            'https://example.com/adogecheems/panasonic-posture-manager/releases/tag/v2.5.0',
+            f'https://example.com/{self.repository}/releases/tag/v2.5.0',
             'https://github.com/other/repo/releases/tag/v2.5.0',
-            'https://github.com/adogecheems/panasonic-posture-manager/releases/tag/<b>2.5.0</b>',
+            f'https://github.com/{self.repository}/releases/tag/<b>2.5.0</b>',
         ):
             with self.subTest(location=location):
                 with self.assertRaises(UpdateCheckError):

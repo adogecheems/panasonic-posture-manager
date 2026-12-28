@@ -367,6 +367,34 @@ class SuspendResetTests(PolicyTestCase):
 
 
 class ConfigTests(PolicyTestCase):
+    def test_profile_angles_apply_at_startup_confirmation_and_after_unfolding(self):
+        for options, angle, mode, prompt in (
+            ({"tent_min_pitch": 60}, 62., MODE_TENT, MODE_TENT_PROMPT),
+            ({"stand_min_flat": 145}, 150., MODE_STAND, MODE_STAND_PROMPT),
+        ):
+            with self.subTest(mode=mode):
+                self.reset_policy(**options)
+                self.assertEqual(self.hold(angle), mode)
+                self.assertEqual(self.hold(0.), MODE_LAPTOP)
+                self.assertEqual(self.hold(angle, stand_prompt=True), prompt)
+                self.assertTrue(self.policy.confirmation_ready)
+                confirm = self.policy.confirm if mode == MODE_TENT else self.policy.confirm_stand
+                self.assertTrue(confirm(self.policy.pending_notification))
+                self.assertEqual(self.step(angle, hardware=True), MODE_HARDWARE)
+                self.assertEqual(self.hold(angle), mode)
+                self.assertEqual(self.step(angle, hardware=None), MODE_DISABLED)
+
+    def test_hold_limits_and_exit_delays_apply_to_their_own_pose(self):
+        for options, start, edge, mode in (
+            ({"tent_hold_min_pitch": 55, "tent_leave_seconds": 0.8}, 80., 50., MODE_TENT),
+            ({"stand_hold_min_flat": 140, "stand_leave_seconds": 0.8}, 170., 135., MODE_STAND),
+        ):
+            with self.subTest(mode=mode):
+                self.reset_policy(**options)
+                self.assertEqual(self.hold(start), mode)
+                self.assertEqual(self.hold(edge, seconds=0.6), mode)
+                self.assertEqual(self.hold(edge, seconds=0.6), MODE_LAPTOP)
+
     def test_settled_pose_uses_only_samples_within_the_smoothing_window(self):
         for options, expected in (({}, MODE_LAPTOP), ({"history_max_samples": 1}, MODE_TENT),
                                   ({"history_seconds": 0.05}, MODE_TENT)):

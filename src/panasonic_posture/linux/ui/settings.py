@@ -4,12 +4,11 @@ from gi.repository import Adw, Gdk, Gtk
 from ...build_info import display_version
 from ...frontend.ports import UIClient
 from ...frontend.actions import SettingsModel, ActionRunner
+from ...product import AUTHOR_NAME, GITHUB_LABEL, GITHUB_URL
 from .common import _
 from .errors import describe_error
 
-AUTHOR_NAME = 'adogecheems'
 APP_VERSION = display_version()
-GITHUB_URL = 'https://github.com/adogecheems/panasonic-posture-manager'
 MODES = (
     ('auto', _('Automatic'), _('Switch modes as you reposition the device.')),
     ('laptop', _('Laptop'), _('Landscape view with the keyboard facing up.')),
@@ -80,7 +79,7 @@ class SettingsPage:
         about.add(Adw.ActionRow(title=_('Version'), subtitle=APP_VERSION))
         about.add(Adw.ActionRow(title=_('Author'), subtitle=AUTHOR_NAME))
         link = Gtk.LinkButton(label=_('Open repository'), uri=GITHUB_URL, valign=Gtk.Align.CENTER)
-        row = Adw.ActionRow(title=_('GitHub'), subtitle='github.com/adogecheems/panasonic-posture-manager', activatable_widget=link)
+        row = Adw.ActionRow(title=_('GitHub'), subtitle=GITHUB_LABEL, activatable_widget=link)
         row.add_suffix(link)
         about.add(row)
         notice = Gtk.Label(label=_("Let's note is a trademark of Panasonic Corporation. The author is independent of Panasonic and claims no rights to the trademark."), wrap=True, xalign=0, margin_start=12, margin_end=12, margin_top=8, margin_bottom=12)

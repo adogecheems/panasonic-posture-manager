@@ -207,6 +207,48 @@ class AccelSessionTests(unittest.TestCase):
             with self.assertRaisesRegex(iio.Unavailable, "multiple IIO accelerometer"):
                 accel.setup()
 
+    def test_only_an_explicit_device_hint_can_resolve_multiple_sensors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            make_device(tmp, name="accel_3d")
+            chosen = make_device(tmp, index=1, name="panel")
+            opener = mock.Mock(side_effect=AssertionError("unexpected device open"))
+            with self.assertRaisesRegex(iio.Unavailable, "multiple IIO accelerometer"):
+                iio.Accel(threading.Event(), root=tmp, open_device=opener).setup()
+            opener.assert_not_called()
+            reader, writer = os.pipe()
+            with os.fdopen(writer, "wb"), iio.Accel(
+                threading.Event(), "panel", root=tmp, open_device=lambda _: reader,
+            ) as accel:
+                self.assertEqual(accel.device, chosen)
+
+    def test_incomplete_named_device_does_not_hide_the_only_buffer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write(Path(tmp) / "iio:device0/name", "accel_3d")
+            chosen = make_device(tmp, index=1, name="panel")
+            reader, writer = os.pipe()
+            with os.fdopen(writer, "wb"), iio.Accel(
+                threading.Event(), "accel_3d", root=tmp, open_device=lambda _: reader,
+            ) as accel:
+                self.assertEqual(accel.device, chosen)
+
+    def test_unreadable_capabilities_cannot_disambiguate_two_sensors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = make_device(tmp, name="base") / "scan_elements/in_accel_x_type"
+            make_device(tmp, index=1, name="panel")
+            opener = mock.Mock(side_effect=AssertionError("unexpected device open"))
+            original = Path.stat
+
+            def stat(path, *args, **kwargs):
+                if path == blocked:
+                    raise PermissionError("cannot verify candidate")
+                return original(path, *args, **kwargs)
+
+            with mock.patch.object(Path, "stat", stat), self.assertRaisesRegex(
+                iio.Unavailable, "cannot verify candidate"
+            ):
+                iio.Accel(threading.Event(), root=tmp, open_device=opener).setup()
+            opener.assert_not_called()
+
     def test_ambiguous_devices_raise_unavailable(self):
         # The sysfs fallback already requires exactly one matching device; the
         # IIO path must not silently pick the first of two identical sensors.

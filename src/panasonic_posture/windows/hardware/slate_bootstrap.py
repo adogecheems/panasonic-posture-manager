@@ -8,7 +8,7 @@ from pathlib import Path
 import threading
 
 from panasonic_posture.model import SensorReading
-from panasonic_posture.policy import STAND_HOLD_MIN_FLAT, geometry
+from panasonic_posture.policy import DEFAULT_POLICY, geometry
 from panasonic_posture.windows.hardware.convertible_slate import (
     NativeSlateDevice,
     SlateDevice,
@@ -162,7 +162,7 @@ class StartupPhysicalBaseline:
             flat = geometry(reading.vector)[4]
         except ValueError:
             flat = None
-        if flat is None or flat >= STAND_HOLD_MIN_FLAT:
+        if flat is None or flat >= DEFAULT_POLICY.stand_hold_min_flat:
             self._stable_since = None
             self._last_stamp = reading.stamp
             # Only the clean read-only startup query can supply True. A

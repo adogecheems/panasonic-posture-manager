@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 
 from panasonic_posture.machine_profile import load_profile
+from panasonic_posture.policy import DEFAULT_POLICY, PolicyConfig
 from panasonic_posture.windows.common.layout import distribution_root
 from panasonic_posture.windows.hardware.machine_identity import read_machine_identity
 from panasonic_posture.windows.hardware.sensor import IDENTITY
@@ -23,6 +24,7 @@ class WindowsProfile:
     product: str
     support_tier: str
     mount_matrix: tuple[float, ...]
+    policy: PolicyConfig = DEFAULT_POLICY
 
 
 def resolve_windows_profile(
@@ -56,6 +58,7 @@ def resolve_windows_profile(
         product=resolved.product,
         support_tier=resolved.support_tier,
         mount_matrix=resolved.mount_matrix or IDENTITY,
+        policy=resolved.policy,
     )
 
 

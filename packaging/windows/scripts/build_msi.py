@@ -66,18 +66,17 @@ FIXED_FILE_IDS = {
 }
 
 
-def _bundle_builder():
-    spec = importlib.util.spec_from_file_location(
-        'windows_bundle_build', ROOT / 'packaging/windows/scripts/build.py'
-    )
+def _load_module(name: str, source: Path):
+    spec = importlib.util.spec_from_file_location(name, source)
     if spec is None or spec.loader is None:
-        raise RuntimeError('cannot load the Windows bundle builder')
+        raise RuntimeError(f'cannot load {source}')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-BUNDLE = _bundle_builder()
+BUNDLE = _load_module('windows_bundle_build', ROOT / 'packaging/windows/scripts/build.py')
+LAYOUT = _load_module('windows_layout', ROOT / 'src/panasonic_posture/windows/common/layout.py')
 APPLICATION_DISPLAY_NAME = BUNDLE.APPLICATION_DISPLAY_NAME
 
 
@@ -223,12 +222,8 @@ def payload_files(
         },
         'service': {
             'app/panasonic_posture/windows/service/daemon.py',
-            'configure-slate-device.ps1',
-            'hardware-service.ps1',
-            'repair-start-menu-shortcut.ps1',
-            'data/profiles/cfqv8.json',
-            'data/profiles/cfqv9.json',
-            'data/profiles/cfqv1.json',
+            *FIXED_SERVICE_SCRIPTS,
+            *LAYOUT.REQUIRED_PROFILE_FILES,
             *catalogs,
             'runtime/python-hardware.exe',
             'runtime/pythonw.exe',

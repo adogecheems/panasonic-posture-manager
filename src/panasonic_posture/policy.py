@@ -27,7 +27,7 @@ from __future__ import annotations
 import math
 from collections import deque
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from enum import Enum, auto
 
 from .model import SensorReading
@@ -59,42 +59,15 @@ POLICY_MODES = (
 MIN_MAGNITUDE = 7.5
 MAX_MAGNITUDE = 12.0
 
-# Tent confirmation zone (public "tent" definition).  ``confirm()`` requires
-# the *current* geometry to still be inside this zone.
-TENT_MIN_PITCH = 65.0
-TENT_MAX_PITCH = 115.0
-TENT_MAX_ROLL = 25.0
-
-# Hysteresis bands: once in P/Q/T/S the posture is held until the device leaves
-# a wider band for ``leave_seconds``.
-TENT_HOLD_MIN_PITCH = 45.0
-TENT_HOLD_MAX_PITCH = 155.0
-TENT_HOLD_MAX_ROLL = 40.0
-STAND_MIN_FLAT = 155.0
-# The stand pose is the widest hysteresis band because the sensor is sampled
-# at only ~2 Hz in shared mode.  A 15 degree hold band and the generic 0.7 s
-# leave timer let one or two noisy samples release the relay and the display
-# transaction, which immediately re-enters stand and repeats the cycle.
-STAND_HOLD_MIN_FLAT = 130.0
-# A stable pose flatter than the tent hold band is a real laptop pose.  A
-# non-laptop origin survives intermediate hinge angles, but must not survive
-# the user settling back into laptop form.
-LAPTOP_MAX_FLAT = TENT_HOLD_MIN_PITCH
-
-# Consecutive unit vectors within this angle are considered a stable run.
-SETTLE_MAX_ANGLE_DEGREES = 8.0
-SETTLE_MAX_COS = math.cos(math.radians(SETTLE_MAX_ANGLE_DEGREES))
-
 
 @dataclass(frozen=True)
 class PolicyConfig:
-    """Posture timing in seconds and limits on the smoothing history.
+    """Posture angles in degrees, timing in seconds and smoothing limits.
 
     ``history_max_samples`` bounds memory even when timestamps stop advancing.
     """
 
     enter_seconds: float = 0.6
-    leave_seconds: float = 0.7
     # Stand mode has its own, longer exit debounce.  It must outlast the
     # IIO/sysfs source hand-off so a source change cannot look like a posture
     # change and restart the whole takeover.
@@ -119,23 +92,38 @@ class PolicyConfig:
     history_seconds: float = 0.75
     stable_seconds: float = 0.45
     history_max_samples: int = 128
+    tent_min_pitch: float = 65.0
+    tent_max_pitch: float = 115.0
+    tent_max_roll: float = 25.0
+    # Hold bands include the full entry zone so noise near a threshold
+    # cannot immediately undo a recognised posture.
+    tent_hold_min_pitch: float = 45.0
+    tent_hold_max_pitch: float = 155.0
+    tent_hold_max_roll: float = 40.0
+    stand_min_flat: float = 155.0
+    stand_hold_min_flat: float = 130.0
+    settle_max_angle_degrees: float = 8.0
 
     def __post_init__(self) -> None:
-        for name in (
-            "enter_seconds",
-            "leave_seconds",
-            "stand_leave_seconds",
-            "tent_leave_seconds",
-            "tent_reentry_seconds",
-            "stale_seconds",
-            "history_seconds",
-            "stable_seconds",
-        ):
-            value = getattr(self, name)
-            if not math.isfinite(value) or value < 0:
-                raise ValueError(f"{name} must be a finite non-negative number")
+        for item in fields(self):
+            value = getattr(self, item.name)
+            if type(value) not in (int, float) or not 0 <= value < math.inf:
+                raise ValueError(f"{item.name} must be a finite non-negative number")
         if type(self.history_max_samples) is not int or self.history_max_samples < 1:
             raise ValueError("history_max_samples must be a positive integer")
+        if not (0 < self.tent_hold_min_pitch <= self.tent_min_pitch < 90
+                < self.tent_max_pitch <= self.tent_hold_max_pitch < 180):
+            raise ValueError("tent hold range must include the upright entry range")
+        if not 0 < self.tent_max_roll <= self.tent_hold_max_roll < 90:
+            raise ValueError("invalid tent roll limits")
+        if not (90 < self.stand_hold_min_flat <= self.stand_min_flat < 180
+                and self.tent_max_pitch < self.stand_min_flat):
+            raise ValueError("invalid or overlapping stand entry range")
+        if not 0 < self.settle_max_angle_degrees < 90:
+            raise ValueError("invalid stability angle")
+
+
+DEFAULT_POLICY = PolicyConfig()
 
 
 def geometry(
@@ -169,20 +157,22 @@ def geometry(
     return unit, magnitude, pitch, roll, flat
 
 
-def in_tent_zone(pitch: float | None, roll: float) -> bool:
+def in_tent_zone(
+    pitch: float | None, roll: float, config: PolicyConfig = DEFAULT_POLICY,
+) -> bool:
     """True when ``(pitch, roll)`` lies in the documented tent zone."""
 
     return (
         pitch is not None
-        and TENT_MIN_PITCH <= pitch <= TENT_MAX_PITCH
-        and abs(roll) <= TENT_MAX_ROLL
+        and config.tent_min_pitch <= pitch <= config.tent_max_pitch
+        and abs(roll) <= config.tent_max_roll
     )
 
 
-def in_stand_zone(flat: float | None) -> bool:
+def in_stand_zone(flat: float | None, config: PolicyConfig = DEFAULT_POLICY) -> bool:
     """True when ``flat`` lies in the documented stand zone."""
 
-    return flat is not None and flat >= STAND_MIN_FLAT
+    return flat is not None and flat >= config.stand_min_flat
 
 
 class _Origin(Enum):
@@ -213,7 +203,8 @@ class Policy:
     """
 
     def __init__(self, config: PolicyConfig | None = None) -> None:
-        self.config = config if config is not None else PolicyConfig()
+        self.config = config if config is not None else DEFAULT_POLICY
+        self._settle_max_cos = math.cos(math.radians(self.config.settle_max_angle_degrees))
         self.mode = MODE_DISABLED
         self.epoch = 0
         self.stable = False
@@ -294,11 +285,11 @@ class Policy:
             return False
         # Both the latest sample and the smoothed pose must allow entry.
         _, _, pitch, roll, flat = self.last_geometry
-        if self.mode == MODE_TENT_PROMPT and in_tent_zone(pitch, roll):
+        if self.mode == MODE_TENT_PROMPT and in_tent_zone(pitch, roll, self.config):
             pitch, roll, _ = self._classify()
-            return in_tent_zone(pitch, roll)
-        if self.mode == MODE_STAND_PROMPT and in_stand_zone(flat):
-            return in_stand_zone(self._classify()[2])
+            return in_tent_zone(pitch, roll, self.config)
+        if self.mode == MODE_STAND_PROMPT and in_stand_zone(flat, self.config):
+            return in_stand_zone(self._classify()[2], self.config)
         return False
 
     def confirm(self, epoch: int) -> bool:
@@ -426,6 +417,9 @@ class Policy:
             return
 
         pitch, roll, flat = self._classify()
+        tent = tent_enabled and in_tent_zone(pitch, roll, self.config)
+        stand = in_stand_zone(flat, self.config)
+        laptop = flat is not None and flat < self.config.tent_hold_min_pitch
         if self._source.startup_pending:
             # A restart, unlock or resume has no trustworthy previous posture.
             # Keep the target unavailable until one posture becomes stable;
@@ -436,14 +430,14 @@ class Policy:
                 self._set_mode(MODE_DISABLED)
                 return
             self._clear_timers()
-            if flat < LAPTOP_MAX_FLAT:
+            if laptop:
                 self._source.origin = _Origin.LAPTOP
                 self._set_mode(MODE_LAPTOP)
             else:
                 self._source.origin = _Origin.NON_LAPTOP
-                if tent_enabled and in_tent_zone(pitch, roll):
+                if tent:
                     self._set_mode(MODE_TENT)
-                elif flat >= STAND_MIN_FLAT:
+                elif stand:
                     self._set_mode(MODE_STAND)
                 else:
                     self._set_mode(MODE_LAPTOP)
@@ -456,7 +450,7 @@ class Policy:
         ):
             self._set_mode(MODE_LAPTOP)
 
-        if self.stable and flat is not None and flat < LAPTOP_MAX_FLAT:
+        if self.stable and laptop:
             self._source.origin = _Origin.LAPTOP
             self._source.tent_exit_at = None
         if not tent_enabled and self.mode in (MODE_TENT, MODE_TENT_PROMPT):
@@ -466,15 +460,13 @@ class Policy:
             self._set_mode(MODE_LAPTOP, now)
             self._clear_timers()
             self._source.tent_exit_at = None
-        tent = tent_enabled and in_tent_zone(pitch, roll)
         tent_hold = (
             tent_enabled
             and pitch is not None
-            and TENT_HOLD_MIN_PITCH <= pitch <= TENT_HOLD_MAX_PITCH
-            and abs(roll) <= TENT_HOLD_MAX_ROLL
+            and self.config.tent_hold_min_pitch <= pitch <= self.config.tent_hold_max_pitch
+            and abs(roll) <= self.config.tent_hold_max_roll
         )
-        stand = in_stand_zone(flat)
-        stand_hold = flat is not None and flat >= STAND_HOLD_MIN_FLAT
+        stand_hold = flat is not None and flat >= self.config.stand_hold_min_flat
 
         if self._source.hardware_release_pending:
             # The released switch says nothing about the new posture.  Keep
@@ -685,7 +677,7 @@ class Policy:
             dot = sum(
                 a * b for a, b in zip(unit, self.last_sample[1], strict=True)
             )
-            if dot < SETTLE_MAX_COS:
+            if dot < self._settle_max_cos:
                 # Orientation jump: rebuild the smoothing window from here.
                 self.history.clear()
                 self.stable_since = None

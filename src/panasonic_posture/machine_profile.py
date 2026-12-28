@@ -1,13 +1,13 @@
 """Platform-neutral machine profile schema and lookup.
 
-A profile is a small JSON document that disambiguates device names and sensor
-orientation for one machine.  Discovery stays capability based: a profile only
+A profile can disambiguate devices, describe sensor orientation and tune the
+posture policy for one machine.  Discovery stays capability based: a profile only
 narrows ambiguous candidates, it never widens the security boundary (the relay
 still verifies capabilities on the opened device).
 
 Platform adapters provide the machine identity and ordered profile directories.
-The first matching profile wins.  This module contains no default filesystem
-location and no platform identity probe.
+The first matching hardware profile wins. An earlier policy-only file can
+tune recognition without replacing device names or mounting information.
 """
 
 from __future__ import annotations
@@ -15,11 +15,12 @@ from __future__ import annotations
 import fnmatch
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterable, Sequence
 
 from .contracts import SUPPORT_TIERS
+from .policy import DEFAULT_POLICY, PolicyConfig
 from .mounting import (
     MOUNT_TOLERANCE as MOUNT_TOLERANCE,
     parse_mount_matrix as parse_mount_matrix,
@@ -29,7 +30,8 @@ from .mounting import (
 _LOG = logging.getLogger(__name__)
 
 PROFILE_VERSION = 1
-DEFAULT_ACCEL_NAME = "accel_3d"
+# An empty preference keeps generic discovery independent of driver names.
+DEFAULT_ACCEL_NAME = ""
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,7 @@ class Profile:
     accel_name: str = DEFAULT_ACCEL_NAME
     mount_matrix: tuple[float, ...] | None = None
     support_tier: str = "compatible"
+    policy: PolicyConfig = DEFAULT_POLICY
 
     @property
     def supported(self) -> bool:
@@ -77,6 +80,25 @@ def _parse_support_tier(value: object) -> str:
             "support_tier must be one of " + ", ".join(SUPPORT_TIERS)
         )
     return value
+
+
+def _parse_policy(value: object) -> PolicyConfig:
+    """Profiles tune recognition only. Memory and safety limits stay bounded."""
+    if not isinstance(value, dict):
+        raise ValueError("policy must be an object")
+    if not value:
+        return DEFAULT_POLICY
+    for name, number in value.items():
+        if name == "history_max_samples" or type(number) not in (float, int):
+            raise ValueError(f"invalid policy parameter {name!r}")
+        if name.endswith("_seconds") and not 0 <= number <= DEFAULT_POLICY.stale_seconds:
+            raise ValueError(f"{name} outside the sensor freshness window")
+    if value.get("stale_seconds") == 0:
+        raise ValueError("stale_seconds must be positive")
+    try:
+        return PolicyConfig(**value)
+    except TypeError as error:
+        raise ValueError("unknown policy parameter") from error
 
 
 def _parse_product_globs(value: object) -> tuple[str, ...]:
@@ -122,7 +144,7 @@ def _match_profile(match: object, vendor: str, product: str) -> bool:
     product_filter = (product_filter or "").strip() or None
     if vendor_filter is None and product_filter is None and not product_globs:
         raise ValueError("empty match; it matches no machine")
-    if vendor_filter is not None and vendor_filter != vendor:
+    if vendor_filter is not None and vendor_filter.casefold() != vendor.casefold():
         return False
     if product_filter is not None and product_filter != product:
         return False
@@ -138,8 +160,8 @@ def _parse_profile(
     vendor: str,
     product: str,
     log: logging.Logger,
-) -> Profile | None:
-    """Load one profile file; log and skip anything invalid."""
+) -> Profile | PolicyConfig | None:
+    """Read one matching device profile or policy-only override."""
     try:
         data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
     except OSError as exc:
@@ -169,6 +191,17 @@ def _parse_profile(
         if not _match_profile(data.get("match"), vendor, product):
             return None
 
+        tuning_only = "policy" in data and data.keys() <= {"version", "match", "policy"}
+        try:
+            policy = _parse_policy(data.get("policy", {}))
+        except ValueError as error:
+            # Bad tuning must not discard a valid device or mounting hint.
+            log.warning("ignoring policy in profile %s: %s", path, error)
+            if tuning_only:
+                return None
+            policy = DEFAULT_POLICY
+        if tuning_only:
+            return policy
         return Profile(
             id=identifier.strip(),
             vendor=vendor,
@@ -179,6 +212,7 @@ def _parse_profile(
             accel_name=_optional_name(data, "accel_name") or DEFAULT_ACCEL_NAME,
             mount_matrix=parse_mount_matrix(data.get("mount_matrix")),
             support_tier=_parse_support_tier(data.get("support_tier")),
+            policy=policy,
         )
     except ValueError as exc:
         log.warning("skipping profile %s: %s", path, exc)
@@ -214,6 +248,7 @@ def load_profile(
     product = str(product_value or "")
     log = log or _LOG
 
+    override = None
     for directory in _as_directories(dirs):
         try:
             candidates = sorted(directory.glob("*.json"))
@@ -222,7 +257,10 @@ def load_profile(
             continue
         for path in candidates:
             found = _parse_profile(path, vendor, product, log)
-            if found is not None:
+            if isinstance(found, PolicyConfig):
+                if override is None:
+                    override = found
+            elif found is not None:
                 _LOG.debug("profile %s matched through %s", found.id, path)
-                return found
-    return Profile(vendor=vendor, product=product)
+                return replace(found, policy=override) if override is not None else found
+    return Profile(vendor=vendor, product=product, policy=override or DEFAULT_POLICY)

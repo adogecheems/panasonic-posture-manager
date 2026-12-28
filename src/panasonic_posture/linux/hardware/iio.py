@@ -21,12 +21,12 @@ from pathlib import Path
 from typing import Literal, Self
 
 from ..contracts.protocol import IIO_NO_SAMPLE_SECONDS
-from .profile import apply_mount
+from .profile import DEFAULT_ACCEL_NAME, apply_mount
 
 LOG = logging.getLogger(__name__)
 IIO_ROOT = Path("/sys/bus/iio/devices")
 DEVICE_PREFIX = "iio:device"
-DEFAULT_ACCEL_NAME = "accel_3d"
+IIO_DEVICE_GLOB = f"{DEVICE_PREFIX}*"
 SAMPLE_WAIT_SECONDS = 0.5
 
 _AXES = ("x", "y", "z")
@@ -203,7 +203,7 @@ def scan_plan(
 
 def _device_entries(root: Path) -> list[Path]:
     try:
-        return sorted(root.glob(f"{DEVICE_PREFIX}*"))
+        return sorted(root.glob(IIO_DEVICE_GLOB))
     except OSError as exc:
         raise Unavailable(f"cannot enumerate {root}: {exc}") from exc
 
@@ -223,58 +223,43 @@ def _find_named_device(entries: Sequence[Path], name: str) -> Path | None:
     return matches[0]
 
 
-def _has_buffer_accel(device: Path) -> bool:
-    scan = device / "scan_elements"
-    return all(
-        _optional_text(scan / f"in_accel_{axis}_type") for axis in _AXES
-    )
+def _has_accel(device: Path, *, buffered: bool) -> bool:
+    # Reading raw values can trigger a slow acquisition. Check structure only.
+    # Only a missing attribute rules out a candidate; permission and I/O
+    # failures must not make a second sensor look unique.
+    try:
+        (device / "in_accel_scale").stat()
+        for axis in _AXES:
+            path = (device / "scan_elements" / f"in_accel_{axis}_type"
+                    if buffered else device / f"in_accel_{axis}_raw")
+            path.stat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
-def _has_sysfs_accel(device: Path) -> bool:
-    return all(
-        _optional_text(device / f"in_accel_{axis}_raw") for axis in _AXES
-    ) and bool(_optional_text(device / "in_accel_scale"))
-
-
-def _find_device(root: Path, name: str) -> Path:
-    """Find the preferred IIO buffer, or the sole complete accelerometer.
-
-    Kernel drivers do not all use the Intel sensor-hub name ``accel_3d``.  A
-    profile name is therefore a preference, not a hard gate: when no device
-    has that name, exactly one device exposing all three acceleration scan
-    elements is safe to use.  Ambiguity still fails closed because two sensors
-    may have different mount matrices or purposes.
-    """
+def _find_device(root: Path, name: str, *, buffered: bool) -> Path:
+    """Prefer the profile name, then require a unique sensor for this read path."""
     entries = _device_entries(root)
-    named = _find_named_device(entries, name)
-    if named is not None:
+    named = _find_named_device(entries, name) if name else None
+    if named is not None and _has_accel(named, buffered=buffered):
         return named
-    fallback = [device for device in entries if _has_buffer_accel(device)]
+    source = "IIO" if buffered else "sysfs"
+    fallback = [device for device in entries
+                if device != named and _has_accel(device, buffered=buffered)]
     if len(fallback) > 1:
         raise Unavailable(
-            "multiple IIO accelerometer devices found: "
+            f"multiple {source} accelerometer devices found: "
             + ", ".join(device.name for device in fallback)
         )
     if not fallback:
-        raise Unavailable(f"{name} IIO device not found")
+        raise Unavailable(f"{source} accelerometer not found")
     return fallback[0]
 
 
 def find_sysfs_accel(root: Path, name: str) -> Path:
     """Find the preferred sysfs accelerometer, or the sole complete fallback."""
-    entries = _device_entries(root)
-    named = _find_named_device(entries, name)
-    if named is not None:
-        return named
-    fallback = [device for device in entries if _has_sysfs_accel(device)]
-    if len(fallback) > 1:
-        raise Unavailable(
-            "multiple sysfs accelerometer devices found: "
-            + ", ".join(device.name for device in fallback)
-        )
-    if not fallback:
-        raise Unavailable(f"{name} sysfs accelerometer not found")
-    return fallback[0]
+    return _find_device(root, name, buffered=False)
 
 
 def _find_trigger(root: Path, name: str) -> Path | None:
@@ -341,11 +326,13 @@ class Accel:
             raise Unavailable(f"cannot start IIO buffer: {exc}") from exc
 
     def _setup(self) -> None:
-        device = _find_device(self.root, self.name)
+        device = _find_device(self.root, self.name, buffered=True)
         index = device.name.removeprefix(DEVICE_PREFIX)
         if not index.isdigit():
             raise Unavailable(f"unexpected IIO device directory {device.name!r}")
-        actual_name = _optional_text(device / "name") or self.name
+        actual_name = _optional_text(device / "name")
+        if not actual_name:
+            raise Unavailable(f"missing IIO device name for {device.name}")
         trigger_name = f"{actual_name}-dev{index}"
         if _find_trigger(self.root, trigger_name) is None:
             raise Unavailable(f"IIO trigger {trigger_name} not found")
@@ -386,11 +373,11 @@ class Accel:
         # restore the previous configuration, so leave the buffer untouched.
         previous = {path: _read_text(device / path).strip() for path in settings}
         if previous["buffer/enable"] != "0":
-            raise Unavailable(f"{self.name} buffer is not idle")
+            raise Unavailable(f"{actual_name} buffer is not idle")
         for path, value in settings.items():
             _write_text(device / path, value)
             self.saved[path] = previous[path]
-        self.fd = self._open_device(f"/dev/iio:device{index}")
+        self.fd = self._open_device(f"/dev/{device.name}")
 
     def __enter__(self) -> Self:
         self.setup()
@@ -448,14 +435,14 @@ class Accel:
                     # never delivers samples.  Permanently waiting would leave
                     # the service without a pose; fall back to sysfs instead.
                     if time.monotonic() - last_sample >= IIO_NO_SAMPLE_SECONDS:
-                        raise Unavailable(f"{self.name} produced no samples")
+                        raise Unavailable(f"{self.device} produced no samples")
                     continue
                 # The manager reads at most 20 times per second. Consume one
                 # buffer per turn so queued poses don't get fresh timestamps.
                 data = os.read(self.fd, sample_size * _BUFFER_LENGTH)
                 if not data or len(data) % sample_size:
                     raise Unavailable(
-                        f"{self.name} returned {len(data)} bytes, "
+                        f"{self.device} returned {len(data)} bytes, "
                         f"expected whole {sample_size}-byte scans"
                     )
                 last_sample = time.monotonic()
@@ -474,8 +461,8 @@ def iio_devices(root: str | Path | None = None) -> list[dict[str, object]]:
     """List IIO devices from sysfs (read only; used by the probe)."""
     base = Path(root) if root is not None else IIO_ROOT
     try:
-        entries = sorted(base.glob(f"{DEVICE_PREFIX}*"))
-    except OSError:
+        entries = _device_entries(base)
+    except Unavailable:
         return []
     devices: list[dict[str, object]] = []
     for device in entries:

@@ -174,7 +174,7 @@ Windows 托盘和通知大图标使用共用的原版圆角 PNG；通知左上�
 | 目标、状态和服务事务 | `linux/contracts/protocol.py`、`model.py`、`controller.py`、`service/engine.py` | `test_linux_protocol`、`test_model`、`test_engine`、`test_linux_application` |
 | Linux 鉴权、会话和租约 | `linux/service/access.py`、`linux/service/daemon.py`、`linux/session/agent.py` | `test_linux_access`、`test_linux_agent`、`make check-dbus` |
 | 设置、校准、持久化 | `linux/service/settings*.py`、`service/settings*.py`、`calibration.py`、`linux/ui/settings.py` | `test_linux_settings`、`test_calibration`、`test_linux_ui_contract` |
-| 传感器、机型配置和设备发现 | `linux/service/sensor*.py`、`linux/service/boot_fold.py`、`linux/hardware/`、`machine_profile.py`、`data/profiles/` | `test_linux_boot_fold`、`test_linux_application`、`test_linux_sensor`、`test_linux_iio`、`test_linux_sysfs`、`test_linux_profile` |
+| 传感器、机型配置和设备发现 | `linux/service/sensor*.py`、`linux/service/boot_fold.py`、`linux/hardware/`、`machine_profile.py`、`data/profiles/` | `test_machine_profile`、`test_linux_boot_fold`、`test_linux_application`、`test_linux_sensor`、`test_linux_iio`、`test_linux_sysfs`、`test_linux_profile`、`test_windows_machine_profile`、`test_windows_hardware_runtime` |
 | Linux C relay 与内置输入 | `backend/linux/`、`linux/service/actuator.py` | `make check-c`、`test_linux_actuator` |
 | Windows 原生输入 | `backend/windows/`、`windows/hardware/actuator.py` | `test_windows_actuator` |
 | Linux 显示与恢复 | `linux/session/{desktop,display,plasma}.py`、`session/{transaction,journal_store,runtime}.py`、`linux/session/journal.py` | `test_display_transaction`、`test_linux_desktop`、`test_linux_display*`、`test_journal`、`test_linux_agent` |
@@ -192,7 +192,7 @@ Windows 托盘和通知大图标使用共用的原版圆角 PNG；通知左上�
 
 - 状态快照 v2：`contracts.py`。
 - C relay v4：`linux/contracts/`。
-- 硬件 profile v1：`machine_profile.py`；Linux 默认查找位于 `linux/hardware/profile.py`。
+- 硬件 profile v1 由 `machine_profile.py` 解析，Linux 查找顺序见 `linux/hardware/profile.py`。可选的 [`policy` 参数](MAINTENANCE.md#按机型调整姿态识别)只调节识别，缺省时沿用 `policy.py` 的通用默认值。仅调参的文件不得覆盖设备名称、安装方向或支持级别。两平台都须验证未命中配置的机型仍能按能力使用功能。
 - 设置 v1：`service/settings_schema.py`。
 - 显示恢复日志 v1：`session/journal_schema.py`。
 - Windows 硬件 RPC 信封与请求/状态 schema：`windows/ipc/{protocol,requests,state}.py`。

@@ -1,9 +1,12 @@
 {
   "id": "cfqv1",
   "match": {
+    "vendor": "Panasonic Corporation",
     "product_glob": [
-      "CFQV1*",
-      "CF-QV1*"
+      "CFQV1",
+      "CFQV1[!0-9]*",
+      "CF-QV1",
+      "CF-QV1[!0-9]*"
     ]
   },
   "support_tier": "validated",
