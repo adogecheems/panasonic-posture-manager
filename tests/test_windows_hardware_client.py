@@ -5,7 +5,7 @@ import time
 import unittest
 
 from panasonic_posture.model import StateSnapshot
-from panasonic_posture.windows.ipc.client import HardwareUIClient
+from panasonic_posture.windows.ipc.client import HardwareUIClient, IDLE_REFRESH_SECONDS
 from panasonic_posture.windows.service.ipc import HardwareOperationError, validated_hardware_state
 
 
@@ -35,6 +35,18 @@ class Connection:
 
 
 class HardwareUIClientTests(unittest.TestCase):
+    def test_idle_refresh_respects_the_service_cadence(self):
+        now = 0.
+        self.client = HardwareUIClient(factory=lambda: self.connection, clock=lambda: now)
+        self.start()
+        now = IDLE_REFRESH_SECONDS - .01
+        self.client.poll()
+        self.assertEqual(self.connection.calls, [('get_state', {})])
+        now += .02
+        self.until(lambda: len(self.connection.calls) >= 2)
+        self.assertEqual(self.connection.calls[-1], ('get_state', {}))
+        self.assertFalse(self.unavailable)
+
     def test_unsent_launch_action_survives_an_initial_connection_failure(self):
         attempts = []
         def connect():

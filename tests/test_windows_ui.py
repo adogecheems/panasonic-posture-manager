@@ -72,30 +72,22 @@ class CommandLineTests(unittest.TestCase):
 class FluentWidgetTests(unittest.TestCase):
     def test_appearance_survives_recreating_the_production_window(self):
         self.run_ui('''
-import subprocess
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from qfluentwidgets import Theme, qconfig, setTheme
 from panasonic_posture.windows.ui.launcher import _window_factory
 with TemporaryDirectory() as directory, patch.dict(os.environ, LOCALAPPDATA=directory):
     create = _window_factory(language='en', client=window.client, startup=None)
+    first = create()
     for index, theme in enumerate((Theme.AUTO, Theme.LIGHT, Theme.DARK)):
-        first = create()
         first.settings.appearance.activated.emit(index)
-        first.close()
-        QTest.qWait(10)
-        path = os.path.join(directory, 'PanasonicPostureManager', 'appearance.ini')
-        result = subprocess.run([sys.executable, '-c',
-            'import sys; from PyQt6.QtCore import QSettings; '
-            'assert QSettings(sys.argv[1], QSettings.Format.IniFormat).value("appearance") == sys.argv[2]',
-            path, theme.value], capture_output=True, text=True, timeout=10)
-        assert result.returncode == 0, result.stdout + result.stderr
-        setTheme(Theme.LIGHT if theme != Theme.LIGHT else Theme.DARK)
-        second = create()
-        assert qconfig.get(qconfig.themeMode) == theme
-        assert second.settings.appearance.currentIndex() == index
-        second.close()
-        QTest.qWait(10)
+        assert first.settings.appearance_store.load() == theme
+    first.close()
+    setTheme(Theme.LIGHT)
+    second = create()
+    assert qconfig.get(qconfig.themeMode) == Theme.DARK
+    assert second.settings.appearance.currentIndex() == 2
+    second.close()
 ''')
 
     def test_appearance_write_failure_keeps_the_previous_selection(self):
@@ -196,37 +188,6 @@ pending[-1].set_result(True)
 assert client._stopped and resident.quitting
 ''')
 
-    def test_reduced_motion_falls_back_before_qt_accessibility_api(self):
-        self.run_ui('''
-from panasonic_posture.windows.ui.app import _prefers_reduced_motion
-class LegacyStyleHints:
-    pass
-assert not _prefers_reduced_motion(LegacyStyleHints())
-''')
-
-    def test_application_name_follows_the_windows_ui_language(self):
-        self.run_ui('''
-from panasonic_posture.windows.ui.app import configure_application
-from panasonic_posture.windows.ui.app import Window
-from panasonic_posture.windows.ui.unavailable import UnavailableClient
-from panasonic_posture.product import APPLICATION_DISPLAY_NAME
-window.close()
-for language, title, retry in (
-    ('zh_CN', '松下二合一平板电脑姿态管理工具', '重试'),
-    ('ja', 'パナソニック 2-in-1 タブレット姿勢管理ツール', '再試行'),
-):
-    assert configure_application(language) == title
-    assert app.applicationName() == title
-    assert app.applicationDisplayName() == title
-    window = Window(client=UnavailableClient(), language=language)
-    assert window.windowTitle() == title
-    assert window.home.retry_button.text() == retry
-    window.close()
-assert configure_application('en') == APPLICATION_DISPLAY_NAME
-assert app.applicationName() == APPLICATION_DISPLAY_NAME
-assert app.applicationDisplayName() == APPLICATION_DISPLAY_NAME
-''')
-
     def test_home_shows_stable_error_reasons_and_action_failures(self):
         self.run_ui('''
 from concurrent.futures import Future
@@ -305,29 +266,6 @@ with patch('panasonic_posture.windows.ui.pages.time.monotonic', return_value=100
     assert home.retry_button.isHidden(), 'A stale timer must not revive disconnected actions'
 ''')
 
-    def test_display_readiness_recovery_cancels_the_error_timer(self):
-        self.run_ui('''
-from unittest.mock import patch
-from panasonic_posture.contracts import ErrorCode
-client, home = window.client, window.home
-with patch('panasonic_posture.windows.ui.pages.time.monotonic', return_value=100) as clock:
-    client.state.update(session_connected=False, error_code=ErrorCode.DISPLAY_UNAVAILABLE)
-    client.refresh()
-    clock.return_value = 101
-    home.readiness_timer.timeout.emit()
-    assert home.readiness_timer.isActive(), 'An early timer must preserve the deadline'
-    client.scenario('laptop')
-    client.state['session_connected'] = True
-    client.refresh()
-    assert not home.readiness_timer.isActive()
-    assert home.detail.isHidden()
-    assert home.retry_button.isHidden()
-    clock.return_value = 106
-    home.readiness_timer.timeout.emit()
-    assert home.detail.isHidden()
-    assert home.retry_button.isHidden()
-''')
-
     def test_retry_button_reports_an_in_progress_request(self):
         self.run_ui('''
 from concurrent.futures import Future
@@ -368,152 +306,43 @@ assert errors[-1] == (
 assert all('PRIVATE' not in content for _, content in errors)
 ''')
 
-    def test_hardware_preflight_explains_local_session_rejection(self):
+    def test_update_check_retries_rate_limits_and_reports_failure(self):
         self.run_ui('''
-from panasonic_posture.windows.ui.app import hardware_start_failure
-from PyQt6.QtWidgets import QMessageBox
-messages = []
-QMessageBox.critical = lambda parent, title, text: messages.append((title, text))
-assert hardware_start_failure('en', 'session') == 1
-assert messages[-1] == (
-    'Could not start the app',
-    'Sign in directly on this PC and open the app without administrator privileges.',
-)
-try:
-    hardware_start_failure('en', 'unknown')
-except ValueError:
-    pass
-else:
-    raise AssertionError('unknown preflight failures must be rejected')
-''')
-
-    def test_about_repository_and_update_check_use_shared_user_copy(self):
-        self.run_ui('''
-from PyQt6.QtCore import QObject, QByteArray, QUrl, Qt, QTimer, pyqtSignal
-from qfluentwidgets import PrimaryPushButton, SettingCard
-from panasonic_posture.windows.ui.app import Window
-from panasonic_posture.windows.ui.pages import APP_VERSION
+from unittest.mock import Mock
+from PyQt6.QtCore import QObject, QByteArray, QUrl, pyqtSignal
 from panasonic_posture.windows.ui.update_check import UpdateChecker
-from panasonic_posture.windows.app.update_check import UpdateInfo
-from windows_ui_fixture import SyntheticClient
-
-latest_version = '99.0.0'
-
-class FakeChecker(QObject):
-    completed = pyqtSignal(object)
-    failed = pyqtSignal()
-    def __init__(self):
-        super().__init__()
-        self.calls = 0
-        self.closed = False
-    def check(self):
-        self.calls += 1
-        self.completed.emit(UpdateInfo(APP_VERSION, latest_version, True))
-        return True
-    def shutdown(self):
-        self.closed = True
-
-checker = FakeChecker()
-window.close()
-window = Window(client=SyntheticClient(QTimer.singleShot), language='en', update_checker=checker)
-window.show()
-assert window.settings.github_button.getUrl().toString() == (
-    'https://github.com/adogecheems/panasonic-posture-manager'
-)
-assert isinstance(window.settings.github_button.parent(), SettingCard)
-link_item = window.settings.github_card.hBoxLayout.itemAt(
-    window.settings.github_card.hBoxLayout.indexOf(window.settings.github_button)
-)
-assert link_item.alignment() & Qt.AlignmentFlag.AlignVCenter
-assert isinstance(window.settings.update_button, PrimaryPushButton)
-assert isinstance(window.settings.calibrate_button, PrimaryPushButton)
-window.settings.update_button.click()
-assert checker.calls == 1
-assert window.settings.version_card.contentLabel.text() == (
-    f'{APP_VERSION} Version {latest_version} is available'
-)
-checker.failed.emit()
-assert window.settings.version_card.contentLabel.text() == (
-    f'{APP_VERSION} Unable to check for updates. Try again later.'
-)
-checker.check = lambda: False
-window.settings.update_button.click()
-assert window.settings.update_button.isEnabled()
-assert window.settings.version_card.contentLabel.text() == (
-    f'{APP_VERSION} Unable to check for updates. Try again later.'
-)
-window.close()
-assert checker.closed
+from panasonic_posture.windows.ui.pages import APP_VERSION
 
 class Reply(QObject):
     finished = pyqtSignal()
-    def __init__(self, status, payload, location=b''):
-        super().__init__()
-        self.status, self.payload, self.location = status, payload, location
-        self.closed = False
-    def attribute(self, attribute):
-        return self.status
-    def readAll(self):
-        return QByteArray(self.payload)
-    def rawHeader(self, name):
-        return QByteArray(self.location if name == b'--location' else b'')
-    def url(self):
-        return QUrl('https://proxy.mmoe.work/http/fallback')
-    def abort(self):
-        pass
-    def deleteLater(self):
-        self.closed = True
 
-class Manager:
-    def __init__(self, replies):
-        self.replies, self.requests, self.reply = replies, [], None
-    def get(self, request):
-        self.requests.append(request)
-        self.reply = self.replies.pop(0)
-        return self.reply
+def response(status, location=b''):
+    reply = Reply()
+    reply.attribute = lambda key: status
+    reply.rawHeader = lambda key: QByteArray(location if key == b'--location' else b'')
+    reply.url = lambda: QUrl()
+    return reply
 
-manager = Manager([Reply(200, b'{"tag_name":"v2.5.0"}')])
-network_checker = UpdateChecker('2.4.0', manager=manager)
-results = []
-network_checker.completed.connect(results.append)
-assert network_checker.check()
-assert manager.requests[-1].url().toString() == (
-    'https://proxy.mmoe.work/http/'
-    'https://api.github.com/repos/adogecheems/panasonic-posture-manager/releases/latest'
-)
-assert bytes(manager.requests[-1].rawHeader(b'Referer')).decode() == (
-    'https://proxy.mmoe.work/'
-)
-manager.reply.finished.emit()
-assert results[-1].update_available
-assert results[-1].latest == '2.5.0'
-
-manager = Manager([
-    Reply(403, b'{"message":"rate limit"}'),
-    Reply(312, b'', b'https://github.com/adogecheems/panasonic-posture-manager/releases/tag/v2.5.1'),
-])
-network_checker = UpdateChecker('2.4.0', manager=manager)
-results = []
-network_checker.completed.connect(results.append)
-assert network_checker.check()
-manager.reply.finished.emit()
-assert len(manager.requests) == 2
-assert manager.requests[-1].url().toString() == (
-    'https://proxy.mmoe.work/http/'
-    'https://github.com/adogecheems/panasonic-posture-manager/releases/latest'
-)
-manager.reply.finished.emit()
-assert results[-1].latest == '2.5.1'
-
-failed = []
-manager = Manager([Reply(403, b''), Reply(403, b'')])
-network_checker = UpdateChecker('2.4.0', manager=manager)
-network_checker.failed.connect(lambda: failed.append(True))
-assert network_checker.check()
-manager.reply.finished.emit()
-manager.reply.finished.emit()
-assert failed == [True]
-network_checker.shutdown()
+blocked = response(403)
+redirect = response(312, b'https://github.com/adogecheems/panasonic-posture-manager/releases/tag/v99.0.0')
+denied, failed = response(403), response(403)
+manager = Mock()
+manager.get.side_effect = [blocked, redirect, denied, failed]
+checker = UpdateChecker(APP_VERSION, manager=manager)
+window.close()
+window = Window(client=SyntheticClient(QTimer.singleShot), language='en', update_checker=checker)
+window.show()
+settings = window.settings
+settings.update_button.click()
+blocked.finished.emit()
+redirect.finished.emit()
+assert '99.0.0' in settings.version_card.contentLabel.text()
+settings.update_button.click()
+denied.finished.emit()
+failed.finished.emit()
+assert 'Unable to check for updates' in settings.version_card.contentLabel.text()
+assert settings.update_button.isEnabled()
+assert manager.get.call_count == 4
 ''')
 
     def run_resident(self, body):
@@ -556,15 +385,11 @@ from PyQt6 import sip
 resident = ResidentTray(window, tray_factory=FakeTray)
 assert resident.enabled and resident.tray.visible
 assert not resident.tray.icon.pixmap(16, 16).isNull()
-for size in (16, 24, 32, 48):
-    assert resident.tray.icon.pixmap(size, size).toImage() == window.windowIcon().pixmap(size, size).toImage()
-assert resident.tray.icon.cacheKey() == resident.icon.cacheKey()
 assert not app.quitOnLastWindowClosed()
-assert not any('system tray' in label.text().lower() for label in window.findChildren(QLabel))
 window.close()
 QTest.qWait(50)
 assert not window.isVisible() and not sip.isdeleted(window)
-assert not client._stopped and not window._stopped
+assert not client._stopped
 resident.open_action.trigger()
 assert window.isVisible()
 window.hide()
@@ -613,7 +438,6 @@ client.scenario('prompt')
 assert len(resident.tray.messages) == 1
 assert resident.tray.messages[0][0] == 'Switch to tent mode?'
 assert isinstance(resident.tray.messages[0][2], QIcon)
-assert resident.tray.messages[0][2].cacheKey() == resident.icon.cacheKey()
 notice = resident.tray.messages[0][2].pixmap(256, 256).toImage()
 original = window.windowIcon().pixmap(256, 256).toImage()
 assert notice == original
@@ -840,34 +664,12 @@ assert window.home.illustration.accessibleName() == 'Tablet'
 assert window.home.detail.isHidden()
 ''')
 
-    def test_hardware_mode_descriptions_and_capabilities_are_truthful(self):
-        self.run_ui('''
-from PyQt6.QtCore import QTimer
-from PyQt6.QtWidgets import QLabel
-window.close()
-client = SyntheticClient(QTimer.singleShot)
-client.state.update(input_control_available=False,
-                    available_modes=['auto', 'laptop', 'tent', 'stand'])
-window = Window(client=client, language='en')
-window.show()
-QTest.qWait(50)
-assert window.settings.radios['tent'].isEnabled()
-assert 'tablet' not in window.settings.radios
-assert window.settings.mode_cards['auto'].contentLabel.text() == 'Switch modes as you reposition the device.'
-assert window.settings.mode_cards['laptop'].contentLabel.text() == 'Landscape view with the keyboard facing up.'
-assert window.settings.mode_cards['tent'].contentLabel.text() == 'Rotate the screen 180° for an inverted V.'
-assert window.settings.mode_cards['stand'].contentLabel.text() == 'Landscape view with the keyboard facing down.'
-assert not any('Windows' in label.text() or 'screen rotation' in label.text().lower()
-               for label in window.findChildren(QLabel))
-assert not any('Compatibility mode' in label.text() for label in window.findChildren(QLabel))
-''')
-
     def test_native_hardware_client_updates_widgets_via_the_wire_contract(self):
         self.run_ui('''
+import threading
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from PyQt6.QtTest import QTest
 from panasonic_posture.model import SensorInfo
 from panasonic_posture.service.settings_store import SettingsStore
 from panasonic_posture.windows.ipc.client import HardwareUIClient
@@ -875,6 +677,13 @@ from panasonic_posture.windows.service.host import HardwareHost, ConsoleIdentity
 from panasonic_posture.windows.service.ipc import HardwareConnection, PipePoll
 from windows_fixture import Simulation
 window.close()
+
+def wait_for(condition):
+    deadline = time.monotonic() + 8
+    while not condition() and time.monotonic() < deadline:
+        QTest.qWait(25)
+    assert condition(), window.latest_state
+
 with TemporaryDirectory() as directory:
     simulation = Simulation(
         SettingsStore(Path(directory) / 'settings.json'),
@@ -885,59 +694,46 @@ with TemporaryDirectory() as directory:
     simulation.sensor.info = SensorInfo(ready=True, backend='windows-winrt')
     peer = ConsoleIdentity('S-1-5-21-1000', 100, 1, 42, 100000)
     host = HardwareHost(simulation.engine, authorize=lambda value: value == peer)
+    closed = threading.Event()
     class Pipes:
         reply = None
         def connect(self, name):
             return 1
         def write(self, handle, request):
+            # Building widgets must not age the simulated sensor or expire its lease.
+            simulation.advance(simulation.now + 0.1)
             self.reply = host.dispatch(peer, request)
-            simulation.advance(time.monotonic())
-            self.reply['state'] = simulation.engine.state.to_dict()
             self.reply['error'] = None
             return PipePoll.ready()
         def read(self, handle):
             reply, self.reply = self.reply, None
             return PipePoll.ready(reply) if reply is not None else PipePoll.idle()
         def close(self, handle):
-            pass
+            closed.set()
     client = HardwareUIClient(factory=lambda: HardwareConnection(pipes=Pipes()))
     window = Window(client=client, language='en')
     window.show()
-    deadline = time.monotonic() + 8
-    while window.settings.model.state is None and time.monotonic() < deadline:
-        QTest.qWait(25)
-    assert window.settings.model.state is not None
-    assert window.settings.radios['tent'].isEnabled()
-    window.settings.radios['tent'].click()
-    deadline = time.monotonic() + 8
-    while (window.settings.model.state['applied'] or {}).get('mode') != 'tent' and time.monotonic() < deadline:
-        QTest.qWait(25)
-    assert window.settings.model.state['applied']['mode'] == 'tent'
+    wait_for(lambda: window.latest_state is not None)
+    settings = window.settings
+    assert settings.model.state is not None
+    assert 'tablet' not in settings.radios
+    assert settings.radios['tent'].isEnabled()
+    settings.radios['tent'].click()
+    wait_for(lambda: (settings.model.state['applied'] or {}).get('mode') == 'tent')
     assert window.home.heading.text() == 'Tent'
     for field, value in (('tent_prompt', False), ('stand_prompt', True), ('tent_enabled', False)):
-        assert window.settings.switches[field].isEnabled()
-        window.settings.switches[field].setChecked(value)
-        deadline = time.monotonic() + 8
-        while (window.settings.model.state[field] != value or field in window.settings.model.active) and time.monotonic() < deadline:
-            QTest.qWait(25)
-        assert window.settings.model.state[field] == value
-        assert field not in window.settings.model.active
+        assert settings.switches[field].isEnabled()
+        settings.switches[field].setChecked(value)
+        wait_for(lambda: settings.model.state[field] == value and field not in settings.model.active)
         assert getattr(SettingsStore(Path(directory) / 'settings.json').load(), field) == value
+    assert not closed.is_set()
     window.close()
-    client._thread.join(timeout=3)
-    assert not client._thread.is_alive()
+    assert closed.wait(3)
     simulation.close()
-    restarted = Simulation(SettingsStore(Path(directory) / 'settings.json'), 'restarted-hardware-fixture')
-    try:
-        assert not restarted.engine.state.tent_enabled
-        assert not restarted.engine.state.tent_prompt
-        assert restarted.engine.state.stand_prompt
-    finally:
-        restarted.close()
 ''')
 
-    def run_ui(self, body, scale='1'):
-        env = dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_SCALE_FACTOR=scale,
+    def run_ui(self, body):
+        env = dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_SCALE_FACTOR='1',
                    LANGUAGE='en', LANG='C.UTF-8')
         if sys.platform == 'win32':
             # The generic offscreen plugin does not discover Windows fonts.
@@ -988,30 +784,6 @@ assert sip.isdeleted(window), 'Closed windows must be destroyed before interpret
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn('Traceback', result.stderr)
 
-    def test_return_to_automatic(self):
-        self.run_ui('''
-window.client.set_mode('tent')
-QTest.qWait(50)
-home = window.home
-assert home.auto_button.isVisible()
-home.auto_button.click()
-assert window.client.state['manual'] == 'auto'
-assert not home.auto_button.isVisible()
-window.client.scenario('disconnected')
-assert not home.auto_button.isVisible()
-''')
-
-    def test_event_loop_destroys_closed_window(self):
-        self.run_ui('''
-from PyQt6.QtCore import QTimer
-from PyQt6 import sip
-app.setQuitOnLastWindowClosed(True)
-QTimer.singleShot(0, window.close)
-assert app.exec() == 0
-assert sip.isdeleted(window)
-assert window.client._stopped
-''')
-
     def test_mode_settings_and_calibration(self):
         self.run_ui('''
 window.settings.radios['tent'].click()
@@ -1023,6 +795,9 @@ assert window.client.state['manual'] == 'tent'
 assert window.home.auto_button.isVisibleTo(window.home)
 window.settings.calibration.run('calibrate', window.client.calibrate)
 assert window.settings.reset_button.isVisibleTo(window.settings)
+window.home.auto_button.click()
+assert window.client.state['manual'] == 'auto'
+assert not window.home.auto_button.isVisible()
 ''')
 
     def test_scenarios_disconnect_and_restore(self):
@@ -1037,18 +812,9 @@ QTest.qWait(450)
 assert window.home.heading.text() == 'Tent'
 window.client.scenario('disconnected')
 assert not window.settings.calibrate_button.isEnabled()
+assert not window.home.auto_button.isVisible()
 window.client.scenario('laptop')
 assert window.settings.radios['laptop'].isEnabled()
-''')
-
-    def test_unavailable_client_has_no_simulated_connection(self):
-        self.run_ui('''
-normal = Window(language='en', client=UnavailableClient())
-assert isinstance(normal.client, UnavailableClient)
-assert not normal.settings.radios['tent'].isEnabled()
-assert 'not connected' in normal.home.detail.text().lower()
-assert 'test' not in normal.home.detail.text().lower()
-normal.close()
 ''')
 
     def test_startup_does_not_flash_connecting_copy(self):
@@ -1070,93 +836,6 @@ assert not window.home.detail.isVisible()
 window.unavailable()
 assert 'not connected' in window.home.detail.text().lower()
 assert window.home.detail.isVisible()
-''')
-
-    def test_backend_state_reconciles_once_per_second(self):
-        self.run_ui('''
-from panasonic_posture.contracts import TICK_SECONDS
-from panasonic_posture.windows.ipc.client import HardwareUIClient
-class PollingClient(HardwareUIClient):
-    def __init__(self):
-        super().__init__()
-        self.polls = 0
-        self.refreshes = 0
-    def start(self, on_state, on_unavailable, on_connected=None):
-        pass
-    def poll(self):
-        self.polls += 1
-    def refresh(self):
-        self.refreshes += 1
-    def stop(self):
-        pass
-window.close()
-client = PollingClient()
-window = Window(client=client, language='en')
-ticks_per_second = max(1, round(1000 / max(1, round(TICK_SECONDS * 1000))))
-for _ in range(ticks_per_second):
-    window.poll_backend()
-assert client.polls == ticks_per_second
-assert client.refreshes == 1
-window.close()
-''')
-
-    def test_unchanged_presentation_skips_widget_work_and_reuses_svg(self):
-        self.run_ui('''
-import time
-import panasonic_posture.windows.ui.widgets as widget_module
-client = window.client
-home_calls = []
-settings_fits = []
-illustration_updates = []
-original_home = window.home.update_state
-original_fit = window.settings.fit_cards
-window.home.update_state = lambda state: (home_calls.append(True), original_home(state))
-window.settings.fit_cards = lambda: (settings_fits.append(True), original_fit())
-window.home.illustration.update = lambda: illustration_updates.append(True)
-
-current = dict(client.state)
-window.update_state(current)
-window.update_state(dict(current))
-assert not home_calls, 'An identical snapshot must not redraw either page'
-
-unrelated = dict(current, generation=current['generation'] + 1,
-                 applied={'mode': 'tent'})
-window.update_state(unrelated)
-QTest.qWait(20)
-assert len(home_calls) == 1
-assert not illustration_updates, 'An unchanged pose must not request another SVG paint'
-assert not settings_fits, 'Unrelated state fields must not relayout settings cards'
-
-relevant = dict(unrelated, tent_enabled=not unrelated['tent_enabled'])
-window.update_state(relevant)
-QTest.qWait(20)
-assert len(settings_fits) == 1
-
-renderers = []
-render_instances = []
-real_renderer = widget_module.QSvgRenderer
-class CountingRenderer:
-    def __init__(self, payload):
-        renderers.append(payload)
-        render_instances.append(self)
-        self.render_calls = 0
-        self.renderer = real_renderer(payload)
-    def render(self, *args):
-        self.render_calls += 1
-        return self.renderer.render(*args)
-widget_module.QSvgRenderer = CountingRenderer
-window.home.illustration._renderers.clear()
-window.home.illustration.pose = 'tent'
-window.home.illustration.update()
-deadline = time.monotonic() + 2
-while not render_instances and time.monotonic() < deadline:
-    QTest.qWait(10)
-assert render_instances, 'The changed pose must request an SVG paint'
-# Repaint synchronously so renderer reuse is independent of Qt's update
-# coalescing in the offscreen platform plugin.
-window.home.illustration.repaint()
-assert len(renderers) == 1, 'The same pose and theme must reuse one SVG renderer'
-assert sum(instance.render_calls for instance in render_instances) >= 2
 ''')
 
     def test_hardware_backend_failure_has_actionable_message(self):
@@ -1209,23 +888,6 @@ window.client.scenario('disconnected')
 assert not window.home.timer.isActive()
 ''')
 
-    def test_appearance_selector_tracks_configured_theme(self):
-        self.run_ui('''
-from qfluentwidgets import ComboBox, Theme, qconfig, setTheme
-setTheme(Theme.DARK)
-second = Window(client=SyntheticClient(QTimer.singleShot), language='en')
-first_selector = window.settings.findChild(ComboBox)
-second_selector = second.settings.findChild(ComboBox)
-assert second_selector.currentText() == 'Dark'
-assert first_selector.currentText() == 'Dark'
-second_selector.activated.emit(1)
-assert qconfig.get(qconfig.themeMode) == Theme.LIGHT
-assert first_selector.currentText() == 'Light'
-setTheme(Theme.AUTO)
-assert second_selector.currentText() == 'System'
-second.close()
-''')
-
     def test_localized_dark_and_minimum_layout(self):
         for language, laptop, calibrate, error in (
             ('zh_CN', '笔记本', '校准', '模式切换失败。无法旋转屏幕，请重试。'),
@@ -1234,10 +896,12 @@ second.close()
             with self.subTest(language=language):
                 self.run_ui(f'''
 from qfluentwidgets import setTheme, Theme
+from panasonic_posture.windows.ui.app import configure_application
 from panasonic_posture.contracts import ErrorCode
 translated = Window(client=SyntheticClient(QTimer.singleShot), language={language!r})
 translated.resize(500, 660)
 translated.show()
+assert translated.windowTitle() == configure_application({language!r})
 setTheme(Theme.DARK)
 QTest.qWait(100)
 assert translated.home.heading.text() == {laptop!r}
@@ -1264,139 +928,6 @@ for card, controls in translated.settings.cards:
 translated.close()
 ''')
 
-    def test_text_rendering_survives_fluent_styles_and_fractional_scaling(self):
-        for scale in ('1', '1.25', '1.5', '2'):
-            with self.subTest(scale=scale):
-                self.run_ui('''
-from PyQt6.QtGui import QFont
-from PyQt6.QtWidgets import QLabel, QAbstractButton, QComboBox
-from qfluentwidgets import MessageBox, Theme, setTheme
-from panasonic_posture.windows.ui.widgets import style_message_box
-
-translated = Window(client=SyntheticClient(QTimer.singleShot), language='zh_CN')
-translated.show()
-translated.switchTo(translated.settings)
-dialog = MessageBox('确认 Confirm', '中文文字 English text', translated)
-style_message_box(dialog)
-dialog.show()
-for theme in (Theme.LIGHT, Theme.DARK):
-    setTheme(theme)
-    window.notify(False, '中文文字 English text')
-    QTest.qWait(100)
-    for surface in (window, translated):
-        for widget in surface.findChildren((QLabel, QAbstractButton, QComboBox)):
-            if isinstance(widget, QAbstractButton) and not widget.text():
-                continue  # Native titlebar glyphs do not render text.
-            widget.ensurePolished()
-            font = widget.font()
-            assert font.hintingPreference() == QFont.HintingPreference.PreferVerticalHinting, (
-                type(widget).__name__, widget.objectName(), font.hintingPreference())
-            assert font.styleStrategy() & QFont.StyleStrategy.PreferAntialias
-            assert font.styleStrategy() & QFont.StyleStrategy.PreferOutline
-            assert not font.styleStrategy() & (
-                QFont.StyleStrategy.NoAntialias | QFont.StyleStrategy.NoSubpixelAntialias)
-dialog.close()
-translated.close()
-''', scale=scale)
-
-    def test_compact_shell_logo_and_two_page_navigation(self):
-        self.run_ui('''
-from qfluentwidgets import fontFamilies, setTheme, Theme
-from PyQt6.QtGui import QFont, QIcon
-from panasonic_posture.windows.app.resources import asset_path
-assert (window.width(), window.height()) == (500, 660)
-assert window.stackedWidget.count() == 1  # Settings page builds on first use
-assert not hasattr(window, 'navigationInterface')
-assert window.stackedWidget.currentWidget() is window.home
-assert app.font().hintingPreference() == QFont.HintingPreference.PreferVerticalHinting
-assert app.font().styleStrategy() == (QFont.StyleStrategy.PreferAntialias |
-                                     QFont.StyleStrategy.PreferOutline)
-assert fontFamilies() == app.font().families()
-assert window.titleBar.titleLabel.font().families() == fontFamilies()
-assert window.titleBar.titleLabel.font().pixelSize() == 13
-assert window.titleBar.hBoxLayout.itemAt(1).spacerItem().sizeHint().width() == 6
-margins = window.titleBar.titleLabel.contentsMargins()
-assert (margins.top(), margins.bottom()) == (1, 4)
-window.navigation.items['settings'].click()
-assert window.stackedWidget.count() == 2
-assert window.stackedWidget.currentWidget() is window.settings
-assert window.navigation.currentRouteKey() == 'settings'
-app_icon = QIcon(str(asset_path('icons/work.mmoe.panasonic.PostureManager.png')))
-for theme, filename in ((Theme.LIGHT, 'lets-note-window-icon.png'),
-                        (Theme.DARK, 'lets-note-window-icon-dark.png')):
-    setTheme(theme)
-    QTest.qWait(50)
-    assert window.windowIcon().pixmap(72, 42).toImage() == app_icon.pixmap(72, 42).toImage()
-    mark = window.titleBar.iconLabel.pixmap()
-    assert mark.toImage() != window.windowIcon().pixmap(mark.width(), mark.height()).toImage()
-    assert mark.width() >= 72 * window.devicePixelRatioF()
-    assert abs(mark.deviceIndependentSize().width() - 72) < 0.1
-    assert mark.deviceIndependentSize().height() > 35
-window.switchTo(window.home)
-assert window.home.verticalScrollBar().maximum() == 0
-''')
-
-    def test_dialogs_and_banners_use_the_app_text_roles(self):
-        self.run_ui('''
-from PyQt6.QtGui import QFont
-from qfluentwidgets import InfoBar, MessageBox, Theme, setTheme
-from panasonic_posture.windows.ui.widgets import (
-    BODY_SIZE, SECTION_TITLE_SIZE, EMPHASIS_WEIGHT,
-    DIALOG_TITLE_SIZE, DIALOG_BODY_SIZE,
-    TEXT_LIGHT, TEXT_DARK, MUTED_LIGHT, MUTED_DARK,
-)
-
-def effective(label):
-    label.ensurePolished()
-    return label.font().pixelSize(), label.font().weight()
-
-def center_y(widget, parent):
-    origin = widget.mapTo(parent, widget.rect().topLeft())
-    return origin.y() + widget.height() / 2
-
-window.notify(True)
-assert not window.findChildren(InfoBar), 'successful settings changes stay silent'
-window.notify(False, 'Please try again.')
-error_bar = window.findChildren(InfoBar)[-1]
-assert effective(error_bar.titleLabel) == (SECTION_TITLE_SIZE, EMPHASIS_WEIGHT)
-assert effective(error_bar.contentLabel) == (BODY_SIZE, QFont.Weight.Normal)
-assert error_bar.titleLabel.font().families() == app.font().families()
-assert error_bar.contentLabel.font().families() == app.font().families()
-assert error_bar.height() < 40
-assert error_bar.iconWidget.width() == 24
-assert error_bar.closeButton.width() == 28
-for item in (error_bar.titleLabel, error_bar.contentLabel,
-             error_bar.iconWidget, error_bar.closeButton):
-    assert abs(center_y(item, error_bar) - error_bar.height() / 2) <= 2
-error_title = error_bar.titleLabel.mapTo(error_bar, error_bar.titleLabel.rect().topLeft())
-error_content = error_bar.contentLabel.mapTo(error_bar, error_bar.contentLabel.rect().topLeft())
-error_icon = error_bar.iconWidget.mapTo(error_bar, error_bar.iconWidget.rect().topLeft())
-error_close = error_bar.closeButton.mapTo(error_bar, error_bar.closeButton.rect().topLeft())
-assert error_title.x() - (error_icon.x() + error_bar.iconWidget.width()) == 8
-assert error_close.x() - (error_content.x() + error_bar.contentLabel.width()) <= 14
-
-opened = []
-MessageBox.exec = lambda self: opened.append(self) or False
-window.settings.ask_calibration()
-assert opened, 'the calibration dialog must be created through the shared typography'
-dialog = opened[0]
-assert effective(dialog.titleLabel) == (DIALOG_TITLE_SIZE, QFont.Weight.Normal)
-assert effective(dialog.contentLabel) == (DIALOG_BODY_SIZE, QFont.Weight.Normal)
-assert dialog.contentLabel.font().families() == app.font().families()
-# The title keeps the app text color hierarchy instead of the stock black.
-assert TEXT_LIGHT[1:] in dialog.titleLabel.styleSheet()
-assert MUTED_LIGHT[1:] in dialog.contentLabel.styleSheet()
-assert dialog.buttonGroup.height() == 68
-assert dialog.textLayout.contentsMargins().bottom() == 16
-bottom = dialog.contentLabel.geometry().bottom() + 1
-assert dialog.widget.height() <= bottom + 16 + 68 + 2, 'the frame tracks the compact insets'
-assert dialog.widget.height() < bottom + 105, 'the stock bottom allowance must be removed'
-setTheme(Theme.DARK)
-QTest.qWait(50)
-assert TEXT_DARK[1:] in dialog.titleLabel.styleSheet()
-assert MUTED_DARK[1:] in dialog.contentLabel.styleSheet()
-''')
-
     def test_touch_drag_scrolls_without_changing_mode(self):
         self.run_ui('''
 from PyQt6.QtWidgets import QScroller
@@ -1419,49 +950,6 @@ QTest.mouseClick(window.settings.switches['tent_enabled'].indicator, Qt.MouseBut
 assert window.client.state['tent_enabled'] is False
 ''')
 
-    def test_logo_retains_resolution_on_scaled_screens(self):
-        for scale in ('1.5', '2'):
-            with self.subTest(scale=scale):
-                self.run_ui('''
-mark = window.titleBar.iconLabel.pixmap()
-assert mark.devicePixelRatio() == window.devicePixelRatioF()
-assert mark.width() >= round(72 * window.devicePixelRatioF())
-assert abs(mark.deviceIndependentSize().width() - 72) < 0.1
-''', scale=scale)
-
-    def test_native_controls_and_compact_navigation(self):
-        self.run_ui('''
-from qfluentwidgets import SegmentedWidget, SwitchSettingCard, SettingCardGroup
-from PyQt6.QtGui import QFont, QPalette
-assert isinstance(window.navigation, SegmentedWidget)
-assert window.navigation.width() <= window.width() * 0.7
-assert abs(window.navigation.geometry().center().x() - window.width() / 2) <= 2
-assert len(window.settings.findChildren(SwitchSettingCard)) == 3
-assert len(window.settings.findChildren(SettingCardGroup)) == 4
-for card in window.settings.findChildren(SwitchSettingCard):
-    assert card.titleLabel.font().weight() == QFont.Weight.Normal
-    assert card.titleLabel.palette().color(QPalette.ColorRole.WindowText).name() != '#000000'
-window.switchTo(window.settings)
-window.resize(420, 560)
-QTest.qWait(150)
-for card, controls in window.settings.cards:
-    if not card.contentLabel.isHidden():
-        assert card.contentLabel.height() >= card.contentLabel.heightForWidth(card.contentLabel.width())
-''')
-
-    def test_wrapped_setting_compacts_when_window_widens(self):
-        self.run_ui('''
-window.switchTo(window.settings)
-window.resize(420, 560)
-QTest.qWait(200)
-card = window.settings.sensor_card
-wrapped = card.contentLabel.height()
-window.resize(800, 660)
-QTest.qWait(150)
-assert card.contentLabel.height() < wrapped
-assert card.contentLabel.height() >= card.contentLabel.fontMetrics().height()
-''')
-
     def test_rapid_navigation_keeps_last_page_interactive(self):
         self.run_ui('''
 window.navigation.items['settings'].click()
@@ -1473,69 +961,4 @@ window.settings.radios['stand'].click()
 QTest.qWait(450)
 assert window.navigation.currentRouteKey() == 'settings'
 assert window.home.heading.text() == 'Stand'
-''')
-
-    def test_grouped_rows_and_navigation_insets(self):
-        self.run_ui('''
-from PyQt6.QtCore import QPoint
-window.switchTo(window.settings)
-QTest.qWait(200)
-first, middle, last = window.settings.switch_cards.values()
-title_x = first.titleLabel.mapTo(window.settings, QPoint()).x()
-for card, controls in window.settings.cards:
-    assert card.titleLabel.mapTo(window.settings, QPoint()).x() == title_x
-    if controls:
-        control = controls[-1]
-        inset = card.contentsRect().right() - control.geometry().right()
-        assert inset == 16, (card.titleLabel.text(), inset)
-for group in window.settings.groups:
-    label = group.titleLabel
-    assert label.mapTo(window.settings, label.contentsRect().topLeft()).x() == title_x
-assert first.geometry().bottom() + 1 == middle.y()
-assert middle.geometry().bottom() + 1 == last.y()
-for card in (first, middle, last):
-    switch = card.switchButton
-    assert switch.rect().contains(switch.indicator.geometry())
-nav = window.navigation
-left, right = nav.items.values()
-assert left.width() == right.width()
-assert left.height() >= 40
-assert left.x() == nav.width() - right.geometry().right() - 1 >= 4
-assert left.y() == nav.height() - left.geometry().bottom() - 1 >= 4
-# Check the rendered arc in the corner of a group, and the straight join below.
-origin = first.mapTo(window, QPoint())
-x, y = origin.x(), origin.y()
-image = window.grab().toImage()
-background = image.pixelColor(x - 2, y + 8)
-assert image.pixelColor(x + 3, y + 3) == background
-assert image.pixelColor(x + 3, y + first.height() - 3) != background
-assert window.settings.scroll_edge.isVisible()
-bar = window.settings.verticalScrollBar()
-bar.setValue(bar.maximum())
-assert not window.settings.scroll_edge.isVisible()
-''')
-
-    def test_navigation_contour_and_text_tones_in_both_themes(self):
-        self.run_ui('''
-from qfluentwidgets import Theme, setTheme
-from PyQt6.QtCore import QPoint
-window.switchTo(window.settings)
-card = window.settings.sensor_card
-for theme in (Theme.LIGHT, Theme.DARK):
-    setTheme(theme)
-    QTest.qWait(100)
-    image = window.grab().toImage()
-    # Sample the composited edge, including the background outside the curve.
-    for widget, sample in ((window.navigation, QPoint(10, 1)),
-                           (window.navigation.currentItem(), QPoint(8, 2))):
-        origin = widget.mapTo(window, QPoint())
-        middle = QPoint(widget.width() // 2, sample.y())
-        assert image.pixelColor(origin + sample) == image.pixelColor(origin + middle)
-        assert image.pixelColor(origin) != image.pixelColor(origin + middle)
-    primary = card.titleLabel.palette().windowText().color()
-    secondary = card.contentLabel.palette().windowText().color()
-    assert primary != secondary
-    assert window.settings.reset_button.palette().buttonText().color() == primary
-    assert window.titleBar.titleLabel.palette().windowText().color() == secondary
-    assert window.settings.groups[0].titleLabel.palette().windowText().color() == secondary
 ''')

@@ -1,4 +1,8 @@
 """Linux adapter contracts kept outside the shared safety suite."""
+import os
+from pathlib import Path
+import subprocess
+import sys
 import unittest
 
 
@@ -34,3 +38,17 @@ class LinuxPlatformSeparationTests(unittest.TestCase):
             name="org.freedesktop.DBus.Error.NoReply").kind, FailureKind.TRANSIENT)
         self.assertEqual(service_error(ErrorCode.INTERNAL,
             name="org.freedesktop.DBus.Error.ServiceUnknown").kind, FailureKind.UNAVAILABLE)
+
+    def test_japanese_compiled_catalog_loads_with_the_linux_locale(self):
+        localedir = Path(__file__).resolve().parents[1] / "locale"
+        if not (localedir / "ja/LC_MESSAGES/panasonic-posture-manager.mo").is_file():
+            self.skipTest("Linux gettext catalog must be built with make")
+        result = subprocess.run(
+            [sys.executable, "-c",
+             "from panasonic_posture.linux.session.errors import get_translator; "
+             "assert get_translator()('Settings') == '\\u8a2d\\u5b9a'"],
+            env=dict(os.environ, LANGUAGE="", LC_ALL="", LC_MESSAGES="",
+                     LANG="ja_JP.UTF-8", PANASONIC_POSTURE_LOCALE_DIR=str(localedir)),
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)

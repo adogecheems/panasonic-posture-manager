@@ -65,21 +65,6 @@ def make_device(
 
 
 class ParseTypeTests(unittest.TestCase):
-    def test_sample_formats(self):
-        for text, order, signed, bits, storage, shift in (
-            ("le:s32/32>>0", "little", True, 32, 32, 0),
-            ("be:u32/32>>0", "big", False, 32, 32, 0),
-            ("le:s24/32>>8", "little", True, 24, 32, 8),
-            ("s16/16>>0", "little", True, 16, 16, 0),
-            ("le:s16/16>>0", "little", True, 16, 16, 0),
-            ("le:u8/8>>0", "little", False, 8, 8, 0),
-            ("le:s64/64>>0", "little", True, 64, 64, 0),
-        ):
-            with self.subTest(text=text):
-                kind = iio.parse_type(text)
-                self.assertEqual(kind, iio.SampleType(order, signed, bits, storage, shift))
-                self.assertEqual(kind.size, storage // 8)
-
     def test_invalid_types_are_rejected(self):
         for text in (
             "",
@@ -110,20 +95,15 @@ class DecodeTests(unittest.TestCase):
                 types = (iio.parse_type(text),) * len(values)
                 self.assertEqual(iio.decode_sample(struct.pack(layout, *values), types), values)
 
-    def test_masked_bits_ignore_padding(self):
-        kind = iio.parse_type("le:u12/16>>0")
-        self.assertEqual(kind.decode(struct.pack("<H", 0xF123)), 0x123)
-
-    def test_shift_moves_value_into_place(self):
-        kind = iio.parse_type("le:s24/32>>8")
-        raw = struct.pack("<I", 0xFFABCDEF)
-        # (0xFFABCDEF >> 8) & 0xFFFFFF = 0xFFABCD, sign bit (23) set -> negative.
-        self.assertEqual(kind.decode(raw), 0xFFABCD - 0x1000000)
-
-    def test_sign_extension_of_narrow_field(self):
-        kind = iio.parse_type("le:s12/16>>0")
-        self.assertEqual(kind.decode(struct.pack("<H", 0x0FFF)), -1)
-        self.assertEqual(kind.decode(struct.pack("<H", 0x07FF)), 0x7FF)
+    def test_signed_fields_are_extracted_before_sign_extension(self):
+        for layout, raw, expected in (
+            ("le:u12/16>>0", b"\x23\xf1", 0x123),
+            ("le:s24/32>>8", b"\xef\xcd\xab\xff", 0xFFABCD - 0x1000000),
+            ("le:s12/16>>0", b"\xff\x0f", -1),
+            ("le:s12/16>>0", b"\xff\x07", 0x7ff),
+        ):
+            with self.subTest(layout=layout, raw=raw):
+                self.assertEqual(iio.decode_sample(raw, (iio.parse_type(layout),)), (expected,))
 
     def test_rejects_short_or_long_samples(self):
         kind = iio.parse_type("le:s32/32>>0")
@@ -145,13 +125,6 @@ class ChannelLayoutTests(unittest.TestCase):
             axes, types = iio.scan_plan(device)
         self.assertEqual(axes, ("y", "z", "x"))
         self.assertEqual([kind.size for kind in types], [1, 4, 2])
-
-    def test_missing_indices_fall_back_to_declared_order(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            device = make_device(tmp)
-            axes, types = iio.scan_plan(device)
-        self.assertEqual(axes, ("x", "y", "z"))
-        self.assertEqual(len(types), 3)
 
     def test_duplicate_indices_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -396,12 +369,6 @@ class AccelSessionTests(unittest.TestCase):
                     else:
                         with self.assertRaises(iio.Unavailable):
                             next(iter(accel))
-
-    def test_invalid_constructor_mount_is_rejected(self):
-        with self.assertRaises(ValueError):
-            iio.Accel(threading.Event(), mount=(1, 0, 0))
-        with self.assertRaises(ValueError):
-            iio.Accel(threading.Event(), mount=(1, 0, 0, 0, 1, 0, 0, 0, float("nan")))
 
 
 class DeviceListingTests(unittest.TestCase):

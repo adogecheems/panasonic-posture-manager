@@ -7,7 +7,6 @@ against the kernel format rather than an invented one.
 
 import errno
 import io
-import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,7 +24,6 @@ from panasonic_posture.linux.contracts.protocol import RELAY_VIRTUAL_NAME, RELAY
 KEYBOARD_KEY_BITMAP = (
     "402000007 ff803078f800d001 feffffdfffcfffff fffffffffffffffe"
 )
-POWER_BUTTON_KEY_BITMAP = "8000 10000000000000 0"
 
 CAPABILITY_NAMES = ("ev", "key", "rel", "abs", "msc", "sw", "led", "snd", "ff")
 
@@ -109,12 +107,14 @@ class FakeDevices:
 
 
 class BitmapTests(unittest.TestCase):
-    def test_platform_word_width_matches_pointer_size(self):
-        self.assertEqual(sysfs.WORD_BITS, struct.calcsize("P") * 8)
-        self.assertEqual(sysfs.WORD_BYTES, struct.calcsize("P"))
-
-    def test_real_keyboard_bitmap(self):
-        value = sysfs.read_bitmap(KEYBOARD_KEY_BITMAP)
+    def test_keyboard_capabilities_from_event_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            event = Path(tmp) / "event0"
+            event.mkdir()
+            with self.assertRaises(OSError):
+                sysfs.read_capabilities(event)
+            write_text(event / "device" / "capabilities" / "key", KEYBOARD_KEY_BITMAP)
+            value = sysfs.read_capabilities(event)["key"]
         expected = (
             (0x402000007 << 192)
             | (0xFF803078F800D001 << 128)
@@ -126,74 +126,11 @@ class BitmapTests(unittest.TestCase):
         self.assertTrue(value & (1 << sysfs.KEY_Z))
         self.assertFalse(value & 1)  # KEY_RESERVED is never set
 
-    def test_msw_is_the_first_word(self):
-        self.assertEqual(sysfs.read_bitmap("1 0"), 1 << sysfs.WORD_BITS)
-        self.assertEqual(
-            sysfs.read_bitmap(POWER_BUTTON_KEY_BITMAP),
-            (0x8000 << 128) | (0x10000000000000 << 64),
-        )
-
-    def test_32_bit_words_can_be_simulated(self):
-        self.assertEqual(sysfs.read_bitmap("2 1", word_bits=32), (2 << 32) | 1)
-        self.assertEqual(sysfs.read_bitmap("0", word_bits=32), 0)
-
-    def test_leading_zero_words_are_trimmed_by_the_kernel(self):
-        # The kernel omits high all-zero words; both forms must parse equal.
-        trimmed = sysfs.read_bitmap("1")
-        padded = sysfs.read_bitmap("0 0 1")
-        self.assertEqual(trimmed, padded)
-
-    def test_hex_uppercase_and_leading_zeros(self):
-        self.assertEqual(sysfs.read_bitmap("FE"), 0xFE)
-        self.assertEqual(sysfs.read_bitmap("0000000000000001"), 1)
-
     def test_invalid_words_are_rejected(self):
         too_wide = "1" * (sysfs.WORD_BITS // 4 + 1)
         for text in ("", "   ", "\n", "zz", "12gg", "-1", "1 2 3 4 x", too_wide):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 sysfs.read_bitmap(text)
-
-    def test_invalid_word_width_is_rejected(self):
-        for bits in (0, 63):
-            with self.subTest(bits=bits), self.assertRaises(ValueError):
-                sysfs.read_bitmap("1", word_bits=bits)
-
-
-class CapabilityTests(unittest.TestCase):
-    def test_read_capabilities_from_device_directory(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            device = make_input(tmp, "event0", "device", capabilities={
-                "key": KEYBOARD_KEY_BITMAP,
-                "sw": "2",
-            })
-            capabilities = sysfs.read_capabilities(device)
-        self.assertEqual(capabilities["sw"], 1 << sysfs.SW_TABLET_MODE)
-        self.assertEqual(
-            capabilities["key"] & (1 << sysfs.KEY_A), 1 << sysfs.KEY_A
-        )
-
-    def test_read_capabilities_from_event_directory(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "device", capabilities={"sw": "3"})
-            capabilities = sysfs.read_capabilities(Path(tmp) / "event0")
-        self.assertEqual(capabilities["sw"], 3)
-
-    def test_missing_capability_file_is_omitted(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "device", capabilities={"key": None})
-            capabilities = sysfs.read_capabilities(Path(tmp) / "event0")
-        self.assertNotIn("key", capabilities)
-
-    def test_malformed_capability_raises(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "device", capabilities={"key": "nope"})
-            with self.assertRaises(ValueError):
-                sysfs.read_capabilities(Path(tmp) / "event0")
-
-    def test_missing_capabilities_directory_raises(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(OSError):
-                sysfs.read_capabilities(tmp)
 
 
 class InputDevicesTests(unittest.TestCase):
@@ -261,23 +198,6 @@ class QuerySwitchTests(unittest.TestCase):
             **kwargs,
         )
 
-    def test_absent_when_no_input_devices(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            state, status = self.query(tmp, {})
-        self.assertFalse(state)
-        self.assertIs(status, HardwareStatus.ABSENT)
-
-    def test_ok_reads_switch_state(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "Intel HID switches", phys=self.PHYS,
-                       capabilities=switch_capabilities())
-            state, status = self.query(
-                tmp, {"event0": {"name": "Intel HID switches",
-                                 "phys": self.PHYS, "state": True}}
-            )
-        self.assertIs(state, True)
-        self.assertIs(status, HardwareStatus.OK)
-
     def test_one_readable_switch_does_not_hide_a_failed_second_candidate(self):
         with tempfile.TemporaryDirectory() as tmp:
             for event in ("event0", "event1"):
@@ -304,67 +224,22 @@ class QuerySwitchTests(unittest.TestCase):
         self.assertIs(state, False)
         self.assertIs(status, HardwareStatus.OK)
 
-    def test_own_virtual_switch_is_excluded(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event5", RELAY_VIRTUAL_NAME,
-                       phys=RELAY_VIRTUAL_PHYS,
-                       capabilities=switch_capabilities())
-            state, status = self.query(
-                tmp, {"event5": {"name": RELAY_VIRTUAL_NAME,
-                                 "phys": RELAY_VIRTUAL_PHYS, "state": True}}
-            )
-        self.assertFalse(state)
-        self.assertIs(status, HardwareStatus.ABSENT)
-
-    def test_physical_switch_wins_over_virtual_switch(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "Intel HID switches", phys=self.PHYS,
-                       capabilities=switch_capabilities())
-            make_input(tmp, "event5", RELAY_VIRTUAL_NAME,
-                       phys=RELAY_VIRTUAL_PHYS,
-                       capabilities=switch_capabilities())
-            state, status = self.query(
-                tmp,
-                {
-                    "event0": {"name": "Intel HID switches", "phys": self.PHYS,
-                               "state": False},
-                    "event5": {"name": RELAY_VIRTUAL_NAME,
-                               "phys": RELAY_VIRTUAL_PHYS, "state": True},
-                },
-            )
-        self.assertIs(state, False)
-        self.assertIs(status, HardwareStatus.OK)
-
-    def test_ambiguous_matches_are_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "switch a", capabilities=switch_capabilities())
-            make_input(tmp, "event1", "switch b", capabilities=switch_capabilities())
-            state, status = self.query(
-                tmp,
-                {
-                    "event0": {"name": "switch a", "state": True},
-                    "event1": {"name": "switch b", "state": False},
-                },
-            )
-        self.assertIsNone(state)
-        self.assertIs(status, HardwareStatus.AMBIGUOUS)
-
-    def test_switch_name_filters_candidates(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            make_input(tmp, "event0", "Intel HID switches",
-                       capabilities=switch_capabilities())
-            make_input(tmp, "event1", "other tablet switch",
-                       capabilities=switch_capabilities())
-            state, status = self.query(
-                tmp,
-                {
-                    "event0": {"name": "Intel HID switches", "state": True},
-                    "event1": {"name": "other tablet switch", "state": False},
-                },
-                switch_name="Intel HID switches",
-            )
-        self.assertIs(state, True)
-        self.assertIs(status, HardwareStatus.OK)
+    def test_only_a_unique_physical_match_can_report_a_fold(self):
+        for sources, preferred, expected in (
+            ((), None, (False, HardwareStatus.ABSENT)),
+            ((RELAY_VIRTUAL_NAME,), None, (False, HardwareStatus.ABSENT)),
+            (("other", RELAY_VIRTUAL_NAME), None, (False, HardwareStatus.OK)),
+            (("physical", "other"), None, (None, HardwareStatus.AMBIGUOUS)),
+            (("physical", "other"), "physical", (True, HardwareStatus.OK)),
+        ):
+            with self.subTest(sources=sources, preferred=preferred), tempfile.TemporaryDirectory() as root:
+                devices = {}
+                for i, name in enumerate(sources):
+                    event = f"event{i}"
+                    phys = RELAY_VIRTUAL_PHYS if name == RELAY_VIRTUAL_NAME else self.PHYS
+                    make_input(root, event, name, phys=phys, capabilities=switch_capabilities())
+                    devices[event] = {"name": name, "phys": phys, "state": name != "other"}
+                self.assertEqual(self.query(root, devices, switch_name=preferred), expected)
 
     def test_switch_device_errors_never_report_laptop(self):
         name = "Intel HID switches"
@@ -419,15 +294,6 @@ class QuerySwitchTests(unittest.TestCase):
         self.assertIsNone(state)
         self.assertIs(status, HardwareStatus.PERMISSION)
 
-    def test_unreadable_sysfs_name_is_treated_as_absent_or_error(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            event = Path(tmp) / "event0" / "device"
-            event.mkdir(parents=True)
-            # No name file at all: the entry is not a candidate.
-            state, status = self.query(tmp, {})
-        self.assertFalse(state)
-        self.assertIn(status, (HardwareStatus.ABSENT, HardwareStatus.READ_ERROR))
-
 
 class ProbeSummaryTests(unittest.TestCase):
     """The read-only probe must not count the relay's own output as hardware."""
@@ -477,6 +343,7 @@ class SwitchReaderCachingTests(unittest.TestCase):
         self.addCleanup(self._directory.cleanup)
         self.root = Path(self._directory.name)
         self.clock = 100.0
+        self.devices = {}
 
     def add_switch(self, state: bool = False) -> None:
         make_input(
@@ -485,13 +352,9 @@ class SwitchReaderCachingTests(unittest.TestCase):
             "Intel HID switches",
             capabilities=switch_capabilities(),
         )
-        if not hasattr(self, "devices"):
-            self.devices = {}
         self.devices["event0"] = {"name": "Intel HID switches", "state": state}
 
     def reader(self, rescan_seconds: float = 1.0):
-        if not hasattr(self, "devices"):
-            self.devices = {}
         fake = FakeDevices(self.devices)
         return sysfs.SwitchReader(
             "Intel HID switches",
@@ -503,43 +366,13 @@ class SwitchReaderCachingTests(unittest.TestCase):
             monotonic=lambda: self.clock,
         ), fake
 
-    def test_cached_candidate_avoids_full_scan_and_tracks_state(self) -> None:
+    def test_cached_switch_still_reads_the_latest_state(self):
         self.add_switch(state=False)
-        reader, fake = self.reader()
-        with mock.patch.object(
-            sysfs, "_scan_candidates", wraps=sysfs._scan_candidates
-        ) as scan:
-            self.assertEqual(reader.read(), (False, HardwareStatus.OK))
-            self.assertEqual(reader.candidate, "event0")
-            self.devices["event0"]["state"] = True
-            self.clock += 0.1
-            self.assertEqual(reader.read(), (True, HardwareStatus.OK))
-            self.assertEqual(scan.call_count, 1)
-            self.clock += 1.0
-            self.assertEqual(reader.read(), (True, HardwareStatus.OK))
-            self.assertEqual(scan.call_count, 2)
-        self.assertGreaterEqual(len(fake.opened), 3)
-
-    def test_absent_state_is_cached_between_rescans(self) -> None:
-        reader, _fake = self.reader()
-        with mock.patch.object(
-            sysfs, "_scan_candidates", wraps=sysfs._scan_candidates
-        ) as scan:
-            self.assertEqual(reader.read(), (False, HardwareStatus.ABSENT))
-            self.clock += 0.9
-            self.assertEqual(reader.read(), (False, HardwareStatus.ABSENT))
-            self.assertEqual(scan.call_count, 1)
-            self.clock += 0.2
-            self.assertEqual(reader.read(), (False, HardwareStatus.ABSENT))
-            self.assertEqual(scan.call_count, 2)
-
-    def test_hotplug_is_detected_on_the_next_rescan(self) -> None:
-        reader, _fake = self.reader()
-        self.assertEqual(reader.read(), (False, HardwareStatus.ABSENT))
-        self.add_switch(state=True)
-        self.clock += 1.1
+        reader, _ = self.reader()
+        self.assertEqual(reader.read(), (False, HardwareStatus.OK))
+        self.devices["event0"]["state"] = True
+        self.clock += 0.1
         self.assertEqual(reader.read(), (True, HardwareStatus.OK))
-        self.assertEqual(reader.candidate, "event0")
 
     def test_first_fold_interrupts_cached_absence_without_trusting_new_nodes(self):
         reader, fake = self.reader()

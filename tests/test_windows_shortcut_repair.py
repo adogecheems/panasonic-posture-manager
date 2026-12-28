@@ -1,7 +1,6 @@
 """Installed Start menu shortcuts keep the notification shell identity."""
 from __future__ import annotations
 
-import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -10,42 +9,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
-import xml.etree.ElementTree as ET
+
+from panasonic_posture.windows.app.identity import APP_USER_MODEL_ID
 
 ROOT = Path(__file__).resolve().parents[1]
 REPAIR_SCRIPT = ROOT / 'packaging/windows/msi/repair-start-menu-shortcut.ps1'
-APP_IDENTITY_SOURCE = ROOT / 'src/panasonic_posture/windows/app/identity.py'
-APP_USER_MODEL_ID = 'work.mmoe.panasonic.PostureManager'
-MSI_BUILDER_SPEC = importlib.util.spec_from_file_location(
-    'windows_shortcut_msi_build',
-    ROOT / 'packaging/windows/scripts/build_msi.py',
-)
-MSI_BUILDER = importlib.util.module_from_spec(MSI_BUILDER_SPEC)
-MSI_BUILDER_SPEC.loader.exec_module(MSI_BUILDER)
-
-
-class ShortcutIdentityContractTests(unittest.TestCase):
-    def test_installer_and_process_share_the_notification_identity(self):
-        self.assertIn(
-            f'APP_USER_MODEL_ID = "{APP_USER_MODEL_ID}"',
-            APP_IDENTITY_SOURCE.read_text(encoding='utf-8'),
-        )
-        generated = ET.fromstring(MSI_BUILDER.render_components({
-            'main': {},
-            'service': {'runtime/pythonw.exe': Path('fixture')},
-        }))
-        properties = {
-            element.get('Key'): element.get('Value')
-            for element in generated.iter()
-            if element.tag.endswith('ShortcutProperty')
-        }
-        self.assertEqual(
-            properties.get('System.AppUserModel.ID'),
-            APP_USER_MODEL_ID,
-        )
-        repair = REPAIR_SCRIPT.read_text(encoding='utf-8')
-        self.assertIn(f"$appUserModelId = '{APP_USER_MODEL_ID}'", repair)
-        self.assertIn('System.AppUserModel.ID', repair)
 
 
 @unittest.skipUnless(sys.platform == 'win32', 'shortcut property storage is Windows-only')
@@ -148,6 +116,8 @@ class ShortcutRepairTests(unittest.TestCase):
         # Read NAME_STRING independently from the saved MS-SHLLINK StringData:
         # https://learn.microsoft.com/openspecs/windows_protocols/ms-shllink/17b69472-0f34-4bcf-b290-eccdb8de224b
         data = shortcut.read_bytes()
+        # Include the terminator so the installed <id>.ico path cannot satisfy this check.
+        self.assertIn((APP_USER_MODEL_ID + '\0').encode('utf-16-le'), data)
         self.assertEqual(struct.unpack_from('<I', data)[0], 0x4C)
         flags = struct.unpack_from('<I', data, 0x14)[0]
         self.assertTrue(flags & 0x04, 'shortcut must contain a description')

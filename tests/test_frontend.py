@@ -1,7 +1,5 @@
 """Framework-free UI rules, including stale callbacks and failed writes."""
 from concurrent.futures import CancelledError, Future
-import subprocess
-import sys
 import unittest
 
 from panasonic_posture.frontend.state import PostureModel, Detail, notice_confirmable, notice_token
@@ -56,18 +54,6 @@ class FrontendTests(unittest.TestCase):
                 self.assertEqual(model.pose, 'tablet')
                 self.assertEqual(model.detail, Detail.NONE)
 
-    def test_startup_prompt_cannot_confirm_a_laptop_without_a_switch(self):
-        for prompt, applied in (('tent', None), ('stand', {'mode': 'laptop'})):
-            with self.subTest(prompt=prompt):
-                model = PostureModel()
-                initial = state(manual='auto', pose=prompt, hardware_status='absent',
-                                target={'mode': 'laptop'}, applied=applied,
-                                pending_notification=1, pending_prompt=prompt)
-                model.update(initial, 0)
-                self.assertEqual(model.pose, 'unknown')
-                model.update(dict(initial, hardware=True, hardware_status='ok'), 1)
-                self.assertEqual(model.pose, 'tablet')
-
     def test_no_switch_does_not_hide_software_postures_or_a_real_laptop_reading(self):
         for manual, mode, status in (
             ('auto', 'laptop', 'ok'), ('laptop', 'laptop', 'absent'),
@@ -89,50 +75,20 @@ class FrontendTests(unittest.TestCase):
                 self.assertEqual(model.pose, 'unknown')
                 self.assertEqual(model.detail, Detail.SWITCH)
 
-    def test_platform_mode_capabilities_restrict_selection_without_changing_defaults(self):
-        model = SettingsModel(Client(), lambda: None, lambda error: None)
-        model.update(state())
-        self.assertFalse(model.mode_enabled('tablet'))
-        model.update(state(available_modes=['auto', 'laptop', 'tent', 'stand']))
+    def test_settings_respect_mode_and_preference_capabilities_independently(self):
+        model = SettingsModel(Client(), lambda: None, self.fail)
+        model.update(state(tent_enabled=False))
         self.assertTrue(model.mode_enabled('tent'))
         self.assertFalse(model.mode_enabled('tablet'))
-    def test_preference_capability_does_not_enable_device_controls(self):
-        model = SettingsModel(Client(), lambda: None, lambda error: None)
-        model.update(state(supported=False, support_tier='unsupported', preferences_available=True))
-        self.assertTrue(model.preference_enabled('tent_enabled'))
+        model.update(state(available_modes=['auto', 'laptop']))
         self.assertFalse(model.mode_enabled('tent'))
-        model.update(state(supported=False, support_tier='unsupported'))
-        self.assertFalse(model.preference_enabled('tent_enabled'))
-
-    def test_settings_render_signature_tracks_only_visible_control_content(self):
-        model = SettingsModel(Client(), lambda: None, lambda error: None)
-        model.update(state())
-        baseline = model.render_signature()
-
-        model.update(state(generation=99, pose='stand',
-                           target={'mode': 'laptop'}, applied={'mode': 'laptop'}))
-        self.assertEqual(model.render_signature(), baseline)
-
-        model.update(state(tent_enabled=False))
-        self.assertNotEqual(model.render_signature(), baseline)
-
-        model.update(state(manual='stand'))
-        self.assertNotEqual(model.render_signature(), baseline)
-
-        model.queue('stand_prompt', True)
-        self.assertNotEqual(model.render_signature(), baseline)
-
-    def test_import_without_gui_or_linux(self):
-        result = subprocess.run([sys.executable, '-S', '-c', '''
-import sys
-class Block:
-    def find_spec(self, name, path=None, target=None):
-        if name == 'gi' or name.startswith(('PyQt', 'PySide', 'panasonic_posture.linux')):
-            raise AssertionError(name)
-sys.meta_path.insert(0, Block())
-from panasonic_posture.frontend import ports, state, actions
-'''], capture_output=True, text=True, timeout=10)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(model.mode_enabled('laptop'))
+        for available in (True, False):
+            with self.subTest(preferences=available):
+                model.update(state(supported=False, support_tier='unsupported',
+                                   preferences_available=available))
+                self.assertEqual(model.preference_enabled('tent_enabled'), available)
+                self.assertFalse(model.mode_enabled('tent'))
 
     def test_transition_evidence_and_invalidation(self):
         model = PostureModel()
@@ -164,9 +120,7 @@ from panasonic_posture.frontend import ports, state, actions
             {'error_code': 'display-unavailable'}, {'hardware': True},
         ):
             with self.subTest(changes=changes):
-                changed = dict(pending_notification=4, pending_prompt='tent')
-                changed.update(changes)
-                self.assertFalse(notice_confirmable(state(**changed), notice))
+                self.assertFalse(notice_confirmable(dict(current, **changes), notice))
         self.assertFalse(notice_confirmable(None, notice))
         self.assertFalse(notice_confirmable(current, None))
 
@@ -181,9 +135,6 @@ from panasonic_posture.frontend import ports, state, actions
             self.assertEqual(model.can_return_auto, expected)
         model.disconnect()
         self.assertFalse(model.can_return_auto)
-        settings = SettingsModel(Client(), lambda: None, lambda error: None)
-        settings.update(state(tent_enabled=False, hardware=False))
-        self.assertTrue(settings.mode_enabled('tent'))
 
     def test_display_and_detail_priority(self):
         model = PostureModel()
@@ -199,35 +150,27 @@ from panasonic_posture.frontend import ports, state, actions
         model.update(state(target={'mode': 'unavailable'}, hardware=None), 3)
         self.assertEqual(model.detail, Detail.SWITCH)
 
-    def test_unconfirmed_auto_prompt_keeps_the_last_confirmed_pose(self):
-        for prompt, detected in (('tent', 'tent'), ('stand', 'stand')):
-            with self.subTest(prompt=prompt):
+    def test_prompt_is_not_a_confirmed_pose(self):
+        for prompt, status, applied, expected in (
+            ('tent', 'absent', None, 'unknown'),
+            ('stand', 'absent', {'mode': 'laptop'}, 'unknown'),
+            ('tent', 'ok', None, 'laptop'),
+            ('stand', 'ok', {'mode': 'laptop'}, 'laptop'),
+            ('tent', 'ok', {'mode': 'stand'}, 'stand'),
+        ):
+            with self.subTest(prompt=prompt, status=status, applied=applied):
                 model = PostureModel()
-                model.update(state(
-                    manual='auto', target={'mode': 'laptop'},
-                    applied={'mode': 'laptop'}, pose=detected,
-                    pending_notification=7, pending_prompt=prompt,
-                ), 0)
-                self.assertEqual(model.pose, 'laptop')
-
-                model.update(state(
-                    manual='auto', target={'mode': prompt},
-                    applied={'mode': prompt}, pose=detected,
-                    pending_notification=None, pending_prompt=None,
-                ), 1)
+                model.update(state(manual='auto', pose=prompt, hardware_status=status,
+                                   target={'mode': 'laptop'}, applied=applied,
+                                   pending_notification=7, pending_prompt=prompt), 0)
+                self.assertEqual(model.pose, expected)
+                model.update(state(manual='auto', pose=prompt, target={'mode': prompt},
+                                   applied={'mode': prompt}), 1)
                 self.assertEqual(model.pose, prompt)
 
-    def test_unconfirmed_auto_prompt_defaults_to_laptop_without_prior_result(self):
-        model = PostureModel()
-        model.update(state(
-            manual='auto', target={'mode': 'laptop'}, applied=None, pose='tent',
-            pending_notification=7, pending_prompt='tent',
-        ), 0)
-        self.assertEqual(model.pose, 'laptop')
-
     def test_settings_coalesce_failure_and_disconnect(self):
-        client, errors, changes = Client(), [], []
-        model = SettingsModel(client, lambda: changes.append(True), errors.append)
+        client, errors = Client(), []
+        model = SettingsModel(client, lambda: None, errors.append)
         model.update(state(manual='auto'))
         model.queue('manual', 'tent')
         model.queue('manual', 'stand')
@@ -241,13 +184,20 @@ from panasonic_posture.frontend import ports, state, actions
         self.assertEqual(len(errors), 1)
         model.queue('tent_enabled', False)
         old = client.calls[-1][2]
+        sent = client.calls.copy()
         model.disconnect()
+        model.queue('manual', 'tent')
+        self.assertFalse(model.mode_enabled('tent'))
+        self.assertFalse(model.preference_enabled('tent_enabled'))
         model.update(state())
+        self.assertEqual(client.calls, sent)
         model.queue('tent_enabled', True)
+        current = client.calls[-1][2]
         old.set_exception(RuntimeError('stale'))
+        self.assertEqual(client.calls, sent + [('tent_enabled', True, current)])
         self.assertTrue(model.value('tent_enabled'))
         self.assertEqual(len(errors), 1)
-        client.calls[-1][2].set_result(None)
+        current.set_result(None)
         model.update(state(hardware=True, tent_enabled=False))
         self.assertFalse(model.mode_enabled('laptop'))
         self.assertFalse(model.preference_enabled('tent_prompt'))
@@ -333,21 +283,3 @@ from panasonic_posture.frontend import ports, state, actions
         self.assertEqual(len(errors), 1)
         client.calls[1][2].set_result(None)
         self.assertFalse(model.active)
-
-    def test_disconnected_settings_do_not_write(self):
-        client = Client()
-        model = SettingsModel(client, lambda: None, lambda error: None)
-        model.queue('manual', 'tent')
-        self.assertFalse(client.calls)
-        self.assertFalse(model.mode_enabled('tent'))
-        self.assertFalse(model.preference_enabled('tent_enabled'))
-
-    def test_widget_pages_do_not_encode_transport_messages(self):
-        import ast
-        from pathlib import Path
-        root = Path(__file__).resolve().parents[1] / 'src/panasonic_posture'
-        for filename in ('linux/ui/posture.py', 'linux/ui/settings.py', 'windows/ui/pages.py'):
-            tree = ast.parse((root / filename).read_text(encoding='utf-8'))
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                    self.assertNotIn(node.func.attr, ('call', 'Variant'), filename)

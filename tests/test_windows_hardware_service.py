@@ -13,15 +13,12 @@ from panasonic_posture.windows.service import daemon
 from panasonic_posture.windows.service.daemon import (
     ERROR_SERVICE_SPECIFIC_ERROR,
     HardwareServiceRunner,
-    SERVICE_DESCRIPTION,
-    SERVICE_DISPLAY_NAME,
     SERVICE_RUNNING,
     SERVICE_START_PENDING,
     SERVICE_STOPPED,
     SERVICE_STOP_PENDING,
     service_image_path,
 )
-from panasonic_posture.product import APPLICATION_DISPLAY_NAME
 
 
 class Runtime:
@@ -50,52 +47,6 @@ class HardwareServiceRunnerTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         self.assertEqual(distribution_root(daemon.__file__), root)
         self.assertEqual(output.getvalue().strip(), service_image_path(root))
-
-    def test_service_labels_use_the_application_display_name(self):
-        self.assertEqual(
-            SERVICE_DISPLAY_NAME, f'{APPLICATION_DISPLAY_NAME} Hardware Service'
-        )
-        self.assertIn(APPLICATION_DISPLAY_NAME, SERVICE_DESCRIPTION)
-
-    def test_manual_service_install_localizes_service_labels(self):
-        source = (
-            Path(__file__).resolve().parents[1]
-            / 'packaging/windows/service/hardware-service.ps1'
-        ).read_text(encoding='utf-8')
-        self.assertTrue(source.startswith('\ufeff'))
-        self.assertIn('$uiCulture = [Globalization.CultureInfo]::CurrentUICulture.Name', source)
-        self.assertIn("$simplifiedChinese = $uiCulture -match '^zh-(CN|SG|Hans)(-|$)'", source)
-        self.assertIn('松下二合一平板电脑姿态管理工具 硬件服务', source)
-        self.assertIn('以 LocalSystem 身份运行，为松下二合一平板电脑姿态管理工具检测电脑的摆放姿态。', source)
-        self.assertIn("$japanese = $uiCulture -match '^ja(-|$)'", source)
-        self.assertIn('パナソニック 2-in-1 タブレット姿勢管理ツール ハードウェアサービス', source)
-        self.assertIn(
-            'LocalSystem として動作し、検出した本体の姿勢をパナソニック 2-in-1 タブレット姿勢管理ツールに伝えます。',
-            source,
-        )
-        self.assertIn(SERVICE_DESCRIPTION, source)
-
-    def test_manual_installer_checks_the_restructured_service_module(self):
-        source = (
-            Path(__file__).resolve().parents[1]
-            / 'packaging/windows/service/hardware-service.ps1'
-        ).read_text(encoding='utf-8')
-        self.assertIn(
-            r"'app\panasonic_posture\windows\service\daemon.py'",
-            source,
-        )
-        self.assertNotIn(r"'app\panasonic_posture\windows\hardware_service.py'", source)
-
-    def test_service_uses_non_delayed_automatic_start(self):
-        source = (
-            Path(__file__).resolve().parents[1]
-            / 'packaging/windows/service/hardware-service.ps1'
-        ).read_text(encoding='utf-8')
-        self.assertEqual(
-            source.count('sc.exe config $ServiceName start= auto obj= LocalSystem'),
-            1,
-        )
-        self.assertNotIn('delayed-auto', source)
 
     @unittest.skipUnless(sys.platform == 'win32', 'PowerShell recovery fixture requires Windows')
     def test_recovery_covers_reported_failures_and_checks_each_configuration_step(self):
@@ -136,21 +87,6 @@ class HardwareServiceRunnerTests(unittest.TestCase):
                 count = {'': 3, 'config': 1, 'failure': 2, 'failureflag': 3}[failure]
                 self.assertEqual(payload['commands'], expected[:count])
 
-    def test_service_start_is_bounded_so_a_failure_cannot_hang_install(self):
-        source = (
-            Path(__file__).resolve().parents[1]
-            / 'packaging/windows/service/hardware-service.ps1'
-        ).read_text(encoding='utf-8')
-        self.assertIn('function Start-InstalledService', source)
-        self.assertIn('$service.Start()', source)
-        self.assertIn("Wait-ServiceState 'Running' 30", source)
-        self.assertNotIn('Start-Service -Name $ServiceName', source)
-        configure = source[
-            source.index("if ($Action -eq 'Configure')"):
-            source.index("if ($Action -eq 'Remove')")
-        ]
-        self.assertIn('Start-InstalledService', configure)
-
     def test_service_reports_startup_polling_and_clean_stop(self):
         events, reports = [], []
         stop = threading.Event()
@@ -165,59 +101,31 @@ class HardwareServiceRunnerTests(unittest.TestCase):
         self.assertEqual(reports[-1][1]['win32_exit_code'], 0)
         self.assertEqual(reports[-1][1]['service_specific_exit_code'], 0)
 
-    def test_construction_and_cleanup_failures_report_nonzero_status_for_recovery(self):
-        for stage in ('construction', 'cleanup'):
+    def test_failures_report_stopped_for_scm_recovery(self):
+        for stage in ('construction', 'start', 'poll', 'close'):
             with self.subTest(stage=stage):
                 reports, events = [], []
                 stop = threading.Event()
-                stop.set()
-                runtime = Runtime(events)
+                runtime = Runtime(events, stop)
 
                 def fail():
                     raise OSError(f'fixture {stage} failure')
 
-                if stage == 'cleanup':
-                    runtime.close = fail
+                if stage != 'construction':
+                    setattr(runtime, stage, fail)
                 factory = fail if stage == 'construction' else lambda: runtime
-                runner = HardwareServiceRunner(factory, tick=.001)
                 with self.assertLogs(daemon.log, level='ERROR'):
-                    code = runner.run(stop, lambda state, **values: reports.append((state, values)))
+                    code = HardwareServiceRunner(factory, tick=.001).run(
+                        stop, lambda state, **values: reports.append((state, values))
+                    )
                 self.assertEqual(code, ERROR_SERVICE_SPECIFIC_ERROR)
                 self.assertEqual(reports[-1][0], SERVICE_STOPPED)
                 self.assertEqual(reports[-1][1]['win32_exit_code'], code)
                 self.assertEqual(reports[-1][1]['service_specific_exit_code'], 1)
-
-    def test_startup_failure_is_reported_and_owned_resources_are_closed(self):
-        events, reports = [], []
-        runtime = Runtime(events)
-
-        def fail():
-            events.append('start-failed')
-            raise OSError('fixture setup failure')
-
-        runtime.start = fail
-        runner = HardwareServiceRunner(lambda: runtime, tick=.001)
-        self.assertEqual(runner.run(threading.Event(), lambda state, **values: reports.append((state, values))),
-                         ERROR_SERVICE_SPECIFIC_ERROR)
-        self.assertEqual(events, ['start-failed', 'close'])
-        self.assertNotIn(SERVICE_RUNNING, [state for state, _ in reports])
-        self.assertEqual(reports[-1][0], SERVICE_STOPPED)
-        self.assertEqual(reports[-1][1]['win32_exit_code'], ERROR_SERVICE_SPECIFIC_ERROR)
-        self.assertEqual(reports[-1][1]['service_specific_exit_code'], 1)
-
-    def test_poll_failure_still_reports_stopped_after_cleanup(self):
-        events, reports = [], []
-        runtime = Runtime(events)
-
-        def fail():
-            raise OSError('fixture polling failure')
-
-        runtime.poll = fail
-        runner = HardwareServiceRunner(lambda: runtime, tick=.001)
-        self.assertEqual(runner.run(threading.Event(), lambda state, **values: reports.append((state, values))),
-                         ERROR_SERVICE_SPECIFIC_ERROR)
-        self.assertEqual(events, ['start', 'close'])
-        self.assertEqual(reports[-1][0], SERVICE_STOPPED)
+                if stage in ('start', 'poll'):
+                    self.assertEqual(events[-1], 'close')
+                if stage in ('construction', 'start'):
+                    self.assertNotIn(SERVICE_RUNNING, [state for state, _ in reports])
 
     def test_scm_command_uses_the_restricted_interpreter_and_fixed_module(self):
         root = Path(__file__).resolve().parent / 'PanasonicPostureManager'

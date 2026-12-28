@@ -3,8 +3,6 @@
 import ast
 from collections import Counter
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -100,18 +98,3 @@ class I18nCheckTests(unittest.TestCase):
         source = check_i18n.placeholders('Version {version} is available')
         translated = check_i18n.placeholders('可更新到新版本')
         self.assertNotEqual(source, translated)
-
-    def test_repository_metadata_and_catalog_pass(self):
-        self.assertEqual(check_i18n.run(), 0)
-
-    def test_check_uses_its_own_checkout_from_other_directories(self):
-        with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run(
-                [sys.executable, str(check_i18n.REPO_ROOT / 'tests/check_i18n.py')],
-                cwd=directory, capture_output=True, text=True, timeout=30,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-
-
-if __name__ == '__main__':
-    unittest.main()

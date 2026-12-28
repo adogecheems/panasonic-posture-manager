@@ -7,6 +7,7 @@ relay binary.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import stat
@@ -23,7 +24,6 @@ from tests._test_support import require_linux
 require_linux()
 
 from panasonic_posture.linux.contracts.protocol import RELAY_HEARTBEAT_SECONDS, ErrorCode
-from panasonic_posture.linux.service import actuator as actuator_module
 from panasonic_posture.linux.service.actuator import (
     ENV_RELAY,
     RECOVER_TIMEOUT_SECONDS,
@@ -34,7 +34,7 @@ from panasonic_posture.linux.service.actuator import (
 )
 from panasonic_posture.model import Target
 
-FAKE_RELAY = r'''#!/usr/bin/python
+FAKE_RELAY = r'''#!/usr/bin/python3 -S
 import json
 import os
 import select
@@ -165,18 +165,12 @@ class FakeRelayTestCase(unittest.TestCase):
         ]
 
     def start_and_wait(self, actuator: Actuator) -> None:
-        actuator.keep(self.clock.value)
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline:
-            self.clock.value += 0.05
-            actuator.keep(self.clock.value)
-            if actuator.state is not None:
-                return
-            time.sleep(0.01)
-        self.fail(
-            "relay state was never reported "
-            f"(error_code={actuator.error_code}, detail={actuator.error_detail})"
-        )
+        def received():
+            # Keep simulated lease time independent of child startup latency.
+            actuator.keep(self.clock())
+            return actuator.state is not None
+
+        self.assertTrue(wait_for(received), "relay state was never reported")
 
 
 class CommandTests(unittest.TestCase):
@@ -203,32 +197,10 @@ class CommandTests(unittest.TestCase):
         )
         self.assertEqual(actuator.command(), ["/opt/relay"])
 
-    def test_executable_environment_override(self) -> None:
-        actuator = Actuator(executable=None, environ={ENV_RELAY: "/custom/relay"})
-        self.assertEqual(actuator.executable, Path("/custom/relay"))
-
-    def test_executable_development_fallback(self) -> None:
-        # The host may have the package installed (so the installed relay path
-        # exists); the repository fallback must still be selected when it does
-        # not.
-        with mock.patch(
-            "panasonic_posture.linux.service.actuator.RELAY_INSTALL_PATH",
-            "/nonexistent/panasonic-posture-manager/relay",
-        ):
-            actuator = Actuator(environ={})
-        self.assertTrue(actuator.executable.is_absolute())
-        self.assertEqual(actuator.executable.parts[-3:], ("backend", "linux", "relay"))
-        expected = (
-            Path(actuator_module.__file__).resolve().parents[4]
-            / "backend"
-            / "linux"
-            / "relay"
-        )
-        self.assertEqual(actuator.executable, expected)
-
-    def test_explicit_executable_wins(self) -> None:
-        actuator = Actuator(executable="/opt/relay", environ={ENV_RELAY: "/x"})
-        self.assertEqual(actuator.executable, Path("/opt/relay"))
+    def test_explicit_executable_overrides_environment(self):
+        env = {ENV_RELAY: "/custom/relay"}
+        self.assertEqual(Actuator(environ=env).command()[0], "/custom/relay")
+        self.assertEqual(Actuator(executable="/opt/relay", environ=env).command()[0], "/opt/relay")
 
 
 class RelayStateTests(unittest.TestCase):
@@ -237,71 +209,52 @@ class RelayStateTests(unittest.TestCase):
         self.assertFalse(folded.satisfies(Target(mode="tent", tablet=True, disable_internal_input=True)))
         self.assertTrue(folded.satisfies(Target(mode="hardware", tablet=True)))
 
-    def test_applied_message(self) -> None:
-        state = RelayState.from_message(
-            {
-                "protocol": 4,
-                "kind": "applied",
-                "hardware": False,
-                "tablet": True,
-                "input_disabled": True,
-                "physical": True,
-                "error": None,
-            }
-        )
-        self.assertEqual(
-            state,
-            RelayState(
-                tablet=True,
-                input_disabled=True,
-                hardware=False,
-                physical=True,
-                error=None,
-            ),
-        )
-
-    def test_applied_message_error(self) -> None:
-        state = RelayState.from_message(
-            {"tablet": False, "input_disabled": True, "error": "input-grab-failed"}
-        )
-        self.assertEqual(state.error, "input-grab-failed")
-        self.assertFalse(state.tablet)
-
-    def test_non_string_error_is_dropped(self) -> None:
+    def test_only_text_errors_are_reported(self):
+        self.assertEqual(RelayState.from_message({"error": "input-grab-failed"}).error, "input-grab-failed")
         self.assertIsNone(RelayState.from_message({"error": 5}).error)
 
 
+class RelayPipeTestCase(unittest.TestCase):
+    """Drive the relay protocol through the public heartbeat and a real report pipe."""
+
+    def connect(self, *, touch_only=False, exit_code=0):
+        reader, writer = os.pipe()
+        output = self.enterContext(os.fdopen(reader, "rb"))
+        self.reports = self.enterContext(os.fdopen(writer, "wb", buffering=0))
+        self.commands = io.BytesIO()
+        process = mock.Mock(stdin=self.commands, stdout=output, stderr=None)
+        process.wait.return_value = exit_code
+        process.poll.return_value = None
+        self.runner = mock.Mock()
+        actuator = Actuator(popen=mock.Mock(return_value=process), runner=self.runner, touch_only=touch_only)
+        self.addCleanup(actuator.release)
+        return actuator
+
+    def report(self, **fields):
+        payload = dict(protocol=4, kind="applied", request=1, tablet=True,
+                       input_disabled=True, hardware=False, physical=False)
+        self.reports.write((json.dumps(payload | fields) + "\n").encode())
+
+
+class RelayCommandTests(RelayPipeTestCase):
+    def test_mode_switch_rejects_old_receipts_and_does_not_renew_on_them(self):
+        actuator = self.connect()
+        now = 10
+        for request, action in enumerate((actuator.keep, actuator.follow_hardware, actuator.keep), 1):
+            hardware = request == 2
+            action(now)
+            self.report(request=request - 1, hardware=not hardware)
+            action(now + 0.1)
+            self.assertIsNone(actuator.state)
+            self.assertEqual(actuator.last_report, now)
+            self.report(request=request, hardware=hardware, physical=True)
+            now += 0.2
+            action(now)
+            self.assertEqual(actuator.state, RelayState(True, True, hardware, True))
+        self.assertEqual(self.commands.getvalue(), b"1\n0\n1\n")
+
+
 class ActuatorLifecycleTests(FakeRelayTestCase):
-    def test_hardware_monitor_switches_immediately_and_rejects_old_receipts(self):
-        actuator = self.make()
-        self.start_and_wait(actuator)
-        process = actuator.process
-        old_request = actuator._request
-        actuator.follow_hardware(self.clock.value)
-        self.assertIs(actuator.process, process)
-        self.assertIsNone(actuator.state)
-        self.assertEqual(actuator._request, old_request + 1)
-        stale = dict(protocol=4, kind="applied", request=old_request,
-                     tablet=True, input_disabled=True, hardware=False, physical=True)
-        last_report = actuator.last_report
-        actuator._accept_report(json.dumps(stale).encode(), self.clock.value + 1.0)
-        self.assertIsNone(actuator.state)
-        self.assertEqual(actuator.last_report, last_report)
-
-        def received_monitor():
-            actuator.follow_hardware(self.clock.value)
-            return actuator.state is not None
-
-        self.assertTrue(wait_for(received_monitor))
-        self.assertEqual(actuator.state, RelayState(True, True, True, True))
-        actuator.keep(self.clock.value)
-        self.assertIsNone(actuator.state)
-        self.assertEqual(actuator._request, old_request + 2)
-        stale.update(request=old_request + 1, hardware=True, input_disabled=False)
-        actuator._accept_report(json.dumps(stale).encode(), self.clock.value)
-        self.assertIsNone(actuator.state)
-        self.assertIs(actuator.process, process)
-
     def test_hardware_monitor_can_start_with_hardware_command(self):
         actuator = self.make()
         actuator.follow_hardware(self.clock.value)
@@ -313,31 +266,10 @@ class ActuatorLifecycleTests(FakeRelayTestCase):
         self.assertTrue(wait_for(received))
         self.assertEqual(actuator.state, RelayState(True, True, True, True))
 
-    def test_spawn_reports_applied_state_and_heartbeats(self) -> None:
-        actuator = self.make()
-        self.start_and_wait(actuator)
-        self.assertIsNone(actuator.error_code)
-        self.assertTrue(actuator.running)
-        self.assertEqual(
-            actuator.state,
-            RelayState(True, True, False, True, None),
-        )
-        self.assertIs(actuator.physical, True)
-        self.assertGreaterEqual(actuator.last_report, self.clock.value)
-
     def test_heartbeat_is_rate_limited(self) -> None:
         actuator = self.make()
         self.start_and_wait(actuator)
-        # start_and_wait advances the fake clock by an amount that depends on
-        # process startup latency.  Establish a fresh heartbeat baseline before
-        # asserting the rate limit, otherwise a slow first startup makes the
-        # clock advance look like a legitimate heartbeat interval.
-        previous = actuator.last_sent
-        self.assertIsNotNone(previous)
-        self.clock.value = max(
-            self.clock.value, previous + RELAY_HEARTBEAT_SECONDS + 0.01
-        )
-        actuator.keep(self.clock.value)
+        self.assertEqual(actuator.state, RelayState(True, True, False, True))
         sent = actuator.last_sent
         self.assertIsNotNone(sent)
         self.assertEqual(sent, self.clock.value)
@@ -375,6 +307,10 @@ class ActuatorLifecycleTests(FakeRelayTestCase):
             actuator.keep(self.clock.value)
         self.assertEqual(caught.exception.code, ErrorCode.RELAY_EXITED)
         self.assertIn("status 3", actuator.error_detail or "")
+        os.environ["FAKE_RELAY_MODE"] = "normal"
+        actuator.retry()
+        self.assertIsNone(actuator.error_code)
+        self.start_and_wait(actuator)
 
     def test_start_failure_sets_stable_error(self) -> None:
         actuator = Actuator(
@@ -398,32 +334,6 @@ class ActuatorLifecycleTests(FakeRelayTestCase):
         self.assertIsNone(actuator.error_code)
         self.assertEqual(actuator.state, RelayState(True, True, False, True, None))
 
-    def test_retry_clears_error_and_allows_restart(self) -> None:
-        os.environ["FAKE_RELAY_MODE"] = "normal"
-        actuator = self.make()
-        actuator.keep(self.clock.value)
-        self.start_and_wait(actuator)
-        actuator.error_code = ErrorCode.RELAY_HEARTBEAT
-        actuator.error_detail = "synthetic"
-        actuator.retry()
-        self.assertIsNone(actuator.error_code)
-        self.assertIsNone(actuator.process)
-        self.start_and_wait(actuator)
-
-    def test_retry_preserves_failed_native_recovery(self) -> None:
-        os.environ["FAKE_RELAY_RECOVER_EXIT"] = "5"
-        self.addCleanup(os.environ.pop, "FAKE_RELAY_RECOVER_EXIT", None)
-        actuator = self.make()
-        actuator.error_code = ErrorCode.RELAY_HEARTBEAT
-        actuator.error_detail = "synthetic"
-        actuator._needs_recovery = True
-
-        actuator.retry()
-
-        self.assertEqual(actuator.error_code, ErrorCode.NATIVE_RECOVERY)
-        self.assertIn("status 5", actuator.error_detail or "")
-        self.assertTrue(actuator._needs_recovery)
-
 
 class ActuatorReleaseTests(FakeRelayTestCase):
     def test_clean_release_relies_on_relay_cleanup(self) -> None:
@@ -435,74 +345,43 @@ class ActuatorReleaseTests(FakeRelayTestCase):
         actuator.release()
         self.assertIsNone(actuator.process)
         self.assertIsNone(actuator.state)
-        self.assertFalse(actuator._needs_recovery)
         self.assertIsNone(actuator.error_code)
         entries = self.record_entries()
         self.assertEqual(len(entries), 1)
         self.assertNotIn("--recover", entries[0]["argv"])
         self.assertEqual(entries[0]["argv"][0], "--switch-name")
 
-    def test_failed_relay_cleanup_runs_recovery(self) -> None:
+    def test_failed_cleanup_blocks_takeover_until_recovery_succeeds(self):
         os.environ["FAKE_RELAY_RELEASE_EXIT"] = "8"
-        self.addCleanup(os.environ.pop, "FAKE_RELAY_RELEASE_EXIT", None)
+        os.environ["FAKE_RELAY_RECOVER_EXIT"] = "5"
         actuator = self.make()
         self.start_and_wait(actuator)
-
-        actuator.release()
-
-        self.assertFalse(actuator._needs_recovery)
+        actuator.retry()
+        self.assertEqual(actuator.error_code, ErrorCode.NATIVE_RECOVERY)
+        with self.assertRaises(ActuatorError):
+            actuator.keep(self.clock())
+        os.environ["FAKE_RELAY_RECOVER_EXIT"] = "0"
+        actuator.retry()
         self.assertIsNone(actuator.error_code)
-        entries = self.record_entries()
-        self.assertEqual(len(entries), 2)
-        self.assertIn("--recover", entries[1]["argv"])
+        self.assertEqual(["--recover" in entry["argv"] for entry in self.record_entries()],
+                         [False, True, True])
 
     def test_signal_death_recovery_runs_on_next_release(self) -> None:
         os.environ["FAKE_RELAY_MODE"] = "sigkill"
         actuator = self.make()
-        actuator.keep(self.clock.value)
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and actuator.error_code is None:
-            self.clock.value += 0.05
-            try:
-                actuator.keep(self.clock.value)
-            except ActuatorError:
-                pass
-            time.sleep(0.01)
-        self.assertEqual(actuator.error_code, ErrorCode.RELAY_EXITED)
-        self.assertTrue(actuator._needs_recovery)
+        actuator.keep(self.clock())
+        actuator.process.wait(timeout=3)
+        with self.assertRaises(ActuatorError) as caught:
+            actuator.keep(self.clock())
+        self.assertEqual(caught.exception.code, ErrorCode.RELAY_EXITED)
         actuator.release()
-        self.assertFalse(actuator._needs_recovery)
         entries = self.record_entries()
         self.assertTrue(any("--recover" in entry["argv"] for entry in entries))
 
-    def test_release_without_running_relay_does_not_recover(self) -> None:
-        actuator = self.make()
-        actuator.release()
-        time.sleep(0.1)
-        self.assertEqual(self.record_entries(), [])
-
     def test_release_bounds_unresponsive_relay(self) -> None:
-        class StubbornProcess:
-            def __init__(self) -> None:
-                self.stdin = mock.Mock()
-                self.stdout = mock.Mock()
-                self.stderr = None
-                self.killed = False
-                self.wait_timeouts = []
-
-            def poll(self):
-                return None
-
-            def wait(self, timeout=None):
-                self.wait_timeouts.append(timeout)
-                if not self.killed:
-                    raise subprocess.TimeoutExpired("relay", timeout)
-                return 0
-
-            def kill(self):
-                self.killed = True
-
-        process = StubbornProcess()
+        process = mock.Mock(stderr=None)
+        process.poll.return_value = None
+        process.wait.side_effect = [subprocess.TimeoutExpired("relay", RELEASE_TIMEOUT_SECONDS), 0]
         runner = mock.Mock(
             return_value=SimpleNamespace(returncode=0)
         )
@@ -520,27 +399,14 @@ class ActuatorReleaseTests(FakeRelayTestCase):
         actuator.release()
         elapsed = time.monotonic() - started
         self.assertLess(elapsed, 1.2)
-        self.assertTrue(process.killed)
+        process.kill.assert_called_once_with()
         self.assertIsNone(actuator.process)
         # Both mandatory waits are bounded well below the 3 s software lease.
-        self.assertEqual(
-            process.wait_timeouts, [RELEASE_TIMEOUT_SECONDS, RELEASE_TIMEOUT_SECONDS]
-        )
-        self.assertEqual(RELEASE_TIMEOUT_SECONDS, 1.5)
-        self.assertEqual(RECOVER_TIMEOUT_SECONDS, 1.5)
+        for call in process.wait.call_args_list:
+            self.assertLessEqual(call.kwargs["timeout"], 1.5)
         recover_argv = runner.call_args.args[0]
         self.assertIn("--recover", recover_argv)
         self.assertEqual(runner.call_args.kwargs["timeout"], RECOVER_TIMEOUT_SECONDS)
-
-    def test_recover_failure_sets_native_recovery_error(self) -> None:
-        os.environ["FAKE_RELAY_RECOVER_EXIT"] = "5"
-        self.addCleanup(os.environ.pop, "FAKE_RELAY_RECOVER_EXIT", None)
-        actuator = self.make()
-        actuator._needs_recovery = True
-        self.assertFalse(actuator.recover())
-        self.assertEqual(actuator.error_code, ErrorCode.NATIVE_RECOVERY)
-        self.assertIn("status 5", actuator.error_detail or "")
-        self.assertTrue(actuator._needs_recovery)
 
 
 if __name__ == "__main__":

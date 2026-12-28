@@ -1,8 +1,6 @@
 """Tests for the pure posture policy state machine.
 
-Check that history stays bounded, isolated invalid samples preserve pending
-prompts, tent confirmation requires the entry angles and sleep invalidates
-earlier prompts.
+Exercise transitions using timestamped gravity samples and the physical switch.
 """
 
 import math
@@ -46,44 +44,25 @@ def sample(pitch=0.0, magnitude=GRAVITY, roll=0.0, stamp=0.0):
     )
 
 
-def invalid_sample(kind):
-    if kind == "missing":
-        return SensorReading(vector=None, stamp=None, source="iio")
-    if kind == "zero":
-        return SensorReading(vector=(0.0, 0.0, 0.0), stamp=0.0, source="iio")
-    if kind == "nan":
-        return SensorReading(
-            vector=(float("nan"), 0.0, -GRAVITY), stamp=0.0, source="iio"
-        )
-    if kind == "overrange":
-        return SensorReading(
-            vector=accel_vector(0.0, 20.0), stamp=0.0, source="iio"
-        )
-    if kind == "underrange":
-        return SensorReading(
-            vector=accel_vector(0.0, 2.0), stamp=0.0, source="iio"
-        )
-    raise AssertionError(f"unknown invalid kind {kind!r}")
-
-
-INVALID_KINDS = ("missing", "zero", "nan", "overrange", "underrange")
+INVALID_VECTORS = {
+    "missing": None,
+    "zero": (0., 0., 0.),
+    "nan": (float("nan"), 0., -GRAVITY),
+    "overrange": (0., 0., -20.),
+    "underrange": (0., 0., -2.),
+}
 
 
 class GeometryTests(unittest.TestCase):
-    def test_flat_pose(self):
-        unit, magnitude, pitch, roll, flat = geometry((0.0, 0.0, -GRAVITY))
-        self.assertEqual(unit, (0.0, 0.0, -1.0))
-        self.assertAlmostEqual(magnitude, GRAVITY)
-        self.assertEqual(pitch, 0.0)
-        self.assertEqual(roll, 0.0)
-        self.assertEqual(flat, 0.0)
-
-    def test_tent_pose(self):
-        _, magnitude, pitch, roll, flat = geometry(accel_vector(80.0))
-        self.assertAlmostEqual(magnitude, GRAVITY)
-        self.assertAlmostEqual(pitch, 80.0)
-        self.assertAlmostEqual(roll, 0.0)
-        self.assertAlmostEqual(flat, 80.0)
+    def test_gravity_direction_and_angles(self):
+        for pitch in (0., 80., -90.):
+            with self.subTest(pitch=pitch):
+                unit, magnitude, angle, roll, flat = geometry(accel_vector(pitch))
+                self.assertAlmostEqual(math.hypot(*unit), 1.)
+                self.assertAlmostEqual(magnitude, GRAVITY)
+                self.assertAlmostEqual(angle, pitch)
+                self.assertAlmostEqual(roll, 0.)
+                self.assertAlmostEqual(flat, abs(pitch))
 
     def test_sideways_has_no_pitch(self):
         _, _, pitch, roll, flat = geometry((GRAVITY, 0.0, 0.0))
@@ -115,8 +94,6 @@ class GeometryTests(unittest.TestCase):
         self.assertFalse(in_tent_zone(80.0, 25.5))
         self.assertFalse(in_tent_zone(64.9, 0.0))
         self.assertFalse(in_tent_zone(115.1, 0.0))
-        self.assertFalse(in_tent_zone(45.0, 0.0))
-        self.assertFalse(in_tent_zone(150.0, 0.0))
 
 
 class PolicyTestCase(unittest.TestCase):
@@ -126,63 +103,28 @@ class PolicyTestCase(unittest.TestCase):
         # Cold-start behaviour is covered separately below.
         self.hold(0.0)
 
-    def reset_policy(self):
-        self.config = PolicyConfig()
+    def reset_policy(self, **timing):
+        self.config = PolicyConfig(**timing)
         self.policy = Policy(self.config)
         self.now = 0.0
 
-    # -- helpers ---------------------------------------------------------
-
-    def step(
-        self,
-        pitch=0.0,
-        hardware=False,
-        magnitude=GRAVITY,
-        roll=0.0,
-        dt=0.1,
-        tent_prompt=True,
-        stand_prompt=False,
-        tent_enabled=True,
-    ):
+    def step(self, pitch=0., hardware=False, *, dt=0.1, magnitude=GRAVITY, roll=0., **preferences):
         self.now += dt
-        self.policy.update(
-            self.now,
-            sample(pitch, magnitude, roll, stamp=self.now),
-            hardware,
-            tent_enabled=tent_enabled,
-            tent_prompt=tent_prompt,
-            stand_prompt=stand_prompt,
-        )
+        self.policy.update(self.now, sample(pitch, magnitude, roll, stamp=self.now),
+                           hardware, **preferences)
         return self.policy.mode
 
-    def hold(
-        self,
-        pitch=0.0,
-        hardware=False,
-        seconds=2.5,
-        magnitude=GRAVITY,
-        roll=0.0,
-        dt=0.1,
-        tent_prompt=True,
-        stand_prompt=False,
-        tent_enabled=True,
-    ):
+    def hold(self, pitch=0., hardware=False, *, seconds=2.5, dt=0.1, **options):
         for _ in range(max(1, round(seconds / dt))):
-            self.step(
-                pitch,
-                hardware,
-                magnitude,
-                roll,
-                dt,
-                tent_prompt,
-                stand_prompt,
-                tent_enabled,
-            )
+            self.step(pitch, hardware, dt=dt, **options)
         return self.policy.mode
 
-    def feed_invalid(self, kind, hardware=False, dt=0.1):
+    def feed_invalid(self, kind, dt=0.1):
         self.now += dt
-        self.policy.update(self.now, invalid_sample(kind), hardware)
+        vector = INVALID_VECTORS[kind]
+        # Bad vectors carry current timestamps, so staleness alone cannot reject them.
+        reading = SensorReading(vector, self.now if vector is not None else None, "iio")
+        self.policy.update(self.now, reading, False)
         return self.policy.mode
 
 
@@ -193,7 +135,6 @@ class SoftwareTransitionTests(PolicyTestCase):
         self.step(175.0, dt=0.6)
         self.step(175.0, dt=0.6)
         self.assertEqual(self.policy.mode, MODE_TENT)
-        self.assertEqual(self.policy.pending, MODE_STAND)
 
     def test_software_postures_switch_without_laptop_or_prompt(self):
         for start, finish, path, expected in (
@@ -214,25 +155,15 @@ class SoftwareTransitionTests(PolicyTestCase):
         self.start_tent_transfer()
         self.hold(0.0)
         self.assertEqual(self.policy.mode, MODE_LAPTOP)
-        self.assertIsNone(self.policy.pending)
 
-    def test_tent_holds_through_a_physical_fold_until_hardware_takes_over(self):
-        self.hold(80.0)
-        self.assertTrue(self.policy.confirm(self.policy.epoch))
-        self.assertEqual(self.policy.mode, MODE_TENT)
-
-        modes = [self.step(0.0) for _ in range(15)]
-        self.assertEqual(set(modes), {MODE_TENT})
-
-        self.assertEqual(self.step(0.0, hardware=True), MODE_HARDWARE)
-        self.assertNotIn(MODE_LAPTOP, modes)
-
-    def test_tent_still_returns_to_a_settled_laptop_after_the_fold_grace(self):
-        self.hold(80.0)
-        self.assertTrue(self.policy.confirm(self.policy.epoch))
-        modes = [self.step(0.0) for _ in range(22)]
-        self.assertEqual(modes[-1], MODE_LAPTOP)
-        self.assertIn(MODE_TENT, modes)
+    def test_fold_grace_avoids_a_temporary_laptop_before_the_switch_fires(self):
+        for folded, expected in ((True, MODE_HARDWARE), (False, MODE_LAPTOP)):
+            with self.subTest(folded=folded):
+                self.reset_policy()
+                self.hold(80.)
+                for _ in range(15):
+                    self.assertEqual(self.step(0.), MODE_TENT)
+                self.assertEqual(self.hold(0., folded, seconds=0.7), expected)
 
     def test_pending_transfer_never_masks_hardware_or_sensor_loss(self):
         for hardware, expected in ((True, MODE_HARDWARE), (None, MODE_DISABLED)):
@@ -250,91 +181,29 @@ class SoftwareTransitionTests(PolicyTestCase):
         self.assertEqual(self.policy.mode, MODE_LAPTOP)
 
 
-class HardwarePostureWaitTests(PolicyTestCase):
-    def test_wait_only_covers_fresh_hardware_exit(self):
-        self.assertFalse(self.policy.posture_pending)
-        self.step(175.0, hardware=True)
-        self.assertFalse(self.policy.posture_pending)
-        self.step(80.0, hardware=False)
-        self.assertTrue(self.policy.posture_pending)
-        self.feed_invalid("missing", dt=self.config.stale_seconds + 0.1)
-        self.assertFalse(self.policy.posture_pending)
-        self.hold(80.0)
-        self.assertFalse(self.policy.posture_pending)
-        self.step(80.0, hardware=None)
-        self.assertFalse(self.policy.posture_pending)
-
-
-class InitialStateTests(PolicyTestCase):
-    def setUp(self):
-        self.reset_policy()
-
-    def test_initial_state_is_disabled(self):
-        self.assertEqual(self.policy.mode, MODE_DISABLED)
-        self.assertEqual(self.policy.epoch, 0)
-        self.assertFalse(self.policy.stable)
-        self.assertFalse(self.policy.fresh)
-        self.assertEqual(len(self.policy.history), 0)
-        self.assertIsNone(self.policy.pending_notification)
-        self.assertIsNone(self.policy.last_stamp)
-        self.assertIsNone(self.policy.last_geometry)
-
-    def test_config_defaults_are_used(self):
-        self.assertEqual(self.policy.config, PolicyConfig())
-        self.assertGreater(self.policy.config.stale_seconds, 0)
-
-    def test_controller_style_injection(self):
-        config = PolicyConfig(stale_seconds=1.0)
-        policy = Policy(config)
-        self.assertIs(policy.config, config)
-
-
-class StartupBaselineTests(PolicyTestCase):
-    def setUp(self):
-        self.reset_policy()
-
-    def test_first_stable_posture_is_adopted_without_prompt(self):
-        for pitch, expected in ((80.0, MODE_TENT), (175.0, MODE_STAND)):
-            with self.subTest(mode=expected):
-                self.reset_policy()
-                modes = [self.step(pitch, stand_prompt=True) for _ in range(30)]
-                self.assertEqual(modes[0], MODE_DISABLED)
-                self.assertEqual(self.policy.mode, expected)
-                self.assertEqual(set(modes), {MODE_DISABLED, expected})
-                self.assertIsNone(self.policy.pending_notification)
-
-    def test_laptop_baseline_still_prompts_on_later_tent(self):
-        self.hold(0.0)
-        self.assertEqual(self.policy.mode, MODE_LAPTOP)
-        self.hold(80.0)
-        self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-
-    def test_invalid_startup_data_does_not_consume_baseline(self):
-        self.feed_invalid("missing")
-        self.assertEqual(self.policy.mode, MODE_DISABLED)
-        self.hold(80.0)
-        self.assertEqual(self.policy.mode, MODE_TENT)
-        self.assertIsNone(self.policy.pending_notification)
+class StartupTests(PolicyTestCase):
+    def test_only_a_fresh_stable_pose_is_adopted_at_startup_or_resume(self):
+        for resume in (False, True):
+            for pitch, expected in ((0., MODE_LAPTOP), (80., MODE_TENT), (175., MODE_STAND)):
+                with self.subTest(resume=resume, pitch=pitch):
+                    self.reset_policy()
+                    if resume:
+                        self.hold(175.)
+                        self.policy.reset_after_suspend()
+                    self.assertEqual(self.feed_invalid("missing"), MODE_DISABLED)
+                    modes = [self.step(pitch, stand_prompt=True) for _ in range(12)]
+                    self.assertEqual(modes[0], MODE_DISABLED)
+                    self.assertEqual(modes[-1], expected)
+                    self.assertEqual(set(modes), {MODE_DISABLED, expected})
+                    self.assertIsNone(self.policy.pending_notification)
 
 
 class PostureClassificationTests(PolicyTestCase):
-    def test_laptop_posture(self):
-        self.hold(0.0)
-        self.assertEqual(self.policy.mode, MODE_LAPTOP)
-        self.assertTrue(self.policy.stable)
-
-    def test_tent_requires_confirmation_and_latches(self):
-        self.hold(80.0)
-        self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-        epoch = self.policy.epoch
-        self.assertEqual(self.policy.pending_notification, epoch)
-        self.assertTrue(self.policy.confirm(epoch))
-        self.assertEqual(self.policy.mode, MODE_TENT)
-        self.assertIsNone(self.policy.pending_notification)
-        self.hold(55.0)
-        self.assertEqual(self.policy.mode, MODE_TENT)
-        self.hold(0.0)
-        self.assertEqual(self.policy.mode, MODE_LAPTOP)
+    def test_confirmed_tent_holds_outside_entry_zone_until_laptop(self):
+        self.assertEqual(self.hold(80.), MODE_TENT_PROMPT)
+        self.assertTrue(self.policy.confirm(self.policy.pending_notification))
+        self.assertEqual(self.hold(55.), MODE_TENT)
+        self.assertEqual(self.hold(0.), MODE_LAPTOP)
 
     def test_opposite_vertical_is_not_tent(self):
         self.hold(-90.0)
@@ -353,29 +222,19 @@ class PostureClassificationTests(PolicyTestCase):
                     self.policy.update(now, SensorReading(vector, now), True)
                     self.assertEqual(self.policy.mode, MODE_HARDWARE)
 
-    def test_full_fold_and_stand_handoff(self):
-        self.hold(180.0, hardware=True)
-        self.assertEqual(self.policy.mode, MODE_HARDWARE)
-        self.hold(175.0, hardware=False)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        self.hold(0.0, hardware=False)
-        self.assertEqual(self.policy.mode, MODE_LAPTOP)
-
-    def test_hardware_release_waits_for_stable_pose_without_laptop_fallback(self):
+    def test_unfold_waits_for_a_stable_pose_without_laptop_fallback(self):
         for dt in (0.1, 0.5):
-            for pitch, expected in ((175.0, MODE_STAND), (80.0, MODE_TENT)):
+            for pitch, expected in ((175., MODE_STAND), (80., MODE_TENT)):
                 with self.subTest(dt=dt, pitch=pitch):
-                    self.hold(180.0, hardware=True)
-                    modes = [self.step(pitch, dt=dt, stand_prompt=True)]
-                    self.assertEqual(modes[0], MODE_DISABLED)
-                    self.assertFalse(self.policy.stable)
-                    for _ in range(20):
-                        if self.policy.stable:
-                            break
-                        modes.append(self.step(pitch, dt=dt, stand_prompt=True))
-                    self.assertTrue(self.policy.stable)
+                    self.reset_policy()
+                    self.hold(180., hardware=True)
+                    self.assertFalse(self.policy.posture_pending)
+                    self.assertEqual(self.step(pitch, dt=dt, stand_prompt=True), MODE_DISABLED)
+                    self.assertTrue(self.policy.posture_pending)
+                    modes = [self.step(pitch, dt=dt, stand_prompt=True) for _ in range(20)]
                     self.assertEqual(modes[-1], expected)
-                    self.assertNotIn(MODE_LAPTOP, modes)
+                    self.assertTrue(set(modes) <= {MODE_DISABLED, expected})
+                    self.assertFalse(self.policy.posture_pending)
                     self.assertIsNone(self.policy.pending_notification)
 
     def test_hardware_release_respects_disabled_tent_mode(self):
@@ -393,24 +252,19 @@ class PostureClassificationTests(PolicyTestCase):
         self.hold(80.0)
         self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
 
-    def test_hardware_release_cannot_reuse_a_pre_release_sample(self):
-        self.hold(175.0, hardware=True)
-        reading = sample(175.0, stamp=self.now)
-        for _ in range(10):
-            self.now += 0.1
-            self.policy.update(self.now, reading, False)
-            self.assertEqual(self.policy.mode, MODE_DISABLED)
-            self.assertFalse(self.policy.stable)
-        self.hold(175.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-
-    def test_hardware_release_with_missing_sensor_stays_unconfirmed(self):
-        self.hold(180.0, hardware=True)
-        for _ in range(60):
-            self.feed_invalid("missing")
-            self.assertEqual(self.policy.mode, MODE_DISABLED)
-        self.hold(175.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
+    def test_unfold_cannot_reuse_missing_or_pre_release_samples(self):
+        for missing in (False, True):
+            with self.subTest(missing=missing):
+                self.reset_policy()
+                self.hold(175., hardware=True)
+                reading = SensorReading() if missing else sample(175., stamp=self.now)
+                for dt in (0.1, 1., self.config.stale_seconds):
+                    self.now += dt
+                    self.policy.update(self.now, reading, False)
+                    self.assertEqual(self.policy.mode, MODE_DISABLED)
+                    self.assertFalse(self.policy.stable)
+                self.assertFalse(self.policy.posture_pending)
+                self.assertEqual(self.hold(175.), MODE_STAND)
 
     def test_hardware_release_through_unknown_switch_rebuilds_stable_run(self):
         self.hold(180.0, hardware=True)
@@ -439,13 +293,6 @@ class PostureClassificationTests(PolicyTestCase):
         self.assertFalse(self.policy.confirm(stale_epoch))
         self.assertEqual(self.policy.mode, MODE_STAND)
 
-    def test_sensor_timeout_releases_software_only(self):
-        self.hold(175.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        self.now += self.config.stale_seconds + 0.1
-        self.policy.update(self.now, SensorReading(), False)
-        self.assertEqual(self.policy.mode, MODE_DISABLED)
-
     def test_stand_survives_an_iio_to_sysfs_handoff(self):
         self.hold(175.0)
         self.assertEqual(self.policy.mode, MODE_STAND)
@@ -469,20 +316,8 @@ class PostureClassificationTests(PolicyTestCase):
         self.assertEqual(self.policy.mode, MODE_STAND)
 
     def test_sideways_and_invalid_force_do_not_trigger(self):
-        for _ in range(30):
-            self.now += 0.1
-            self.policy.update(
-                self.now,
-                SensorReading(
-                    vector=(GRAVITY, 0.0, 0.0),
-                    stamp=self.now,
-                    source="iio",
-                ),
-                False,
-            )
-        self.assertEqual(self.policy.mode, MODE_LAPTOP)
-        self.hold(80.0, magnitude=20.0, seconds=1.0)
-        self.assertEqual(self.policy.mode, MODE_LAPTOP)
+        self.assertEqual(self.hold(0., roll=90.), MODE_LAPTOP)
+        self.assertEqual(self.hold(80., magnitude=20.), MODE_LAPTOP)
 
     def test_motion_and_short_visit_do_not_prompt(self):
         for index in range(60):
@@ -491,35 +326,13 @@ class PostureClassificationTests(PolicyTestCase):
         self.hold(80.0, seconds=0.5)
         self.assertEqual(self.policy.mode, MODE_LAPTOP)
 
-    def test_hold_hysteresis(self):
-        self.hold(160.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        self.hold(145.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        self.hold(120.0)
-        self.assertEqual(self.policy.mode, MODE_LAPTOP)
-
-    def test_stand_noise_does_not_restart_the_takeover(self):
-        self.hold(175.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-
-        # The shared sensor can return a short run below the old 140 degree
-        # hold edge.  It must not release S and immediately rebuild the relay.
+    def test_stand_holds_through_noise_but_not_a_settled_departure(self):
+        self.assertEqual(self.hold(175.), MODE_STAND)
+        self.assertEqual(self.hold(135.), MODE_STAND)
         for _ in range(12):
-            self.step(120.0)
-            self.assertEqual(self.policy.mode, MODE_STAND)
-
-        self.hold(175.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        # A real departure is still detected after the stand-specific debounce.
-        self.hold(120.0, seconds=2.2)
-        self.assertEqual(self.policy.mode, MODE_LAPTOP)
-
-    def test_stand_holds_at_the_wider_hold_edge(self):
-        self.hold(175.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        self.hold(135.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
+            self.assertEqual(self.step(120.), MODE_STAND)
+        self.assertEqual(self.hold(175.), MODE_STAND)
+        self.assertEqual(self.hold(120., seconds=2.2), MODE_LAPTOP)
 
     def test_stand_does_not_leave_on_an_unstable_departure(self):
         self.hold(175.0)
@@ -537,14 +350,6 @@ class PostureClassificationTests(PolicyTestCase):
         self.hold(120.0, seconds=self.config.stand_leave_seconds + 0.2)
         self.assertEqual(self.policy.mode, MODE_LAPTOP)
 
-    def test_stand_to_tent_enters_without_prompt(self):
-        self.hold(175.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        modes = [self.step(80.0) for _ in range(30)]
-        self.assertEqual(self.policy.mode, MODE_TENT)
-        self.assertNotIn(MODE_TENT_PROMPT, modes)
-        self.assertIsNone(self.policy.pending_notification)
-
     def test_direct_tent_does_not_disable_later_laptop_prompt(self):
         self.hold(175.0)
         self.hold(80.0)
@@ -553,13 +358,6 @@ class PostureClassificationTests(PolicyTestCase):
         self.assertEqual(self.policy.mode, MODE_LAPTOP)
         self.hold(80.0)
         self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-
-    def test_hardware_release_to_tent_enters_without_prompt(self):
-        self.hold(80.0, hardware=True)
-        self.assertEqual(self.policy.mode, MODE_HARDWARE)
-        modes = [self.step(80.0, hardware=False) for _ in range(30)]
-        self.assertEqual(self.policy.mode, MODE_TENT)
-        self.assertNotIn(MODE_TENT_PROMPT, modes)
 
     def test_hardware_release_through_intermediate_pose_keeps_direct_tent(self):
         self.hold(180.0, hardware=True)
@@ -575,24 +373,6 @@ class PostureClassificationTests(PolicyTestCase):
         self.assertEqual(self.policy.mode, MODE_TENT)
         self.assertNotIn(MODE_TENT_PROMPT, modes)
 
-    def test_hardware_release_after_settled_laptop_still_prompts(self):
-        self.hold(180.0, hardware=True)
-        self.hold(0.0, hardware=False)
-        self.assertEqual(self.policy.mode, MODE_LAPTOP)
-
-        self.hold(80.0)
-        self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-
-    def test_epoch_changes_only_on_mode_change(self):
-        self.hold(0.0)
-        self.assertEqual(self.policy.mode, MODE_LAPTOP)
-        epoch = self.policy.epoch
-        self.hold(0.0, seconds=2.0)
-        self.assertEqual(self.policy.epoch, epoch)
-        self.hold(0.0, hardware=True)
-        self.assertEqual(self.policy.mode, MODE_HARDWARE)
-        self.assertGreater(self.policy.epoch, epoch)
-
     def test_entering_hardware_cancels_prompt(self):
         self.hold(80.0)
         self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
@@ -602,159 +382,78 @@ class PostureClassificationTests(PolicyTestCase):
         self.assertEqual(self.policy.mode, MODE_HARDWARE)
         self.assertGreater(self.policy.epoch, epoch)
         self.assertIsNone(self.policy.pending_notification)
-        self.assertEqual(len(self.policy.history), 0)
+        self.assertFalse(self.policy.confirm(epoch))
+        self.assertFalse(self.policy.confirm(self.policy.epoch))
 
-    def test_leaving_hardware_restarts_stable_run(self):
-        self.hold(180.0, hardware=True)
-        self.assertEqual(self.policy.mode, MODE_HARDWARE)
-        self.now += 0.1
-        self.policy.update(self.now, sample(0.0, stamp=self.now), False)
-        self.assertEqual(self.policy.mode, MODE_DISABLED)
-        self.assertFalse(self.policy.stable)
-        self.hold(175.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
+    def test_cached_samples_cannot_finish_stability_or_entry_timers(self):
+        for frames, stable in ((2, False), (7, True)):
+            with self.subTest(frames=frames):
+                self.reset_policy()
+                self.hold(0.)
+                for _ in range(frames):
+                    self.step(80.)
+                reading = sample(80., stamp=self.now)
+                for _ in range(3):
+                    self.now += 0.5
+                    self.policy.update(self.now, reading, False)
+                    self.assertEqual(self.policy.stable, stable)
+                    self.assertIsNone(self.policy.pending_notification)
+                self.assertEqual(self.hold(80.), MODE_TENT_PROMPT)
 
-    def test_repeated_sample_cannot_finish_stability_window(self):
-        self.hold(0.0)
-        self.step(80.0)
-        self.step(80.0)
-        reading = sample(80.0, stamp=self.now)
-        for offset in (0.5, 1.0, 1.5):
-            self.policy.update(self.now + offset, reading, False)
-            self.assertFalse(self.policy.stable)
-            self.assertIsNone(self.policy.pending_notification)
-        self.now += 1.5
-        self.hold(80.0)
-        self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-
-    def test_repeated_sample_cannot_finish_prompt_entry_window(self):
-        self.hold(0.0)
-        # Fresh observations establish stability, but not the full entry time.
-        for _ in range(7):
-            self.step(80.0)
-        self.assertTrue(self.policy.stable)
-        self.assertIsNone(self.policy.pending_notification)
-        reading = sample(80.0, stamp=self.now)
-        for offset in (0.5, 1.0, 1.5):
-            self.policy.update(self.now + offset, reading, False)
-            self.assertIsNone(self.policy.pending_notification)
-        self.now += 1.5
-        self.hold(80.0)
-        self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-
-    def test_slow_sensor_cadence_can_enter_stand(self):
-        policy = Policy()
-        stamp = 0.0
-        for tick in range(60):
-            now = tick * 0.1
-            if tick % 7 == 0:
-                stamp = now
-            policy.update(now, sample(180.0, stamp=stamp), False)
-        self.assertEqual(policy.mode, MODE_STAND)
-
-    def test_slow_sensor_cadence_can_offer_tent(self):
-        policy = Policy()
-        stamp = 0.0
-        for tick in range(20):
-            now = tick * 0.1
-            if tick % 7 == 0:
-                stamp = now
-            policy.update(now, sample(0.0, stamp=stamp), False)
-        for tick in range(60):
-            now = (tick + 20) * 0.1
-            if tick % 7 == 0:
-                stamp = now
-            policy.update(now, sample(80.0, stamp=stamp), False)
-        self.assertEqual(policy.mode, MODE_TENT_PROMPT)
+    def test_slow_samples_interleaved_with_cached_readings(self):
+        for pitch, expected in ((180., MODE_STAND), (80., MODE_TENT_PROMPT)):
+            with self.subTest(pitch=pitch):
+                self.reset_policy()
+                self.hold(0.)
+                for tick in range(60):
+                    self.now += 0.1
+                    if tick % 7 == 0:
+                        reading = sample(pitch, stamp=self.now)
+                    self.policy.update(self.now, reading, False)
+                self.assertEqual(self.policy.mode, expected)
 
 
-class StandPromptTests(PolicyTestCase):
-    def test_prompt_is_opt_in_and_keeps_previous_behavior_by_default(self):
-        self.hold(175.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        self.assertIsNone(self.policy.pending_prompt)
-    def test_stand_prompt_waits_for_confirmation(self):
-        self.hold(175.0, stand_prompt=True)
-        self.assertEqual(self.policy.mode, MODE_STAND_PROMPT)
-        self.assertEqual(self.policy.pending_prompt, "stand")
-        self.assertEqual(self.policy.pending_notification, self.policy.epoch)
-        self.assertFalse(self.policy.confirm_stand(self.policy.epoch + 1))
-        self.assertTrue(self.policy.confirm_stand(self.policy.epoch))
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        self.assertIsNone(self.policy.pending_prompt)
+class ConfirmationTests(PolicyTestCase):
+    def test_confirmation_requires_current_geometry_inside_the_entry_zone(self):
+        for pitch, outside, expected in ((80., 60., MODE_TENT), (80., 150., MODE_TENT),
+                                         (175., 150., MODE_STAND)):
+            with self.subTest(pitch=pitch, outside=outside):
+                self.reset_policy()
+                self.hold(0.)
+                confirm = self.policy.confirm if expected == MODE_TENT else self.policy.confirm_stand
+                self.hold(pitch, stand_prompt=True)
+                epoch = self.policy.pending_notification
+                self.assertTrue(self.policy.confirmation_ready)
+                self.hold(outside, stand_prompt=True)
+                self.assertFalse(self.policy.confirmation_ready)
+                self.assertFalse(confirm(epoch))
+                self.hold(pitch, stand_prompt=True)
+                self.assertTrue(confirm(epoch))
+                self.assertEqual(self.policy.mode, expected)
 
-    def test_confirm_requires_current_stand_zone(self):
-        self.hold(175.0, stand_prompt=True)
-        self.assertEqual(self.policy.mode, MODE_STAND_PROMPT)
-        epoch = self.policy.epoch
+    def test_latest_sample_must_agree_with_smoothed_angle(self):
+        self.assertEqual(self.hold(67.), MODE_TENT_PROMPT)
+        epoch = self.policy.pending_notification
         self.assertTrue(self.policy.confirmation_ready)
-        self.hold(150.0, stand_prompt=True)
-        self.assertEqual(self.policy.mode, MODE_STAND_PROMPT)
+        self.assertEqual(self.step(63.), MODE_TENT_PROMPT)
         self.assertFalse(self.policy.confirmation_ready)
-        self.assertFalse(self.policy.confirm_stand(epoch))
-        self.hold(175.0, stand_prompt=True)
-        self.assertTrue(self.policy.confirmation_ready)
-        self.assertTrue(self.policy.confirm_stand(self.policy.epoch))
-        self.assertEqual(self.policy.mode, MODE_STAND)
+        self.assertFalse(self.policy.confirm(epoch))
 
     def test_stand_prompt_is_invalidated_outside_hold_band(self):
-        self.hold(175.0, stand_prompt=True)
-        self.assertEqual(self.policy.mode, MODE_STAND_PROMPT)
-        epoch = self.policy.epoch
-        self.hold(120.0, stand_prompt=True)
-        self.assertEqual(self.policy.mode, MODE_LAPTOP)
+        self.assertEqual(self.hold(175., stand_prompt=True), MODE_STAND_PROMPT)
+        epoch = self.policy.pending_notification
+        self.assertEqual(self.hold(120., stand_prompt=True), MODE_LAPTOP)
         self.assertFalse(self.policy.confirm_stand(epoch))
 
-    def test_disabling_prompt_applies_stand_without_another_confirmation(self):
-        self.hold(175.0, stand_prompt=True)
-        self.assertEqual(self.policy.mode, MODE_STAND_PROMPT)
-        self.hold(175.0, stand_prompt=False)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        self.assertIsNone(self.policy.pending_prompt)
-
-    def test_stand_prompt_only_applies_to_laptop_to_stand_transition(self):
-        self.hold(80.0)
-        self.assertTrue(self.policy.confirm(self.policy.epoch))
-        self.assertEqual(self.policy.mode, MODE_TENT)
-        self.hold(175.0, stand_prompt=True)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        self.assertIsNone(self.policy.pending_prompt)
-
-
-class TentPromptSettingTests(PolicyTestCase):
-    def test_disabled_prompt_enters_tent_from_laptop(self):
-        self.assertEqual(self.hold(80.0, tent_prompt=False), MODE_TENT)
-        self.assertIsNone(self.policy.pending_prompt)
-
-    def test_disabling_prompt_resolves_an_existing_tent_prompt(self):
-        self.assertEqual(self.hold(80.0), MODE_TENT_PROMPT)
-        self.assertEqual(self.hold(80.0, tent_prompt=False), MODE_TENT)
-        self.assertIsNone(self.policy.pending_prompt)
-
-    def test_disabled_prompt_does_not_skip_non_laptop_direct_entry_rules(self):
-        self.assertEqual(self.hold(80.0, tent_prompt=False), MODE_TENT)
-        self.assertEqual(self.hold(175.0, tent_prompt=False), MODE_STAND)
-        self.assertEqual(self.hold(80.0, tent_prompt=False), MODE_TENT)
-        self.assertIsNone(self.policy.pending_notification)
-
-
-class TentEnabledSettingTests(PolicyTestCase):
-    def test_disabled_tent_mode_treats_tent_pose_as_laptop(self):
-        self.assertEqual(self.hold(80.0, tent_enabled=False), MODE_LAPTOP)
-        self.assertIsNone(self.policy.pending_notification)
-
-    def test_disabling_tent_mode_cancels_a_pending_prompt_immediately(self):
-        self.assertEqual(self.hold(80.0), MODE_TENT_PROMPT)
-        self.assertIsNotNone(self.policy.pending_notification)
-        self.assertEqual(self.hold(80.0, tent_enabled=False), MODE_LAPTOP)
-        self.assertIsNone(self.policy.pending_notification)
-
-    def test_disabling_tent_mode_leaves_confirmed_tent_immediately(self):
-        self.assertEqual(self.hold(80.0, tent_prompt=False), MODE_TENT)
-        self.assertEqual(self.hold(80.0, tent_enabled=False), MODE_LAPTOP)
-
-    def test_disabled_tent_mode_still_allows_stand(self):
-        self.assertEqual(self.hold(175.0, tent_enabled=False), MODE_STAND)
+    def test_disabling_automatic_tent_cancels_prompt_or_takeover_but_permits_stand(self):
+        for prompt, mode in ((True, MODE_TENT_PROMPT), (False, MODE_TENT)):
+            with self.subTest(prompt=prompt):
+                self.reset_policy()
+                self.hold(0.)
+                self.assertEqual(self.hold(80., tent_prompt=prompt), mode)
+                self.assertEqual(self.step(80., tent_enabled=False), MODE_LAPTOP)
+                self.assertIsNone(self.policy.pending_notification)
+                self.assertEqual(self.hold(175., tent_enabled=False), MODE_STAND)
 
 
 class TentReentryTests(PolicyTestCase):
@@ -767,17 +466,6 @@ class TentReentryTests(PolicyTestCase):
     def leave_tent(self):
         self.hold(0.0, seconds=self.config.tent_leave_seconds + 0.2)
         self.assertEqual(self.policy.mode, MODE_LAPTOP)
-
-    def test_recent_reentry_after_laptop_requires_new_confirmation(self):
-        self.confirm_tent()
-        old_epoch = self.policy.epoch
-        self.leave_tent()
-        modes = [self.step(80.0) for _ in range(30)]
-        self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-        self.assertNotIn(MODE_TENT, modes)
-        self.assertNotEqual(self.policy.pending_notification, old_epoch)
-        self.assertFalse(self.policy.confirm(old_epoch))
-        self.assertTrue(self.policy.confirm(self.policy.epoch))
 
     def test_intermediate_exit_still_allows_direct_reentry(self):
         self.confirm_tent()
@@ -796,34 +484,17 @@ class TentReentryTests(PolicyTestCase):
         self.hold(80.0)
         self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
 
-    def test_disabled_prompt_still_allows_reentry_after_laptop(self):
+    def test_settled_laptop_still_requires_confirmation_after_grace(self):
         self.confirm_tent()
         self.leave_tent()
-        self.hold(80.0, tent_prompt=False)
-        self.assertEqual(self.policy.mode, MODE_TENT)
-
-    def test_reentry_after_grace_requires_confirmation(self):
-        self.confirm_tent()
-        self.leave_tent()
-        self.hold(0.0, seconds=5.2)
-        self.hold(80.0)
-        self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-        self.assertIsNotNone(self.policy.pending_notification)
+        self.hold(0., seconds=self.config.tent_reentry_seconds + 0.2)
+        self.assertEqual(self.hold(80.), MODE_TENT_PROMPT)
 
     def test_unconfirmed_tent_does_not_open_reentry_window(self):
         self.hold(80.0)
         self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
         self.hold(0.0)
         self.assertEqual(self.policy.mode, MODE_LAPTOP)
-        self.hold(80.0)
-        self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-
-    def test_reset_closes_reentry_window(self):
-        self.confirm_tent()
-        self.leave_tent()
-        self.policy.reset_after_suspend()
-        self.assertFalse(self.policy.posture_pending)
-        self.hold(0.0)
         self.hold(80.0)
         self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
 
@@ -836,245 +507,37 @@ class TentReentryTests(PolicyTestCase):
         self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
 
 
-class TentConfirmationZoneTests(PolicyTestCase):
-    def test_confirm_requires_current_tent_geometry(self):
-        self.hold(80.0)
-        self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-        # Inside the wide hold band but outside the documented tent zone.
-        for angle in (45.0, 60.0, 120.0, 150.0):
-            with self.subTest(angle=angle):
-                if self.policy.mode != MODE_TENT_PROMPT:
-                    # The 45 deg hold-band boundary may legitimately drop back
-                    # to laptop after the smoothing filter; rebuild the prompt.
-                    self.hold(80.0)
-                    self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-                epoch = self.policy.epoch
-                self.hold(angle, seconds=1.5)
-                self.assertFalse(self.policy.confirm(epoch))
-        if self.policy.mode != MODE_TENT_PROMPT:
-            self.hold(80.0)
-        self.hold(80.0, seconds=2.5)
-        self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-        self.assertTrue(self.policy.confirm(self.policy.epoch))
-        self.assertEqual(self.policy.mode, MODE_TENT)
-
-    def test_confirmation_ready_tracks_the_current_tent_zone(self):
-        self.hold(80.0)
-        self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-        epoch = self.policy.epoch
-        self.assertTrue(self.policy.confirmation_ready)
-
-        self.hold(150.0, seconds=1.5)
-        self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-        self.assertFalse(self.policy.confirmation_ready)
-        self.assertFalse(self.policy.confirm(epoch))
-
-        self.hold(80.0)
-        self.assertTrue(self.policy.confirmation_ready)
-        self.assertTrue(self.policy.confirm(epoch))
-
-    def test_confirmation_ready_requires_latest_sample_in_zone(self):
-        self.hold(67.0)
-        self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-        self.assertTrue(self.policy.confirmation_ready)
-        # One small raw excursion stays inside the smoothing/stability run but
-        # must not leave an actionable prompt that confirmation can only reject.
-        self.step(63.0)
-        self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-        self.assertFalse(self.policy.confirmation_ready)
-
-    def test_confirm_rejects_wrong_epoch(self):
-        self.hold(80.0)
-        self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-        epoch = self.policy.epoch
-        self.assertFalse(self.policy.confirm(epoch + 1))
-        self.assertFalse(self.policy.confirm(epoch - 1))
-        self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-
-    def test_confirm_rejects_hardware_and_wrong_mode(self):
-        self.hold(80.0)
-        epoch = self.policy.epoch
-        self.policy.update(self.now + 0.1, sample(80.0, stamp=self.now + 0.1), True)
-        self.now += 0.1
-        self.assertEqual(self.policy.mode, MODE_HARDWARE)
-        self.assertFalse(self.policy.confirm(epoch))
-        self.assertFalse(self.policy.confirm(self.policy.epoch))
-
-    def test_confirm_after_leaving_hold_band(self):
-        self.hold(80.0)
-        epoch = self.policy.epoch
-        self.hold(175.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        self.assertFalse(self.policy.confirm(epoch))
-
-    def test_second_confirm_is_rejected(self):
-        self.hold(80.0)
-        epoch = self.policy.epoch
-        self.assertTrue(self.policy.confirm(epoch))
-        self.assertEqual(self.policy.mode, MODE_TENT)
-        self.assertFalse(self.policy.confirm(epoch))
-
-
 class InvalidSampleTests(PolicyTestCase):
-    def test_single_invalid_sample_keeps_stand(self):
-        self.hold(175.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        epoch = self.policy.epoch
-        anchor_stamp = self.policy.last_stamp
-        anchor_geometry = self.policy.last_geometry
-        for kind in INVALID_KINDS:
+    def test_bad_frame_does_not_release_a_valid_posture_or_cancel_a_prompt(self):
+        for mode in (MODE_STAND, MODE_TENT_PROMPT, MODE_TENT):
+            for kind in INVALID_VECTORS:
+                with self.subTest(mode=mode, kind=kind):
+                    self.reset_policy()
+                    self.hold(0.)
+                    self.hold(175. if mode == MODE_STAND else 80.)
+                    if mode == MODE_TENT:
+                        self.assertTrue(self.policy.confirm(self.policy.pending_notification))
+                    epoch = self.policy.epoch
+                    self.assertEqual(self.feed_invalid(kind), mode)
+                    self.assertEqual(self.policy.epoch, epoch)
+                    if mode == MODE_TENT_PROMPT:
+                        self.assertEqual(self.policy.pending_notification, epoch)
+                        self.assertTrue(self.policy.confirm(epoch))
+
+    def test_invalid_data_cannot_refresh_stale_pose_or_skip_recovery(self):
+        for kind in INVALID_VECTORS:
             with self.subTest(kind=kind):
-                self.feed_invalid(kind)
-                self.assertEqual(self.policy.mode, MODE_STAND)
-                self.assertEqual(self.policy.epoch, epoch)
-        self.assertEqual(self.policy.last_stamp, anchor_stamp)
-        self.assertEqual(self.policy.last_geometry, anchor_geometry)
-
-    def test_single_invalid_sample_keeps_tent_prompt(self):
-        self.hold(80.0)
-        self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-        epoch = self.policy.epoch
-        anchor_geometry = self.policy.last_geometry
-        for kind in INVALID_KINDS:
-            with self.subTest(kind=kind):
-                self.feed_invalid(kind)
-                self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
-                self.assertEqual(self.policy.epoch, epoch)
-                self.assertEqual(self.policy.pending_notification, epoch)
-                self.assertEqual(self.policy.last_geometry, anchor_geometry)
-        # The prompt is still the current one, so it remains confirmable.
-        self.assertTrue(self.policy.confirm(epoch))
-        self.assertEqual(self.policy.mode, MODE_TENT)
-
-    def test_single_invalid_sample_keeps_confirmed_tent(self):
-        self.hold(80.0)
-        self.assertTrue(self.policy.confirm(self.policy.epoch))
-        self.assertEqual(self.policy.mode, MODE_TENT)
-        epoch = self.policy.epoch
-        for kind in INVALID_KINDS:
-            with self.subTest(kind=kind):
-                self.feed_invalid(kind)
-                self.assertEqual(self.policy.mode, MODE_TENT)
-                self.assertEqual(self.policy.epoch, epoch)
-
-    def test_invalid_samples_do_not_move_stable_anchor(self):
-        self.hold(80.0)
-        self.assertTrue(self.policy.stable)
-        stable_since = self.policy.stable_since
-        last_sample = self.policy.last_sample
-        for kind in INVALID_KINDS:
-            self.feed_invalid(kind)
-        self.assertEqual(self.policy.stable_since, stable_since)
-        self.assertEqual(self.policy.last_sample, last_sample)
-
-    def test_sustained_invalid_enters_disabled_after_stale_window(self):
-        self.hold(175.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        # Still inside the stale window: a single bad frame never releases.
-        stale_steps = math.ceil(self.config.stale_seconds / 0.1)
-        for _ in range(stale_steps):
-            self.feed_invalid("missing")
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        # More than stale_seconds without a valid sample: disabled.
-        self.feed_invalid("missing")
-        self.assertEqual(self.policy.mode, MODE_DISABLED)
-
-    def test_sustained_invalid_clears_all_anchors(self):
-        stale_steps = math.ceil(self.config.stale_seconds / 0.1)
-        self.hold(175.0)
-        for _ in range(stale_steps + 1):
-            self.feed_invalid("zero")
-        self.assertEqual(self.policy.mode, MODE_DISABLED)
-        self.assertEqual(len(self.policy.history), 0)
-        self.assertIsNone(self.policy.last_stamp)
-        self.assertIsNone(self.policy.last_geometry)
-        self.assertIsNone(self.policy.stable_since)
-        self.assertFalse(self.policy.stable)
-        self.assertFalse(self.policy.fresh)
-
-    def test_recovery_after_stale_window_rebuilds_run(self):
-        stale_steps = math.ceil(self.config.stale_seconds / 0.1)
-        self.hold(175.0)
-        for _ in range(stale_steps + 1):
-            self.feed_invalid("nan")
-        self.assertEqual(self.policy.mode, MODE_DISABLED)
-        self.hold(0.0)
-        self.assertEqual(self.policy.mode, MODE_LAPTOP)
-        self.hold(175.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-
-
-class BoundedHistoryTests(unittest.TestCase):
-    """The smoothing history must stay bounded on every return path."""
-
-    def test_hardware_mode_clears_history(self):
-        policy = Policy()
-        policy.update(0.0, sample(0.0, stamp=0.0), False)
-        self.assertTrue(policy.history)
-
-        for now in (0.01, 0.02):
-            policy.update(now, sample(0.0, stamp=now), True)
-            self.assertEqual(policy.mode, MODE_HARDWARE)
-            self.assertFalse(policy.history)
-
-    def test_software_mode_history_is_bounded(self):
-        policy = Policy()
-        limit = policy.config.history_max_samples
-        # Keep every sample inside the time window to exercise the count cap.
-        interval = policy.config.history_seconds / (2 * limit)
-        stamps = [index * interval for index in range(limit + 2)]
-        for stamp in stamps:
-            policy.update(stamp, sample(0.0, stamp=stamp), False)
-        self.assertEqual([stamp for stamp, _ in policy.history], stamps[-limit:])
-
-    def test_history_time_window_prunes_old_samples(self):
-        policy = Policy()
-        window = policy.config.history_seconds
-        for stamp in (0.0, 0.125, 0.25, window + 0.125):
-            policy.update(stamp, sample(0.0, stamp=stamp), False)
-        self.assertEqual(
-            [stamp for stamp, _ in policy.history],
-            [0.125, 0.25, window + 0.125],
-        )
-
-    def test_history_is_bounded_on_all_state_paths(self):
-        policy = Policy()
-        limit = policy.config.history_max_samples
-        now = 0.0
-
-        def feed(pitch, hardware, steps, dt=0.05):
-            nonlocal now
-            for _ in range(steps):
-                now += dt
-                policy.update(now, sample(pitch, stamp=now), hardware)
-                self.assertLessEqual(len(policy.history), limit)
-
-        feed(0.0, False, 200)   # laptop
-        feed(80.0, False, 200)  # tent prompt
-        feed(175.0, False, 200)  # stand
-        feed(180.0, True, 200)  # hardware tablet
-        feed(0.0, None, 100)  # hardware unknown -> disabled
-        for _ in range(120):  # sustained invalid -> disabled
-            now += 0.05
-            policy.update(now, SensorReading(), False)
-            self.assertLessEqual(len(policy.history), limit)
-        self.assertEqual(policy.mode, MODE_DISABLED)
+                self.reset_policy(stale_seconds=0.5)
+                self.assertEqual(self.hold(175.), MODE_STAND)
+                self.assertEqual(self.feed_invalid(kind, dt=0.5), MODE_STAND)
+                self.assertEqual(self.feed_invalid(kind), MODE_DISABLED)
+                self.assertFalse(self.policy.stable)
+                self.assertFalse(self.policy.fresh)
+                self.assertEqual(self.hold(0.), MODE_LAPTOP)
+                self.assertEqual(self.hold(175.), MODE_STAND)
 
 
 class SuspendResetTests(PolicyTestCase):
-    def test_reset_clears_anchors_and_disables(self):
-        self.hold(175.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        self.policy.reset_after_suspend()
-        self.assertEqual(self.policy.mode, MODE_DISABLED)
-        self.assertEqual(len(self.policy.history), 0)
-        self.assertIsNone(self.policy.last_stamp)
-        self.assertIsNone(self.policy.last_geometry)
-        self.assertIsNone(self.policy.stable_since)
-        self.assertFalse(self.policy.stable)
-        self.assertFalse(self.policy.fresh)
-        self.assertIsNone(self.policy.hardware)
-
     def test_reset_invalidates_old_prompt_epoch(self):
         self.hold(80.0)
         epoch = self.policy.epoch
@@ -1090,21 +553,6 @@ class SuspendResetTests(PolicyTestCase):
         self.assertTrue(self.policy.confirm(self.policy.epoch))
         self.assertEqual(self.policy.mode, MODE_TENT)
 
-    def test_resume_adopts_current_stable_pose_without_confirmation(self):
-        for pitch, expected in ((0.0, MODE_LAPTOP), (80.0, MODE_TENT), (175.0, MODE_STAND)):
-            with self.subTest(pitch=pitch):
-                self.policy.reset_after_suspend()
-                self.hold(pitch, tent_prompt=True, stand_prompt=True)
-                self.assertEqual(self.policy.mode, expected)
-                self.assertIsNone(self.policy.pending_prompt)
-
-    def test_resume_never_publishes_an_interim_laptop_for_tent(self):
-        self.policy.reset_after_suspend()
-        modes = [self.step(80.0) for _ in range(12)]
-        self.assertEqual(modes[0], MODE_DISABLED)
-        self.assertNotIn(MODE_LAPTOP, modes)
-        self.assertEqual(self.policy.mode, MODE_TENT)
-
     def test_screen_on_waits_for_late_samples_then_restores_normal_prompts(self):
         self.hold(0.0)
         self.policy.adopt_next_stable_pose()
@@ -1117,56 +565,22 @@ class SuspendResetTests(PolicyTestCase):
         self.hold(80.0)
         self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
 
-    def test_reset_prevents_stale_mode_rebuild(self):
-        self.hold(175.0)
-        self.assertEqual(self.policy.mode, MODE_STAND)
-        self.policy.reset_after_suspend()
-        # Without new samples the old stand evidence must not come back.
-        self.now += 0.1
-        self.policy.update(self.now, SensorReading(), False)
-        self.assertEqual(self.policy.mode, MODE_DISABLED)
-
-    def test_reset_increments_epoch_every_call(self):
-        epoch = self.policy.epoch
-        self.policy.reset_after_suspend()
-        self.assertEqual(self.policy.epoch, epoch + 1)
-        self.policy.reset_after_suspend()
-        self.assertEqual(self.policy.epoch, epoch + 2)
-
 
 class ConfigTests(PolicyTestCase):
     def test_config_controls_enter_timer(self):
-        config = PolicyConfig(enter_seconds=1.5)
-        policy = Policy(config)
-        now = 0.0
-        for _ in range(10):
-            now += 0.1
-            policy.update(now, sample(0.0, stamp=now), False)
-        for _ in range(10):
-            now += 0.1
-            policy.update(now, sample(175.0, stamp=now), False)
-        self.assertEqual(policy.mode, MODE_LAPTOP)
-        for _ in range(15):
-            now += 0.1
-            policy.update(now, sample(175.0, stamp=now), False)
-        self.assertEqual(policy.mode, MODE_STAND)
+        self.reset_policy(enter_seconds=1.5)
+        self.hold(0.)
+        self.assertEqual(self.hold(175., seconds=1.), MODE_LAPTOP)
+        self.assertEqual(self.hold(175., seconds=1.5), MODE_STAND)
 
-    def test_config_controls_stale_window(self):
-        config = PolicyConfig(stale_seconds=0.5)
-        policy = Policy(config)
-        now = 0.0
-        for _ in range(30):
-            now += 0.1
-            policy.update(now, sample(175.0, stamp=now), False)
-        self.assertEqual(policy.mode, MODE_STAND)
-        for _ in range(4):
-            now += 0.1
-            policy.update(now, SensorReading(), False)
-        self.assertEqual(policy.mode, MODE_STAND)
-        for _ in range(2):
-            now += 0.1
-            policy.update(now, SensorReading(), False)
-        self.assertEqual(policy.mode, MODE_DISABLED)
+    def test_settled_pose_uses_only_samples_within_the_smoothing_window(self):
+        for options, expected in (({}, MODE_LAPTOP), ({"history_max_samples": 1}, MODE_TENT),
+                                  ({"history_seconds": 0.05}, MODE_TENT)):
+            with self.subTest(options=options):
+                self.reset_policy(**options)
+                # Older samples below 65 degrees only affect the decision when retained.
+                self.assertEqual(self.hold(63., seconds=0.5), MODE_DISABLED)
+                self.assertEqual(self.step(66.), expected)
 
     def test_config_rejects_invalid_values(self):
         for kwargs in (

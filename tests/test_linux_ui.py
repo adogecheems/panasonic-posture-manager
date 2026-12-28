@@ -6,21 +6,16 @@ from tests._test_support import require_linux
 
 require_linux()
 
-from panasonic_posture.frontend.state import displayed_pose
 from panasonic_posture.linux.ui.service import parse_state
 
 
 class StateTests(unittest.TestCase):
     def test_validated_state(self):
         state = parse_state(json.dumps({'version': 2, 'generation': 1, 'target': {'mode': 'laptop'}}))
+        self.assertTrue(state['tent_enabled'])
         self.assertFalse(state['posture_pending'])
-        for value in ([], {'version': 9}, {'version': 2, 'target': []},
-                      {'version': 2, 'generation': True, 'target': {}}):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                parse_state(json.dumps(value))
-
-    def test_displayed_pose(self):
-        self.assertEqual(displayed_pose({'applied': {'mode': 'hardware'}}), 'tablet')
-        state = {'manual': 'tent', 'target': {'mode': 'tent'}, 'pose': 'laptop'}
-        self.assertEqual(displayed_pose(state), 'tent')
-        self.assertEqual(displayed_pose(dict(state, error_code='internal-error')), 'laptop')
+        self.assertIsNone(state['touch_wake'])
+        for field, value in (('version', 9), ('target', []), ('generation', True),
+                             ('posture_pending', 1), ('applied', []), ('manual', 'invalid')):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                parse_state(json.dumps({**state, field: value}))

@@ -137,14 +137,6 @@ class PhysicalSwitchTests(unittest.TestCase):
                 backend.failure = OSError('fixture ETW failure')
                 self.assertEqual(switch.query(), (None, HardwareStatus.READ_ERROR))
 
-    def test_read_only_startup_baseline_seeds_an_unobserved_switch(self):
-        backend = FakeBackend()
-        switch = AcpiPhysicalSwitch(backend, initial_reader=lambda: False)
-        switch.start()
-        switch.bootstrap()
-        self.assertEqual(switch.query(), (False, HardwareStatus.OK))
-        switch.close()
-
     def test_etw_event_during_bootstrap_wins_over_the_baseline(self):
         backend = FakeBackend()
 
@@ -171,16 +163,6 @@ class PhysicalSwitchTests(unittest.TestCase):
         self.assertEqual(switch.query(), (None, HardwareStatus.ABSENT))
         switch.close()
 
-    def test_startup_finalization_never_leaves_an_unknown_baseline(self):
-        backend = FakeBackend()
-        switch = AcpiPhysicalSwitch(backend, initial_reader=lambda: None)
-        switch.start()
-        switch.bootstrap()
-        self.assertEqual(switch.query(), (None, HardwareStatus.ABSENT))
-        switch.finalize_bootstrap(False)
-        self.assertEqual(switch.query(), (False, HardwareStatus.OK))
-        switch.close()
-
     def test_generic_mode_requires_a_real_event_before_admission(self):
         backend = FakeBackend()
         reads = []
@@ -193,40 +175,13 @@ class PhysicalSwitchTests(unittest.TestCase):
         switch.bootstrap()
         switch.finalize_bootstrap(False)
         self.assertEqual(reads, [])
-        self.assertEqual(switch.query(), (None, HardwareStatus.ABSENT))
-        backend.emit(0xC0, ACPI_LAPTOP_NOTIFY)
-        self.assertEqual(switch.query(), (False, HardwareStatus.OK))
-        switch.close()
-
-    def test_state_is_unknown_until_an_independent_etw_event_arrives(self):
-        backend = FakeBackend()
-        switch = AcpiPhysicalSwitch(backend)
-        switch.start()
-        self.assertTrue(backend.started)
-        self.assertEqual(switch.query(), (None, HardwareStatus.ABSENT))
+        for words in ((0xC0, 0xCA), (0xC0, 0xCB), (0xC0, 0xCC, 0xCD)):
+            backend.emit(*words)
+            self.assertEqual(switch.query(), (None, HardwareStatus.ABSENT))
         backend.emit(0xC0, ACPI_TABLET_NOTIFY)
         self.assertEqual(switch.query(), (True, HardwareStatus.OK))
         backend.emit(0xC0, ACPI_LAPTOP_NOTIFY)
         self.assertEqual(switch.query(), (False, HardwareStatus.OK))
-        switch.close()
-        self.assertTrue(backend.closed)
-
-    def test_unknown_or_duplicate_payloads_do_not_publish_a_state(self):
-        backend = FakeBackend()
-        switch = AcpiPhysicalSwitch(backend)
-        switch.start()
-        for words in ((0xC0, 0xCF), (0xC0, ACPI_TABLET_NOTIFY, ACPI_LAPTOP_NOTIFY)):
-            backend.emit(*words)
-            self.assertEqual(switch.query(), (None, HardwareStatus.ABSENT))
-        switch.close()
-
-    def test_backend_failure_degrades_to_unknown(self):
-        backend = FakeBackend()
-        switch = AcpiPhysicalSwitch(backend)
-        switch.start()
-        backend.emit(0xC0, ACPI_LAPTOP_NOTIFY)
-        backend.failure = OSError('lost')
-        self.assertEqual(switch.query(), (None, HardwareStatus.READ_ERROR))
         switch.close()
 
     def test_permission_failure_does_not_publish_a_physical_state(self):

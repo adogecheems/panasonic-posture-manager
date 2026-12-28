@@ -16,7 +16,6 @@ class Context:
 class Client:
     def __init__(self):
         self.state = StateSnapshot(instance='one', generation=4, session_connected=True)
-        self.updates = []
         self.calls = []
     def get_state(self):
         return self.state
@@ -43,6 +42,20 @@ class QualifiedSessionClientTests(unittest.TestCase):
         self.assertEqual(self.client.calls, [
             ('update', 4, False, 'display-unavailable', 'native-session-unavailable'),
         ])
+
+    def test_stale_snapshot_rejects_reads_and_receipts_without_reporting_loss(self):
+        self.context.available = False
+        self.context.snapshot = lambda: dict(
+            suspended=False, error=None, display_on=True, control_available=False,
+            presence_stale=True,
+            presence=dict(session_id=1, console_session_id=1, active=True, locked=False),
+        )
+        for action in (self.qualified.get_state, lambda: self.qualified.session_update(4, True)):
+            with self.subTest(action=action):
+                with self.assertRaises(ServiceError) as caught:
+                    action()
+                self.assertEqual(caught.exception.kind, FailureKind.UNAVAILABLE)
+                self.assertEqual(self.client.calls, [])
 
     def test_recovery_read_does_not_renew_qualification_and_propagates_failure(self):
         self.context.available = False

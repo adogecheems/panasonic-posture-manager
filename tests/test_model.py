@@ -4,9 +4,6 @@ import json
 import unittest
 
 from panasonic_posture.model import (
-    BackendState,
-    HardwareStatus,
-    Mode,
     Pose,
     SensorReading,
     StateSnapshot,
@@ -19,11 +16,6 @@ from panasonic_posture.snapshot_codec import parse_snapshot, parse_snapshot_data
 
 
 class TargetTests(unittest.TestCase):
-    def test_round_trip(self):
-        for target in (Target("tent", True, 180, True), Target()):
-            with self.subTest(mode=target.mode):
-                self.assertEqual(Target.from_dict(target.to_dict()), target)
-
     def test_from_dict_rejects_coercible_but_wrong_types(self):
         for target in (
             [],
@@ -37,17 +29,6 @@ class TargetTests(unittest.TestCase):
             with self.subTest(target=target):
                 with self.assertRaises(ValueError):
                     Target.from_dict(target)
-
-    def test_from_dict_accepts_exact_wire_types(self):
-        target = Target.from_dict(
-            {
-                "mode": "stand",
-                "tablet": True,
-                "rotation": 0,
-                "disable_internal_input": True,
-            }
-        )
-        self.assertEqual(target, Target("stand", True, 0, True))
 
 
 class SensorReadingTests(unittest.TestCase):
@@ -66,89 +47,38 @@ class SensorReadingTests(unittest.TestCase):
 
 
 class StateSnapshotTests(unittest.TestCase):
-    def test_serializes_expected_schema(self):
-        state = StateSnapshot(
-            instance="abc",
-            generation=3,
-            pose=Pose.LAPTOP,
-            hardware=False,
-            hardware_status=HardwareStatus.ABSENT,
-            manual=Mode.AUTO,
-            target=Target("laptop", False, 0, False),
-            applied=Target("laptop", False, 0, False),
-            backend=BackendState.READY,
-            session_connected=True,
-            sensor_source="iio",
-        )
-        data = state.to_dict()
-        self.assertEqual(data["version"], STATE_VERSION)
-        self.assertEqual(data["pose"], "laptop")
-        self.assertEqual(data["manual"], "auto")
-        self.assertTrue(data["tent_enabled"])
-        self.assertTrue(data["tent_prompt"])
-        self.assertFalse(data["stand_prompt"])
-        self.assertEqual(data["target"]["mode"], "laptop")
-        self.assertEqual(data["applied"]["rotation"], 0)
-        self.assertEqual(data["sensor_source"], "iio")
-        self.assertFalse(data["sensor_calibrated"])
-        self.assertEqual(data["support_tier"], "compatible")
-        self.assertIsNone(data["error_code"])
-        self.assertIsNone(data["pending_prompt"])
-
-    def test_json_round_trip(self):
-        state = StateSnapshot(
-            instance="x",
-            generation=5,
+    def test_snapshot_round_trip_preserves_distinct_target_and_applied(self):
+        active = StateSnapshot(
+            instance="x", generation=5, pose=Pose.TENT,
             target=Target("tent", True, 180, True),
-            support_tier="validated",
-            tent_enabled=False,
-            stand_prompt=True,
-            posture_pending=True,
-            sensor_calibrated=True,
-            pending_notification=8,
-            pending_prompt="stand",
+            applied=Target("laptop", False, 0, False),
+            session_connected=True, sensor_source="iio", support_tier="validated",
+            tent_enabled=False, stand_prompt=True, posture_pending=True,
+            sensor_calibrated=True, pending_notification=8, pending_prompt="stand",
         )
-        text = dumps_state(state)
-        self.assertNotIn(" ", text)  # compact encoding for D-Bus
-        parsed = parse_snapshot(text)
-        self.assertEqual(parsed.instance, "x")
-        self.assertEqual(parsed.generation, 5)
-        self.assertEqual(parsed.target, state.target)
-        self.assertEqual(parsed.support_tier, "validated")
-        self.assertFalse(parsed.tent_enabled)
-        self.assertTrue(parsed.stand_prompt)
-        self.assertTrue(parsed.posture_pending)
-        self.assertTrue(parsed.sensor_calibrated)
-        self.assertEqual(parsed.pending_notification, 8)
-        self.assertEqual(parsed.pending_prompt, "stand")
-        self.assertIsNone(parsed.applied)
+        for state in (StateSnapshot(), active):
+            with self.subTest(instance=state.instance):
+                text = dumps_state(state)
+                self.assertEqual(json.loads(text)["version"], 2)
+                self.assertEqual(parse_snapshot(text), state)
+                self.assertEqual(parse_snapshot_data(state.to_dict()), state)
 
-    def test_legacy_state_defaults_to_no_posture_wait(self):
-        state = StateSnapshot().to_dict()
-        state.pop("posture_pending")
-        self.assertFalse(parse_snapshot(json.dumps(state)).posture_pending)
-
-    def test_parsed_state_object_uses_the_same_strict_decoder(self):
-        document = StateSnapshot(instance="parsed", generation=7,
-                                 target=Target("tent", True, 180, True)).to_dict()
-        parsed = parse_snapshot_data(document)
-        self.assertEqual(parsed.instance, "parsed")
-        self.assertEqual(parsed.generation, 7)
-        with self.assertRaises(ValueError):
-            parse_snapshot_data(dict(document, version=STATE_VERSION + 1))
-
-    def test_version_mismatch_rejected(self):
-        with self.assertRaises(ValueError):
-            loads_state(json.dumps({"version": 99}))
-        with self.assertRaises(ValueError):
-            loads_state("[]")
-
-    def test_legacy_unsupported_state_without_tier_remains_unsupported(self):
+    def test_legacy_snapshot_without_new_fields_stays_unsupported(self):
         legacy = StateSnapshot(instance="old", supported=False).to_dict()
+        legacy.pop("posture_pending")
         legacy.pop("support_tier")
-        parsed = parse_snapshot(json.dumps(legacy))
+        parsed = parse_snapshot_data(legacy)
+        self.assertFalse(parsed.posture_pending)
         self.assertFalse(parsed.supported)
         self.assertEqual(parsed.support_tier, "unsupported")
+
+    def test_invalid_envelope_is_rejected(self):
+        for document in ([], {"version": STATE_VERSION + 1}):
+            with self.subTest(document=document):
+                with self.assertRaises(ValueError):
+                    loads_state(json.dumps(document))
+                with self.assertRaises(ValueError):
+                    parse_snapshot_data(document)
 
     def test_parser_rejects_wrong_wire_types_instead_of_coercing(self):
         base = StateSnapshot(instance="x", target=Target("tent", True, 180, True)).to_dict()

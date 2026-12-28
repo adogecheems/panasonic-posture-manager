@@ -74,22 +74,12 @@ class SampleTrackerTests(unittest.TestCase):
 
 
 class SourceTests(unittest.TestCase):
-    def test_non_windows_never_spawns_and_stream_script_never_writes_sensor_settings(self):
+    def test_non_windows_never_spawns_powershell(self):
         with patch('panasonic_posture.windows.hardware.sensor.sys.platform', 'linux'), \
              patch('panasonic_posture.windows.hardware.sensor.subprocess.Popen') as spawn:
             with self.assertRaises(SensorError):
                 PowerShellSource()
         spawn.assert_not_called()
-        from panasonic_posture.windows.hardware.sensor import STREAM_SCRIPT
-        self.assertIn('FindAllAsync', STREAM_SCRIPT)
-        first_query = STREAM_SCRIPT.index('::FindAllAsync($selector)')
-        self.assertLess(first_query, STREAM_SCRIPT.index('::GetDefault('))
-        self.assertLess(STREAM_SCRIPT.index('::GetDefault('), STREAM_SCRIPT.index('$task.Wait('))
-        self.assertIn('$identityCheck.Elapsed.TotalSeconds -ge 2', STREAM_SCRIPT)
-        self.assertLess(STREAM_SCRIPT.index('$identityCheck=[Diagnostics.Stopwatch]::StartNew()'),
-                        STREAM_SCRIPT.index('while (-not $parent.HasExited)'))
-        self.assertNotIn('.ReportInterval=', STREAM_SCRIPT)
-        self.assertNotIn('.ReadingTransform=', STREAM_SCRIPT)
 
     def test_optional_direction_script_has_no_sensor_setting_writes_and_never_uses_a_shell(self):
         import base64

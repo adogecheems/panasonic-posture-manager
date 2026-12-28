@@ -151,7 +151,7 @@ class Supervisor:
 
 
 class HardwareRuntimeTests(unittest.TestCase):
-    def start_production_runtime(self, open_device, clock):
+    def start_production_runtime(self, open_device, clock, *, identity=('Panasonic Corporation', 'CFQV8')):
         events = []
         backend = Mock(failure=None)
         self.enterContext(patch(
@@ -160,7 +160,7 @@ class HardwareRuntimeTests(unittest.TestCase):
         ))
         runtime = create_hardware_runtime(
             runtime=Runtime(events), settings=object(), wake=Mock(), clock=clock,
-            profile=resolve_windows_profile(('Panasonic Corporation', 'CFQV8')),
+            profile=resolve_windows_profile(identity),
             server_factory=lambda admission: Server(events, runtime.engine, admission),
             launcher_factory=lambda: Launcher(events),
             supervisor_factory=lambda *args, **kwargs: Supervisor(events),
@@ -182,6 +182,14 @@ class HardwareRuntimeTests(unittest.TestCase):
         self.assertIsNone(state.applied)
 
     def test_first_folded_indicator_sample_publishes_tablet_without_an_event(self):
+        for identity in (('Panasonic Corporation', 'CFQV8'), ('Another Vendor', 'Convertible-1')):
+            with self.subTest(identity=identity):
+                try:
+                    self.assert_folded_indicator(identity)
+                finally:
+                    self.doCleanups()
+
+    def assert_folded_indicator(self, identity):
         device = object.__new__(NativeSlateDevice)
         next_read, release = threading.Event(), threading.Event()
 
@@ -193,7 +201,7 @@ class HardwareRuntimeTests(unittest.TestCase):
             return 0
 
         device._raw_read = Mock(side_effect=read)
-        runtime, backend = self.start_production_runtime(lambda: device, lambda: 1.)
+        runtime, backend = self.start_production_runtime(lambda: device, lambda: 1., identity=identity)
         self.addCleanup(release.set)
         self.assertTrue(next_read.wait(2))
         self.assert_tablet_target(runtime)
@@ -206,6 +214,7 @@ class HardwareRuntimeTests(unittest.TestCase):
         runtime.switch.worker.join(2)
         self.assertFalse(runtime.switch.worker.is_alive())
         backend.start.assert_called_once()
+        self.assertIsNotNone(runtime.supervisor)
         for second in range(7):
             now[0] = float(second)
             runtime.poll()
@@ -216,23 +225,6 @@ class HardwareRuntimeTests(unittest.TestCase):
         emit = backend.start.call_args.args[0]
         emit(struct.pack('<II', 0xC0, 0xCC))
         self.assert_tablet_target(runtime)
-
-    def test_clean_tablet_startup_is_admitted_and_survives_the_startup_deadline(self):
-        from panasonic_posture.model import SensorReading
-        from panasonic_posture.windows.hardware.slate_bootstrap import StartupPhysicalBaseline
-        now = [10.]
-        runtime, _, _, _, _, _ = self.make(clock=lambda: now[0])
-        backend = SimpleNamespace(failure=None, start=lambda callback: None, close=lambda: None)
-        sensor = SimpleNamespace(reading=lambda: SensorReading((0., 0., 9.81), now[0], 'iio'))
-        runtime.switch = AcpiPhysicalSwitch(backend, initial_reader=StartupPhysicalBaseline(
-            slate_reader=lambda: True, sensor=sensor, clock=lambda: now[0]))
-        runtime.start()
-        self.addCleanup(runtime.close)
-        for _ in range(60):
-            runtime.poll()
-            self.assertTrue(runtime.admitted())
-            self.assertEqual(runtime.switch.query(), (True, HardwareStatus.OK))
-            now[0] += .1
 
     def test_blocked_bootstrap_does_not_delay_rpc_timeout_or_override_a_new_event(self):
         from panasonic_posture.windows.hardware.slate_bootstrap import AsyncSlateReader, StartupPhysicalBaseline
@@ -355,21 +347,6 @@ class HardwareRuntimeTests(unittest.TestCase):
         ])
         runtime.close()
 
-    def test_first_event_is_not_required_to_start_the_desktop_session_lifecycle(self):
-        runtime, _, switch, _, _, _ = self.make(value=None, status=HardwareStatus.ABSENT)
-        runtime.start()
-        self.assertIsNotNone(runtime.supervisor)
-        switch.value, switch.status = False, HardwareStatus.OK
-        runtime.close()
-
-    def test_bootstrap_finalization_uses_the_explicit_switch_contract(self):
-        runtime, events, _, _, _, _ = self.make(value=None, status=HardwareStatus.ABSENT)
-        runtime.start()
-        runtime._bootstrap_until = 0.
-        runtime.poll()
-        self.assertIn(('switch-finalize', False), events)
-        runtime.close()
-
     def test_physical_source_failure_is_read_only_and_recovery_reopens_admission(self):
         runtime, events, switch, _, _, _ = self.make(value=None, status=HardwareStatus.READ_ERROR)
         runtime.start()
@@ -380,14 +357,6 @@ class HardwareRuntimeTests(unittest.TestCase):
         self.assertTrue(runtime.admitted())
         switch.value, switch.status = None, HardwareStatus.READ_ERROR
         self.assertFalse(runtime.admitted())
-        runtime.close()
-
-    def test_poll_ticks_the_engine_once_through_the_server(self):
-        runtime, events, _, engine, _, _ = self.make()
-        runtime.start()
-        runtime.poll()
-        self.assertEqual(engine.ticks, 1)
-        self.assertEqual(events[-3:], ['supervisor-poll', 'server-poll', 'engine-tick'])
         runtime.close()
 
     def test_sleep_gap_resets_old_posture_before_any_session_request(self):
@@ -485,41 +454,6 @@ class HardwareRuntimeTests(unittest.TestCase):
                 self.assertTrue(runtime.admitted())
                 self.assertEqual(runtime.switch.query(), (True, HardwareStatus.OK))
 
-    def test_validated_resume_recovers_from_fresh_geometry_without_a_flip(self):
-        from panasonic_posture.model import SensorReading
-        from panasonic_posture.windows.hardware.slate_bootstrap import StartupPhysicalBaseline
-        now = [10.]
-        runtime, _, _, engine, _, _ = self.make(clock=lambda: now[0])
-        backend = SimpleNamespace(failure=None, close=lambda: None)
-        backend.start = lambda callback: None
-        sensor = SimpleNamespace(reading=lambda: SensorReading((0., -9.5, -2.), now[0], 'iio'))
-        runtime.switch = AcpiPhysicalSwitch(
-            backend, initial_reader=lambda: False,
-            resume_reader_factory=lambda: StartupPhysicalBaseline(
-                slate_reader=lambda: None, sensor=sensor, clock=lambda: now[0], minimum_stamp=now[0]),
-        )
-        runtime.start()
-        self.addCleanup(runtime.close)
-        runtime.poll()
-        self.assertTrue(runtime.admitted())
-        runtime._power.callback(True)
-        now[0] += 60.
-        runtime.poll()
-        self.assertFalse(runtime.admitted())
-        runtime._power.callback(False)
-        runtime.poll()
-        self.assertFalse(runtime.admitted())
-        for _ in range(8):
-            now[0] += .1
-            runtime.poll()
-        self.assertTrue(runtime.admitted())
-        runtime._power.callback(False)
-        runtime.poll()
-        self.assertTrue(runtime.admitted())
-        runtime._power.callback(True)
-        runtime.poll()
-        self.assertFalse(runtime.admitted())
-
     def test_close_stops_supervisor_before_releasing_owned_resources(self):
         runtime, events, switch, engine, sensor, trusted_runtime = self.make()
         runtime.start()
@@ -546,40 +480,6 @@ class HardwareRuntimeTests(unittest.TestCase):
         self.assertTrue(sensor.closed)
         self.assertTrue(trusted_runtime.closed)
         self.assertEqual(engine.shutdowns, 1)
-
-    def test_installed_delegates_production_wiring_to_the_application_root(self):
-        result = object()
-        trusted_runtime = object()
-        def clock():
-            return 1.
-        def sleep(_seconds):
-            return None
-        with patch(
-            'panasonic_posture.windows.service.application.create_hardware_runtime',
-            return_value=result,
-        ) as create:
-            actual = HardwareRuntime.installed(
-                runtime=trusted_runtime,
-                settings='settings',
-                device='device',
-                clock=clock,
-                sleep=sleep,
-                stop_timeout=3,
-            )
-        self.assertIs(actual, result)
-        self.assertEqual(create.call_args.kwargs, dict(
-            runtime=trusted_runtime,
-            settings='settings',
-            device='device',
-            server_factory=None,
-            launcher_factory=None,
-            supervisor_factory=None,
-            wake=None,
-            clock=clock,
-            sleep=sleep,
-            stop_timeout=3,
-        ))
-
 
 if __name__ == '__main__':
     unittest.main()

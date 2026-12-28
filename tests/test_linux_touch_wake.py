@@ -1,6 +1,5 @@
 """Touch wake uses fake devices, clocks and buses; it never touches the host."""
 
-import io
 import json
 import unittest
 from types import SimpleNamespace
@@ -17,7 +16,7 @@ from tests import test_engine as engine_fixtures
 from tests import test_linux_access as access_fixtures
 from panasonic_posture.model import StateSnapshot, dumps_state
 from panasonic_posture.linux.contracts.state_codec import parse_state_snapshot
-from panasonic_posture.linux.service.actuator import Actuator
+from tests.test_linux_actuator import RelayPipeTestCase
 from panasonic_posture.service.ports import SessionOwner, TouchActivity
 from panasonic_posture.session.runtime import SessionRuntime
 from panasonic_posture.linux.session.client import SystemClient
@@ -47,76 +46,50 @@ class TouchWireTests(unittest.TestCase):
         self.assertEqual(call.call_args.args[1].unpack(), (7, 9))
 
 
-class TouchActuatorTests(unittest.TestCase):
-    def make_actuator(self):
-        self.clock = session_fixtures.Ticker(10.0)
-        actuator = Actuator(monotonic=self.clock)
-        actuator._request = 1
-        actuator.process = SimpleNamespace(stdin=io.BytesIO(), poll=lambda: None)
-        self.addCleanup(lambda: setattr(actuator, "process", None))
-        return actuator
-
-    def report(self, actuator, serial=1, request=1):
-        actuator._accept_report(json.dumps(dict(
-            protocol=4, kind="applied", request=request, tablet=True,
-            input_disabled=True, hardware=False, physical=False,
-            touch_serial=serial,
-        )).encode(), self.clock())
-
-    def test_touch_receipt_is_fresh_consumed_once_and_does_not_renew_lease(self):
-        actuator = self.make_actuator()
-        self.report(actuator)
+class TouchActuatorTests(RelayPipeTestCase):
+    def test_only_fresh_contact_wakes_once_and_older_serials_do_not_refresh_it(self):
+        actuator = self.connect()
+        actuator.keep(0)
+        self.report(touch_serial=2)
+        actuator.keep(0)
         event = actuator.touch_activity
         self.assertIsNotNone(event)
-        actuator.request_wake(event.serial)
-        actuator._heartbeat(self.clock())
-        sent = actuator.process.stdin.getvalue()
-        self.assertIn(b"w\n", sent)
-        actuator.request_wake(event.serial)
-        actuator._heartbeat(self.clock())
-        self.assertEqual(actuator.process.stdin.getvalue(), sent)
-        self.report(actuator)
-        self.assertEqual(actuator.touch_activity, event)
+        for serial in (2, 1):
+            self.report(touch_serial=serial)
+            actuator.request_wake(event.serial)
+            actuator.keep(0.1)
+            self.assertEqual(actuator.touch_activity, event)
+            self.assertEqual(self.commands.getvalue(), b"1\nw\n")
 
     def test_stale_command_invalid_serial_and_old_touch_cannot_wake(self):
-        for changes in (dict(request=0), dict(serial=True), dict(serial=-1)):
-            actuator = self.make_actuator()
-            self.report(actuator, **changes)
-            self.assertIsNone(actuator.touch_activity)
-        actuator = self.make_actuator()
-        self.report(actuator)
-        self.clock.advance(3)
+        actuator = self.connect()
+        actuator.keep(0)
+        for changes in (dict(request=0, touch_serial=1), dict(touch_serial=True), dict(touch_serial=-1)):
+            with self.subTest(report=changes):
+                self.report(**changes)
+                actuator.keep(0)
+                self.assertIsNone(actuator.touch_activity)
+        self.report(touch_serial=1)
+        actuator.keep(0)
         actuator.request_wake(actuator.touch_activity.serial)
-        actuator._heartbeat(self.clock())
-        self.assertNotIn(b"w", actuator.process.stdin.getvalue())
+        self.report(touch_serial=1)
+        actuator.keep(3)
+        self.assertNotIn(b"w", self.commands.getvalue())
 
     def test_touch_only_relay_never_recovers_switch_or_accepts_grabs(self):
-        runner = mock.Mock()
-        actuator = Actuator(touch_only=True, runner=runner)
+        actuator = self.connect(touch_only=True, exit_code=-9)
         self.assertEqual(actuator.command()[1:], ["--touch-only"])
-        actuator._request = 1
-        actuator.process = mock.Mock(stdin=io.BytesIO())
-        actuator.process.wait.return_value = -9
-        self.clock = session_fixtures.Ticker(10.0)
-        self.report(actuator)
+        actuator.keep(0)
+        self.report(touch_serial=1)
+        actuator.keep(0)
         self.assertIsNone(actuator.touch_activity)
-        actuator._accept_report(json.dumps(dict(
-            protocol=4, kind="applied", request=1, tablet=False,
-            input_disabled=False, hardware=False, physical=False, touch_serial=1,
-        )).encode(), self.clock())
+        self.report(tablet=False, input_disabled=False, touch_serial=1)
+        actuator.keep(0)
         actuator.request_wake(actuator.touch_activity.serial)
-        actuator._heartbeat(self.clock())
-        self.assertIn(b"w\n", actuator.process.stdin.getvalue())
+        actuator.keep(0)
+        self.assertIn(b"w\n", self.commands.getvalue())
         actuator.release()
-        runner.assert_not_called()
-
-    def test_out_of_order_receipts_do_not_refresh_contact(self):
-        actuator = self.make_actuator()
-        self.report(actuator, serial=2)
-        event = actuator.touch_activity
-        self.clock.advance(1)
-        self.report(actuator, serial=1)
-        self.assertEqual(actuator.touch_activity, event)
+        self.runner.assert_not_called()
 
 
 class TouchEngineTests(engine_fixtures.EngineTestCase):

@@ -5,6 +5,7 @@ import sys
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 
@@ -19,12 +20,14 @@ class PlatformBoundaryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
-def exercise_platform_boundaries():
+def exercise_platform_boundaries(root):
     import time
 
     class BlockPlatformImports:
         def find_spec(self, name, path=None, target=None):
-            if name == "gi" or name.startswith(("panasonic_posture.linux", "panasonic_posture.windows")):
+            if name == "gi" or name.startswith((
+                "PyQt", "PySide", "panasonic_posture.linux", "panasonic_posture.windows",
+            )):
                 raise AssertionError(f"Unexpected platform import: {name}")
 
     sys.meta_path.insert(0, BlockPlatformImports())
@@ -37,9 +40,8 @@ def exercise_platform_boundaries():
     from panasonic_posture.service.engine import Engine
     from panasonic_posture.session.runtime import SessionRuntime
     from panasonic_posture.session.transaction import DisplayState, SoftwareDisplay
-    from panasonic_posture.mounting import apply_mount
-    from panasonic_posture.service.settings_schema import encode_settings, parse_settings
-    from panasonic_posture.service.ports import Settings
+    from panasonic_posture.session.journal_store import Journal
+    from panasonic_posture.frontend import actions, ports, state  # noqa: F401
     from panasonic_posture.tasks import InlineExecutor
     from panasonic_posture.service.ports import SessionOwner, TouchActivity
 
@@ -70,24 +72,12 @@ def exercise_platform_boundaries():
         def retry(self):
             self.release()
 
-    class MemoryJournal:
-        document = None
-
-        def load(self):
-            return self.document
-
-        def save(self, document):
-            self.document = document.copy()
-
-        def clear(self):
-            self.document = None
-
     class Display(SoftwareDisplay):
         backend_name = "test"
 
         def __init__(self):
             self.current = DisplayState(("panel",), 0, False, True)
-            super().__init__(journal=MemoryJournal())
+            super().__init__(journal=Journal(root / "display.json"))
 
         def _read_state(self):
             return self.current
@@ -97,9 +87,6 @@ def exercise_platform_boundaries():
 
         def _write_lock(self, state, locked):
             self.current = replace(self.current, lock=locked)
-
-    assert apply_mount((0, 0, -9.81), None) == (0, 0, -9.81)
-    assert parse_settings(encode_settings(Settings())) == Settings()
 
     now = 100.0
     hardware = False
@@ -120,12 +107,13 @@ def exercise_platform_boundaries():
         executor=InlineExecutor(),
     )
     display = Display()
+    owner = SessionOwner("test", "user/session")
     session = SessionRuntime(
         SimpleNamespace(
             get_state=lambda: engine.state,
-            session_update=lambda *args: engine.session_update(*args, owner=SessionOwner("test", "user/session")),
+            session_update=lambda *args: engine.session_update(*args, owner=owner),
             wake_screen=lambda generation, serial: engine.session_wake(
-                generation, serial, SessionOwner("test", "user/session")),
+                generation, serial, owner),
         ),
         display,
         None,
@@ -178,4 +166,5 @@ def exercise_platform_boundaries():
 
 
 if __name__ == "__main__":
-    exercise_platform_boundaries()
+    with TemporaryDirectory() as root:
+        exercise_platform_boundaries(Path(root))

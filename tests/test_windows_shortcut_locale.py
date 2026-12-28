@@ -33,24 +33,12 @@ class ShortcutLocaleTests(unittest.TestCase):
         self.assertEqual(localize_start_menu(self.program_data, 0x1004), expected)
         self.assertEqual(expected.read_bytes(), b'shortcut')
 
-    def test_english_ui_restores_the_base_names(self):
-        chinese = self.programs / '松下二合一平板电脑姿态管理工具.lnk'
-        self.shortcut.rename(chinese)
-        self.assertEqual(localize_start_menu(self.program_data, 0x0409), self.shortcut)
-        self.assertTrue(self.shortcut.is_file())
-        self.assertFalse(chinese.exists())
-        self.assertFalse((self.programs / SOURCE_FOLDER).exists())
-
-    def test_traditional_chinese_uses_english_installer_names(self):
-        chinese = self.programs / '松下二合一平板电脑姿态管理工具.lnk'
-        for language_id in (0x0404, 0x0C04, 0x1404):
+    def test_english_and_traditional_chinese_restore_the_base_name(self):
+        for language_id in (0x0409, 0x0404, 0x0C04, 0x1404):
             with self.subTest(language_id=language_id):
-                self.shortcut.rename(chinese)
-                self.assertEqual(
-                    localize_start_menu(self.program_data, language_id),
-                    self.shortcut,
-                )
-                self.assertTrue(self.shortcut.is_file())
+                chinese = self.shortcut.rename(self.programs / '松下二合一平板电脑姿态管理工具.lnk')
+                self.assertEqual(localize_start_menu(self.program_data, language_id), self.shortcut)
+                self.assertEqual(self.shortcut.read_bytes(), b'shortcut')
                 self.assertFalse(chinese.exists())
 
     def test_removal_only_deletes_known_root_links_and_empty_folders(self):
@@ -110,6 +98,20 @@ class ShortcutLocaleTests(unittest.TestCase):
         for value in (-1, 0x10000, True, '2052'):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 localize_start_menu(self.program_data, value)
+
+
+class WindowsLanguageTests(unittest.TestCase):
+    def test_language_ids_distinguish_simplified_and_traditional_chinese(self):
+        from panasonic_posture.windows.app.localization import windows_catalog_language
+
+        for language, ids in (
+            ("ja", (0x0011, 0x0411)),
+            ("zh_CN", (0x0004, 0x0804, 0x1004)),
+            ("en", (0x0404, 0x0C04, 0x1404, 0x0409)),
+        ):
+            for language_id in ids:
+                with self.subTest(language_id=language_id):
+                    self.assertEqual(windows_catalog_language(language_id), language)
 
 
 if __name__ == '__main__':

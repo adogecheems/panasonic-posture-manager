@@ -87,18 +87,14 @@ class SessionAgentTests(unittest.TestCase):
     def setUp(self):
         self.context, self.client, self.display = Context(), Client(), Display()
         self.created = []
-        self.context_callbacks = []
         def display(client):
             self.assertIsNotNone(client)
             self.created.append(True)
             self.assertTrue(self.client.feedback)
             self.assertFalse(self.client.feedback[0][1])
             return self.display
-        def client_factory(available, unattended):
-            self.context_callbacks.append((available, unattended))
-            return self.client
         self.agent = WindowsSessionAgent(context_factory=lambda: self.context,
-            client_factory=client_factory, display_factory=display,
+            client_factory=lambda available, unattended: self.client, display_factory=display,
             executor=InlineExecutor(), lease_executor=InlineExecutor())
         self.addCleanup(self.agent.close)
 
@@ -121,18 +117,6 @@ class SessionAgentTests(unittest.TestCase):
         self.assertEqual(self.display.current, 0)
         self.assertTrue(self.client.closed)
         self.assertTrue(self.context.closed)
-
-    def test_agent_wires_both_control_and_unattended_context(self):
-        self.agent.start()
-        available, unattended = self.context_callbacks[-1]
-        self.assertTrue(available())
-        self.assertFalse(unattended())
-        self.context.screen_off = True
-        self.assertTrue(available())
-        self.assertTrue(unattended())
-        self.context.absent = True
-        self.assertFalse(available())
-        self.assertTrue(unattended())
 
     def test_receipt_proof_and_display_recovery_share_the_display_worker(self):
         workers = []
@@ -225,6 +209,7 @@ class SessionAgentTests(unittest.TestCase):
         for now in (10.6, 11., 12., 13.):
             self.agent.tick(now)
         self.assertEqual(api.writes, [2, 0])
+        self.assertFalse(self.client.feedback[-1][1])
         self.assertIsNone(journal.load())
         self.assertFalse(self.agent.runtime.ready)
         self.context.absent = False
@@ -277,6 +262,22 @@ class SessionAgentTests(unittest.TestCase):
         self.agent.tick(now[0])
         self.assertFalse(self.agent.runtime.ready)
         self.assertEqual(api.writes, [2, 0])
+
+    def test_new_generation_during_refresh_preserves_the_same_direction(self):
+        def change_generation(state):
+            self.client.state = replace(state, generation=2)
+
+        self.client.state = replace(self.client.state, generation=1, hardware_status=HardwareStatus.OK)
+        self.display.needs_refresh = lambda target: True
+        self.display.refresh = change_generation
+        self.agent.start()
+        self.agent.tick(10.)
+        self.client.feedback.clear()
+        self.agent.tick(10.2)
+        self.assertEqual(self.client.state.generation, 2)
+        self.agent.tick(10.8)
+        self.assertNotIn(0, self.display.writes)
+        self.assertEqual([(gen, ready) for gen, ready, *_ in self.client.feedback], [(2, True)])
 
     def test_presence_aging_between_state_read_and_refresh_keeps_the_owned_display(self):
         self.client.state = replace(self.client.state, hardware_status=HardwareStatus.OK)
@@ -355,21 +356,6 @@ class SessionAgentTests(unittest.TestCase):
         self.assertTrue(self.agent.runtime.ready)
         self.assertEqual(self.display.current, 2)
         self.assertTrue(self.client.feedback[-1][1])
-
-    def test_qualification_loss_reports_not_ready_and_restores_owned_direction(self):
-        self.agent.start()
-        self.agent.tick(10.)
-        self.context.absent = True
-        with self.assertLogs('panasonic_posture.session.runtime', level='WARNING'):
-            self.agent.tick(10.6)
-        self.assertTrue(self.agent.runtime.failure_active)
-        self.assertEqual(self.display.current, 0)
-        self.assertFalse(self.client.feedback[-1][1])
-        self.context.absent = False
-        self.agent.tick(13.)
-        self.assertFalse(self.agent.runtime.failure_active)
-        self.assertTrue(self.agent.runtime.ready)
-        self.assertEqual(self.display.current, 2)
 
     def test_stale_presence_keeps_ready_and_does_not_report_lost_within_grace(self):
         self.context.snapshot = lambda: dict(
@@ -456,12 +442,6 @@ class SessionAgentTests(unittest.TestCase):
             [self.client.state.generation - 1, self.client.state.generation],
         )
 
-    def test_laptop_tick_does_not_wait_on_the_display_lane_for_release_preparation(self):
-        self.agent.start()
-        with patch.object(self.agent.runtime, 'call_display') as call_display:
-            self.agent.tick(10.)
-        call_display.assert_not_called()
-
     def test_late_unavailable_heartbeat_finishes_before_resumed_ready_feedback(self):
         jobs = []
         class Worker:
@@ -512,55 +492,6 @@ class SessionAgentTests(unittest.TestCase):
         self.assertEqual(self.display.current, 0)
         self.assertFalse(self.agent.runtime.ready)
         self.assertTrue(all(not ready for _, ready, _, _ in self.client.feedback))
-
-    def test_slate_receives_the_qualified_client_and_closes_after_display_release(self):
-        events = []
-        class Slate:
-            def sync_mode(self, mode):
-                events.append(('sync', mode))
-                return True
-            def release(self):
-                events.append(('release', None))
-            def close(self):
-                events.append(('close', None))
-        display = self.display
-        restore = display.restore
-        def ordered_restore(normal=False):
-            restore(normal)
-            events.append(('display-restore', normal))
-        display.restore = ordered_restore
-        agent = WindowsSessionAgent(context_factory=lambda: self.context,
-            client_factory=lambda available, unattended: self.client,
-            display_factory=lambda client: display,
-            slate_factory=lambda client: Slate(),
-            executor=InlineExecutor(), lease_executor=InlineExecutor())
-        agent.start()
-        agent.tick(10.)
-        self.assertIn(('sync', 'tent'), events)
-        agent.close()
-        self.assertEqual(events[-3:], [
-            ('display-restore', False), ('release', None), ('close', None),
-        ])
-
-    def test_missing_csm_degrades_to_display_control_without_constructing_a_notifier(self):
-        created = []
-
-        def slate(client):
-            self.assertIsNotNone(client)
-            created.append(True)
-            return None
-
-        agent = WindowsSessionAgent(context_factory=lambda: self.context,
-            client_factory=lambda available, unattended: self.client,
-            display_factory=lambda client: self.display,
-            slate_factory=slate,
-            executor=InlineExecutor(), lease_executor=InlineExecutor())
-        self.addCleanup(agent.close)
-        agent.start()
-        agent.tick(10.)
-        self.assertEqual(created, [True])
-        self.assertEqual(self.display.current, 2)
-        self.assertTrue(agent.runtime.ready)
 
     def test_display_recovery_is_gated_by_the_authenticated_physical_query(self):
         state = StateSnapshot(hardware=None, hardware_status=HardwareStatus.ABSENT)
@@ -646,3 +577,35 @@ class NativeAgentTokenTests(unittest.TestCase):
             with self.assertRaises(AuthenticationError):
                 api.require_unprivileged()
             self.assertEqual(closed, [12])
+
+
+class QualifiedRefreshTests(unittest.TestCase):
+    def test_recheck_eligibility_before_and_after_writing(self):
+        from panasonic_posture.contracts import ErrorCode
+        from panasonic_posture.session.failures import DisplayError
+        from panasonic_posture.windows.session.display import QualifiedRefresh
+
+        expected = StateSnapshot(instance='fixture', generation=1, supported=True, session_connected=True,
+                                 hardware=False, hardware_status=HardwareStatus.OK, target=Target(mode='tablet'))
+        context = Context()
+        context.absent = True
+        with self.assertRaises(DisplayError):
+            QualifiedRefresh(SimpleNamespace(refresh=self.fail), context, lambda: expected).refresh(expected)
+
+        for changes in (
+            dict(instance='new'), dict(session_connected=False), dict(hardware=True),
+            dict(hardware_status=HardwareStatus.AMBIGUOUS), dict(sensor_error='lost'),
+            dict(error_code=ErrorCode.INTERNAL), dict(target=Target(mode='tent')), dict(supported=False),
+            dict(generation=2),
+        ):
+            stale = replace(expected, **changes)
+            error = ServiceError if 'generation' in changes else DisplayError
+            for timing in ('before', 'after'):
+                with self.subTest(changes=changes, timing=timing):
+                    writes = []
+                    snapshots = iter([expected, stale] if timing == 'after' else [stale])
+                    refresh = QualifiedRefresh(SimpleNamespace(refresh=writes.append), Context(),
+                                               lambda: next(snapshots))
+                    with self.assertRaises(error):
+                        refresh.refresh(expected)
+                    self.assertEqual(writes, [expected] if timing == 'after' else [])

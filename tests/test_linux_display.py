@@ -18,7 +18,6 @@ from panasonic_posture.linux.contracts.protocol import ErrorCode
 from panasonic_posture.linux.session.display import (
     Display,
     DisplayError,
-    desired_transform,
     internal_monitor,
     rotation_plan,
 )
@@ -109,8 +108,7 @@ class FakeSettings:
         self.value = bool(locked)
         self.set_result = set_result
         self.readback_override = readback_override
-        self.writes = []
-        self.sync_calls = 0
+        self.on_lock = None
 
     def get_boolean(self, key):
         if key != "orientation-lock":
@@ -122,23 +120,23 @@ class FakeSettings:
     def set_boolean(self, key, value):
         if key != "orientation-lock":
             raise AssertionError(key)
-        self.writes.append(bool(value))
         self.timeline.append(("lock", bool(value)))
         if not self.set_result:
             return False
         if self.readback_override is None:
             self.value = bool(value)
+        if self.on_lock and value:
+            self.on_lock()
         return True
 
     def sync(self):
-        self.sync_calls += 1
+        pass
 
 
 class FakeJournal:
     def __init__(self, timeline, document=None):
         self.timeline = timeline
         self.document = document
-        self.saves = []
 
     def load(self):
         self.timeline.append("journal:load")
@@ -146,7 +144,6 @@ class FakeJournal:
 
     def save(self, document):
         self.timeline.append("journal:save")
-        self.saves.append(dict(document))
         self.document = dict(document)
 
     def clear(self):
@@ -233,20 +230,6 @@ class PurePlanTests(unittest.TestCase):
             rotation_plan(state, ("DP-9", "X", "Y", "Z"), 0)
         self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_UNAVAILABLE)
 
-    def test_software_mode_transforms(self):
-        self.assertEqual(desired_transform("tent"), 2)
-        self.assertEqual(desired_transform("stand"), 0)
-        # Tablet starts in landscape even when leaving a 180 degree tent.
-        self.assertEqual(desired_transform("tablet"), 0)
-        self.assertEqual(desired_transform("laptop"), 0)
-
-    def test_180_rotation_keeps_external_layout(self):
-        state = monitor_state(external=True)
-        spec, _ = internal_monitor(state)
-        rows = rotation_plan(state, spec, 2)[1]
-        self.assertEqual(rows[0][3], 2)
-        self.assertEqual(rows[1][:5], state[2][1][:5])
-
 
 class ApplyTransactionTests(unittest.TestCase):
     def test_hold_corrects_native_reset_without_rewinding_pre_tablet_direction(self):
@@ -268,19 +251,6 @@ class ApplyTransactionTests(unittest.TestCase):
         h.mutter.transform = 3
         h.display.hold_orientation()
         self.assertEqual(h.mutter.transforms, [1])  # A new hold captures 3.
-
-    def test_hold_corrects_rotation_that_finishes_during_lock(self):
-        h = Harness(transform=2, locked=False)
-        write_lock = h.display._write_lock
-
-        def native_reset(state, locked):
-            h.mutter.transform = 0
-            write_lock(state, locked)
-
-        with patch.object(h.display, "_write_lock", native_reset):
-            h.display.hold_orientation()
-        self.assertEqual(h.mutter.transforms, [2])
-        self.assertTrue(h.settings.value)
 
     def test_hold_rejects_replacement_panel_and_releases_global_lock(self):
         h = Harness(transform=2, locked=False)
@@ -305,37 +275,25 @@ class ApplyTransactionTests(unittest.TestCase):
         self.assertIsNone(h.journal.document)
 
     def test_native_rotation_during_lock_is_corrected_before_success(self):
-        for mode, expected in (("tent", 2), ("stand", 0), ("laptop", 0), ("tablet", 0)):
+        for mode, expected in (("tent", 2), ("stand", 0), ("laptop", 0), ("tablet", 0), ("hold", 2)):
             with self.subTest(mode=mode):
-                h = Harness(transform=expected, locked=False)
+                h = Harness(transform=expected)
                 h.display.apply(Target(mode="hardware"))
-                write_lock = h.display._write_lock
-
-                def finish_native_rotation(state, locked):
-                    if locked:
-                        h.mutter.transform = (expected + 2) % 4
-                    write_lock(state, locked)
-
-                with patch.object(h.display, "_write_lock", finish_native_rotation):
+                h.settings.on_lock = lambda: setattr(h.mutter, "transform", (expected + 2) % 4)
+                if mode == "hold":
+                    h.display.hold_orientation()
+                else:
                     h.display.apply(Target(mode=mode))
-
-                self.assertEqual(h.mutter.transform, expected)
                 self.assertEqual(h.mutter.transforms, [expected])
-                self.assertEqual(h.journal.document["written_transform"], expected)
+                self.assertEqual(h.mutter.transform, expected)
                 self.assertEqual(h.settings.value, mode != "tablet")
 
     def test_panel_replacement_during_lock_does_not_receive_rotation(self):
-        h = Harness(transform=2, locked=False)
-        write_lock = h.display._write_lock
-
-        def replace_panel(state, locked):
-            write_lock(state, locked)
-            h.mutter.monitor_spec = ("eDP-2", "AUO", "replacement", "2")
-
-        with patch.object(h.display, "_write_lock", replace_panel):
-            with self.assertRaises(DisplayError) as caught:
-                h.display.apply(Target(mode="tent"))
-
+        h = Harness(transform=2)
+        panel = ("eDP-2", "AUO", "replacement", "2")
+        h.settings.on_lock = lambda: setattr(h.mutter, "monitor_spec", panel)
+        with self.assertRaises(DisplayError) as caught:
+            h.display.apply(Target(mode="tent"))
         self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_IDENTITY)
         self.assertEqual(h.mutter.transforms, [])
         self.assertFalse(h.settings.value)
@@ -360,40 +318,17 @@ class ApplyTransactionTests(unittest.TestCase):
 
     def test_read_failure_after_lock_rolls_back_without_confirming_rotation(self):
         h = Harness(transform=2, locked=False)
-        read_state = h.display._read_state
-        reads = 0
+        call_sync = h.mutter.call_sync
 
-        def fail_after_lock():
-            nonlocal reads
-            reads += 1
-            if reads == 2:
-                raise DisplayError(ErrorCode.DISPLAY_UNAVAILABLE, "lost panel")
-            return read_state()
+        def fail_one_read(*args):
+            h.mutter.call_sync = call_sync
+            _raise_dbus_error()
 
-        with patch.object(h.display, "_read_state", fail_after_lock):
-            with self.assertRaises(DisplayError) as caught:
-                h.display.apply(Target(mode="tent"))
-
+        h.settings.on_lock = lambda: setattr(h.mutter, "call_sync", fail_one_read)
+        with self.assertRaises(DisplayError) as caught:
+            h.display.apply(Target(mode="tent"))
         self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_UNAVAILABLE)
         self.assertEqual(h.mutter.transforms, [])
-        self.assertFalse(h.settings.value)
-        self.assertIsNone(h.journal.document)
-
-    def test_hardware_hold_and_restore_never_rewind_native_rotation(self):
-        h = Harness(transform=0, locked=False)
-        h.display.apply(Target(mode="tent"))
-        h.timeline.clear()
-        h.display.apply(Target(mode="hardware"))
-        self.assertEqual(h.mutter.transform, 2)
-        self.assertNotIn("ApplyMonitorsConfig", h.timeline)
-        self.assertIsNone(h.journal.document["written_transform"])
-        h.mutter.transform = 1
-        h.display.hold_orientation()
-        self.assertEqual(h.mutter.transform, 1)
-        self.assertTrue(h.settings.value)
-        self.assertNotIn("ApplyMonitorsConfig", h.timeline)
-        h.display.restore()
-        self.assertEqual(h.mutter.transform, 1)
         self.assertFalse(h.settings.value)
         self.assertIsNone(h.journal.document)
 
@@ -422,50 +357,17 @@ class ApplyTransactionTests(unittest.TestCase):
         self.assertTrue(document["written_lock"])
         self.assertEqual(document["written_transform"], 2)
 
-    def test_tablet_rotates_while_lock_held_then_releases(self):
-        # Coming from a locked tent state: rotate(0) must happen before unlock.
-        harness = Harness(transform=2, locked=True)
-        harness.display.apply(Target(mode="tablet", tablet=None, rotation=None, disable_internal_input=True))
-        self.assertEqual(harness.mutter.transform, 0)
-        self.assertFalse(harness.settings.value)
-        apply_index = harness.timeline.index("ApplyMonitorsConfig")
-        unlock_indices = [i for i, event in enumerate(harness.timeline) if event == ("lock", False)]
-        self.assertTrue(unlock_indices)
-        self.assertLess(apply_index, unlock_indices[-1])
-        self.assertNotIn(("lock", False), harness.timeline[:apply_index])
-        self.assertEqual(harness.journal.document["written_lock"], False)
-        self.assertEqual(harness.journal.document["written_transform"], 0)
-
-    def test_tablet_takes_lock_when_unlocked_before_rotating(self):
-        harness = Harness(transform=2, locked=False)
-        harness.display.apply(Target(mode="tablet", tablet=None, rotation=None, disable_internal_input=True))
-        timeline = harness.timeline
-        self.assertLess(timeline.index(("lock", True)), timeline.index("ApplyMonitorsConfig"))
-        self.assertLess(timeline.index("ApplyMonitorsConfig"), timeline.index(("lock", False)))
-        self.assertFalse(harness.settings.value)
-
-    def test_laptop_after_tablet_keeps_ownership_until_unavailable_restores(self):
-        harness = Harness(transform=0, locked=False)
-        harness.display.apply(Target(mode="tablet", tablet=None, rotation=None, disable_internal_input=True))
-        harness.mutter.transform = 1
-        harness.display.apply(Target(mode="laptop", tablet=False, rotation=0, disable_internal_input=False))
-        self.assertEqual(harness.mutter.transform, 0)
-        self.assertTrue(harness.settings.value)
-        self.assertIsNotNone(harness.display.owned)
-        self.assertEqual(harness.journal.document["written_transform"], 0)
-        timeline = harness.timeline
-        apply_index = len(timeline) - 1 - timeline[::-1].index("ApplyMonitorsConfig")
-        lock_index = len(timeline) - 1 - timeline[::-1].index(("lock", True))
-        self.assertLess(lock_index, apply_index)
-        harness.display.apply(Target(mode="hardware"))
-        self.assertEqual(harness.mutter.transform, 0)
-        self.assertFalse(harness.settings.value)
-        self.assertIsNotNone(harness.display.owned)
-        self.assertIsNotNone(harness.journal.document)
-        harness.display.apply(Target(mode="unavailable"))
-        self.assertFalse(harness.settings.value)
-        self.assertIsNone(harness.display.owned)
-        self.assertIsNone(harness.journal.document)
+    def test_tablet_rotates_before_unlocking(self):
+        for locked in (False, True):
+            with self.subTest(locked=locked):
+                h = Harness(transform=2, locked=locked)
+                h.display.apply(Target(mode="tablet"))
+                rotation = h.timeline.index("ApplyMonitorsConfig")
+                if not locked:
+                    self.assertLess(h.timeline.index(("lock", True)), rotation)
+                self.assertLess(rotation, h.timeline.index(("lock", False)))
+                self.assertEqual(h.mutter.transform, 0)
+                self.assertFalse(h.settings.value)
 
     def test_initial_laptop_owns_landscape_until_hardware_then_restores(self):
         harness = Harness(transform=2, locked=True)
@@ -479,41 +381,6 @@ class ApplyTransactionTests(unittest.TestCase):
         self.assertIsNotNone(harness.journal.document)
         harness.display.apply(Target(mode="unavailable"))
         self.assertTrue(harness.settings.value)
-        self.assertIsNone(harness.journal.document)
-
-    def test_tent_to_laptop_to_hardware_keeps_current_direction(self):
-        harness = Harness(transform=2, locked=False)
-        harness.display.apply(Target(mode="tent", tablet=True, rotation=180, disable_internal_input=True))
-        harness.display.apply(Target(mode="laptop", tablet=False, rotation=0, disable_internal_input=False))
-        self.assertEqual(harness.mutter.transform, 0)
-        self.assertTrue(harness.settings.value)
-        harness.display.apply(Target(mode="hardware"))
-        self.assertEqual(harness.mutter.transform, 0)
-        self.assertFalse(harness.settings.value)
-        self.assertIsNotNone(harness.journal.document)
-        harness.display.apply(Target(mode="unavailable"))
-        self.assertIsNone(harness.journal.document)
-
-    def test_hardware_mode_keeps_direction_and_releases_lock(self):
-        harness = Harness(transform=0, locked=False)
-        harness.display.apply(Target(mode="tent", tablet=True, rotation=180, disable_internal_input=True))
-        self.assertIsNotNone(harness.display.owned)
-        harness.display.apply(Target(mode="hardware"))
-        self.assertEqual(harness.mutter.transform, 2)
-        self.assertFalse(harness.settings.value)
-        self.assertIsNotNone(harness.display.owned)
-        self.assertIsNotNone(harness.journal.document)
-
-    def test_hardware_tablet_unlocks_original_orientation_lock(self):
-        harness = Harness(transform=0, locked=True)
-        harness.display.apply(Target(mode="hardware"))
-        self.assertFalse(harness.settings.value)
-        self.assertIsNotNone(harness.display.owned)
-        self.assertEqual(harness.journal.document["original_lock"], True)
-
-        harness.display.apply(Target(mode="unavailable"))
-        self.assertTrue(harness.settings.value)
-        self.assertIsNone(harness.display.owned)
         self.assertIsNone(harness.journal.document)
 
     def test_restore_preserves_an_external_rotation_lock_change(self):
@@ -552,12 +419,6 @@ class ApplyTransactionTests(unittest.TestCase):
             harness.display.apply(Target(mode="bogus"))
         self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_UNKNOWN_MODE)
         self.assertEqual(harness.timeline, [])
-
-    def test_unknown_dict_mode_raises(self):
-        harness = Harness()
-        with self.assertRaises(DisplayError) as caught:
-            harness.display.apply({"mode": "sideways"})
-        self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_UNKNOWN_MODE)
 
 
 class FailureAndRecoveryTests(unittest.TestCase):

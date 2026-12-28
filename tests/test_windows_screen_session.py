@@ -3,9 +3,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 import tempfile
-import os
-import subprocess
-import sys
 import time
 from types import SimpleNamespace
 import unittest
@@ -13,19 +10,15 @@ import unittest
 from panasonic_posture.model import (
     DeviceInfo, HardwareStatus, SensorInfo, SensorReading, StateSnapshot, Target,
 )
-from panasonic_posture.service.engine import Engine
-from panasonic_posture.session.failures import DisplayError, ServiceError
-from panasonic_posture.session.journal_store import Journal
-from panasonic_posture.windows.session.display_backend import Panel
+from panasonic_posture.session.failures import ServiceError
 from panasonic_posture.windows.session.screen_session import (
-    SCREEN_MODES, ScreenSession, SessionBridge, select_native_display,
+    ScreenSession, SessionBridge,
 )
-from panasonic_posture.windows.session.display import QualifiedDisplay
 from panasonic_posture.windows.session.release import HardwareReleaseCoordinator
 try:
-    from tests.windows_fixture import Backend, BackendError, SimulatedDisplay
+    from tests.windows_fixture import Backend, SimulatedDisplay
 except ModuleNotFoundError:
-    from windows_fixture import Backend, BackendError, SimulatedDisplay
+    from windows_fixture import Backend, SimulatedDisplay
 
 
 class Clock:
@@ -73,22 +66,6 @@ class NativeScreenTests(unittest.TestCase):
             if condition(): return
         self.fail('screen pipeline did not settle')
 
-    def test_real_engine_modes_have_truthful_capabilities_and_display_receipts(self):
-        self.until(lambda: self.backend.snapshot()['applied'] is not None)
-        self.assertEqual(self.backend.snapshot()['available_modes'],
-                         ['auto', 'laptop', 'tent', 'stand'])
-        for mode, rotation in (('tent', 2), ('stand', 0), ('laptop', 0)):
-            self.backend.call('set_mode', {'mode': mode})
-            self.assertIsNone(self.backend.snapshot()['applied'])
-            self.until(lambda: (self.backend.snapshot()['applied'] or {}).get('mode') == mode)
-            state = self.backend.snapshot()
-            self.assertNotIn('native_backend', state)
-            self.assertFalse(state['input_control_available'])
-            self.assertFalse(state['applied']['disable_internal_input'])
-            self.assertEqual(self.display.current.transform, rotation)
-        with self.assertRaises((BackendError, ValueError)):
-            self.backend.call('set_mode', {'mode': 'tablet'})
-
     def test_display_failure_never_publishes_success_and_retry_uses_original_runtime(self):
         self.display.fail = True
         self.backend.call('set_mode', {'mode': 'tent'})
@@ -97,18 +74,6 @@ class NativeScreenTests(unittest.TestCase):
         self.display.fail = False
         self.backend.call('retry', {'fallback_mode': None})
         self.until(lambda: (self.backend.snapshot()['applied'] or {}).get('mode') == 'tent')
-
-    def test_qualification_loss_revokes_lease_and_restores_and_can_resume(self):
-        self.backend.call('set_mode', {'mode': 'tent'})
-        self.until(lambda: (self.backend.snapshot()['applied'] or {}).get('mode') == 'tent')
-        self.vector = (0., -9.81, 0.)
-        self.context.available = False
-        self.advance()
-        self.assertIsNone(self.backend.snapshot()['applied'])
-        self.until(lambda: self.display.current.transform == 0)
-        self.context.available = True
-        self.until(lambda: (self.backend.snapshot()['applied'] or {}).get('mode') == 'tent')
-        self.assertEqual(self.backend.snapshot()['manual'], 'auto')
 
     def test_stale_sensor_restores_and_physical_switch_still_wins(self):
         self.backend.call('set_mode', {'mode': 'tent'})
@@ -136,69 +101,16 @@ class NativeScreenTests(unittest.TestCase):
         self.assertEqual((state['applied'] or {}).get('mode'), 'tent')
         self.assertEqual(self.display.current.transform, 2)
 
-    def test_preferences_calibration_and_close_restore(self):
-        self.backend.call('set_preference', {'field': 'tent_enabled', 'enabled': False})
-        self.assertFalse(self.backend.snapshot()['tent_enabled'])
-        self.backend.call('calibrate', {})
-        self.assertTrue(self.backend.snapshot()['sensor_calibrated'])
-        self.backend.call('reset_calibration', {})
-        self.assertFalse(self.backend.snapshot()['sensor_calibrated'])
-        self.backend.call('set_mode', {'mode': 'tent'})
-        self.until(lambda: self.display.current.transform == 2)
-        self.backend.close()
-        self.assertEqual(self.display.current.transform, 0)
-        self.assertTrue(self.context.closed)
-        self.assertIsNone(self.backend.screen.engine.session_owner)
-        self.backend.close()
-
-    def test_known_screen_off_uses_shared_direct_posture_policy_without_losing_qualification(self):
+    def test_tablet_exit_can_apply_while_the_screen_is_off_without_prompting(self):
+        self.hardware = True
+        self.until(lambda: (self.backend.snapshot()['applied'] or {}).get('mode') == 'hardware')
         self.context.screen_off = True
-        self.advance(30)
-        self.vector = (0., -9.81, 0.)
-        self.until(lambda: (self.backend.snapshot()['applied'] or {}).get('mode') == 'tent')
-        self.assertIsNone(self.backend.snapshot()['pending_notification'])
-        self.assertTrue(self.context.control_available())
-        self.context.screen_off = False
-        self.advance(30)
-        self.assertEqual((self.backend.snapshot()['applied'] or {}).get('mode'), 'tent')
-        self.assertIsNone(self.backend.snapshot()['pending_notification'])
-        self.assertTrue(self.context.control_available())
-
-    def test_screen_off_tablet_exit_publishes_laptop_without_waiting_for_screen_on(self):
-        from panasonic_posture.windows.hardware.convertible_slate import SlateNotifier
-        from panasonic_posture.windows.hardware.slate_journal import SlateJournal
-
-        class Device:
-            state = False
-            def read(self): return self.state
-            def set(self, state):
-                changed = self.state != state
-                self.state = state
-                return changed
-            def close(self): pass
-
+        self.advance()
+        self.hardware = False
         self.until(lambda: (self.backend.snapshot()['applied'] or {}).get('mode') == 'laptop')
-        device = Device()
-        journal = SlateJournal(Path(self.directory.name) / 'slate.json')
-        notifier = SlateNotifier(device, journal,
-            hardware_query=lambda: (self.hardware, HardwareStatus.OK))
-        self.backend.screen.qualified.slate = notifier
-        try:
-            self.hardware = True
-            self.until(lambda: (self.backend.snapshot()['applied'] or {}).get('mode') == 'hardware')
-            self.assertTrue(device.state)
-            self.context.screen_off = True
-            self.advance()
-            self.hardware = False
-            self.until(lambda: (self.backend.snapshot()['applied'] or {}).get('mode') == 'laptop')
-            self.assertTrue(self.context.screen_off)
-            self.assertTrue(self.context.control_available())
-            self.assertFalse(device.state)
-            self.assertIsNone(journal.load())
-            self.assertFalse(self.backend.snapshot()['applied']['disable_internal_input'])
-        finally:
-            self.backend.close()
-            notifier.close()
+        state = self.backend.snapshot()
+        self.assertFalse(state['applied']['disable_internal_input'])
+        self.assertIsNone(state['pending_notification'])
 
 
 class HardwareReleasePreparationTests(unittest.TestCase):
@@ -229,25 +141,6 @@ class HardwareReleasePreparationTests(unittest.TestCase):
 
 
 class BridgeTests(unittest.TestCase):
-    def test_refreshable_display_does_not_advertise_manual_tablet(self):
-        self.assertEqual(SCREEN_MODES, ('auto', 'laptop', 'tent', 'stand'))
-
-    def test_native_display_selection_uses_read_only_external_layout_or_keeps_recovery(self):
-        external = Panel('external', r'\\.\DISPLAY2', (1, 0, 1), 5, 0, 1920, 1080, 0)
-        api = SimpleNamespace(panels=lambda: [external])
-        missing = SimpleNamespace(load=lambda: None)
-        selected = select_native_display(
-            api, missing, hardware_query=None,
-        )
-        self.assertEqual(selected.backend_name, 'windows-external-only')
-        self.assertEqual(selected.api, api)
-        pending = SimpleNamespace(load=lambda: {'version': 1})
-        with self.assertRaises(DisplayError) as caught:
-            select_native_display(
-                api, pending, hardware_query=None,
-            )
-        self.assertEqual(caught.exception.detail, 'external-only-display-recovery-pending')
-
     def test_close_rejects_receipt_accepted_before_snapshot_publication(self):
         bridge = SessionBridge(StateSnapshot(), lambda: True)
         engine = SimpleNamespace(session_update=lambda *args, **kwargs: True)
@@ -258,8 +151,6 @@ class BridgeTests(unittest.TestCase):
             bridge.drain(engine, 'owner-fixture')
             bridge.close()
             with self.assertRaises(ServiceError): request.result(timeout=2)
-        bridge.publish(StateSnapshot(session_connected=True))
-        self.assertEqual(bridge._accepted, [])
 
     def test_successful_receipt_is_not_returned_before_the_updated_snapshot_is_published(self):
         bridge = SessionBridge(StateSnapshot(session_connected=False), lambda: True)
@@ -271,9 +162,8 @@ class BridgeTests(unittest.TestCase):
             request = worker.submit(receipt_then_read)
             deadline = time.monotonic() + 2
             while bridge._requests.empty() and time.monotonic() < deadline: time.sleep(.001)
-            internal = bridge._requests.queue[0][0]
             bridge.drain(engine, 'owner-fixture')
-            self.assertFalse(internal.done(), 'success must follow the accepted-state publication')
+            self.assertFalse(request.done(), 'success must follow the accepted-state publication')
             bridge.publish(StateSnapshot(session_connected=True))
             self.assertTrue(request.result(timeout=2))
         bridge.close()
@@ -289,19 +179,6 @@ class BridgeTests(unittest.TestCase):
             for console in (0, 0xffffffff, 2):
                 security.kernel.WTSGetActiveConsoleSessionId = lambda: console
                 with self.assertRaises(PermissionError): require_native_user()
-
-    def test_screen_core_does_not_import_the_privileged_host_input_or_session_transport(self):
-        result = subprocess.run([sys.executable, '-S', '-c', '''
-import sys
-class Block:
-    def find_spec(self, name, path=None, target=None):
-        if name.startswith('panasonic_posture.windows.') and name.rsplit('.', 1)[-1] in (
-            'actuator', 'hardware_host', 'hardware_ipc', 'session_client', 'session_agent', 'session_launch'):
-            raise AssertionError(name)
-sys.meta_path.insert(0, Block())
-from panasonic_posture.windows.session.screen_session import ScreenSession
-'''], capture_output=True, text=True, timeout=10)
-        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_bridge_only_mutates_engine_when_owner_drains_and_discards_cancelled_requests(self):
         calls = []

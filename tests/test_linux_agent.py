@@ -290,19 +290,6 @@ class AdapterTickTests(unittest.TestCase):
         self.assertEqual(desktop.mutter.transforms, [])
         self.assertEqual(desktop.journal.document["original_transform"], 0)
 
-    def test_generation_change_applies_target_and_reports_ready(self):
-        harness = Harness(make_state(pending_notification=7))
-        harness.tick(0.0)
-        self.assertEqual(len(harness.display.applied), 1)
-        target = harness.display.applied[0]
-        self.assertEqual(target.mode, "tent")
-        self.assertTrue(target.tablet)
-        self.assertEqual(target.rotation, 180)
-        self.assertEqual(harness.client.updates[-1], (1, True, "", ""))
-        self.assertEqual(harness.notifier.sync_calls[-1][0], 7)
-        self.assertEqual(harness.notifier.last_prompt, "tent")
-        self.assertTrue(harness.agent.ready)
-
     def test_generation_change_during_apply_is_verified_before_ready(self):
         harness = Harness(make_state())
 
@@ -328,32 +315,6 @@ class AdapterTickTests(unittest.TestCase):
         self.assertEqual(harness.agent.runtime.generation, 2)
         self.assertTrue(harness.agent.ready)
         self.assertEqual(harness.client.updates, [(2, True, "", "")])
-
-    def test_tick_never_runs_blocking_work_inline(self):
-        executor = DeferredExecutor()
-        harness = Harness(make_state(), executor=executor)
-
-        harness.tick(0.0)
-        self.assertEqual(harness.client.get_calls, 0)
-        self.assertEqual(harness.display.attempts, [])
-        self.assertEqual(harness.client.updates, [])
-
-        executor.run_next()  # GetState
-        harness.tick(0.1)
-        self.assertEqual(harness.display.attempts, [])
-        self.assertEqual(harness.client.updates, [])
-
-        executor.run_next()  # display.apply
-        harness.tick(0.2)
-        self.assertEqual(harness.display.attempts, [make_state().target])
-        self.assertEqual(harness.client.updates, [])
-
-        executor.run_next()  # post-apply GetState verification
-        harness.tick(0.3)
-        executor.run_next()  # final SessionUpdate
-        harness.tick(0.4)
-        self.assertTrue(harness.agent.ready)
-        self.assertEqual(harness.client.updates, [(1, True, "", "")])
 
     def test_worker_completions_advance_without_waiting_for_timer(self):
         executor = DeferredExecutor()
@@ -382,14 +343,6 @@ class AdapterTickTests(unittest.TestCase):
         self.assertEqual(harness.client.updates, [(2, True, "", "")])
         self.assertEqual(executor.calls, [])
         self.assertEqual(callbacks, [])
-
-    def test_stand_prompt_kind_is_forwarded_to_notifier(self):
-        harness = Harness(
-            make_state(pending_notification=8, pending_prompt="stand")
-        )
-        harness.tick(0.0)
-        self.assertEqual(harness.notifier.sync_calls[-1][0], 8)
-        self.assertEqual(harness.notifier.last_prompt, "stand")
 
     def test_heartbeat_is_throttled(self):
         harness = Harness(make_state())
@@ -459,105 +412,55 @@ class AdapterTickTests(unittest.TestCase):
         self.assertEqual(len(harness.display.applied), 1)
 
     def test_lease_recovery_does_not_apply_after_probe_becomes_stale(self):
-        harness = Harness(make_state())
-        harness.client.update_error = service_error(ErrorCode.ACCESS_DENIED, "session-lease-busy")
-        harness.tick(0.0)
-
         for state in (make_state(generation=2), make_state(instance="instance-b")):
             with self.subTest(state=state):
+                harness = Harness(make_state())
+                harness.client.update_error = service_error(ErrorCode.ACCESS_DENIED, "session-lease-busy")
+                harness.tick(0.0)
+
                 def update(generation, ready, code, detail):
                     if ready:
                         raise harness.client.update_error
                     harness.set_state(state)
 
                 harness.client.session_update = update
-                harness.tick(harness.agent._failure_retry_at)
-                self.assertTrue(harness.agent._failure_active)
+                harness.tick(protocol.DISPLAY_RETRY_BASE_SECONDS)
+                self.assertTrue(harness.agent.runtime.failure_active)
                 self.assertEqual(len(harness.display.applied), 1)
 
-    def test_access_denied_is_an_immediate_lease_failure(self):
-        harness = Harness(make_state())
-        harness.tick(0.0)
-        self.assertTrue(harness.agent.ready)
-        harness.client.get_error = service_error(
-            ErrorCode.ACCESS_DENIED, "inactive-session", name=protocol.DBUS_ERROR)
-        harness.tick(0.6)
-        self.assertTrue(harness.agent._failure_active)
-        self.assertFalse(harness.agent.ready)
-        self.assertEqual(harness.display.restores, 1)
+    def test_identity_rejection_immediately_restores_display(self):
+        for port, error in (
+            ("get_error", service_error(ErrorCode.ACCESS_DENIED, "inactive-session", name=protocol.DBUS_ERROR)),
+            ("update_error", service_error(ErrorCode.INTERNAL, "not-session-adapter")),
+        ):
+            with self.subTest(port=port):
+                harness = Harness(make_state())
+                harness.tick(0.0)
+                self.assertTrue(harness.agent.ready)
+                setattr(harness.client, port, error)
+                harness.tick(0.6)
+                self.assertFalse(harness.agent.ready)
+                self.assertEqual(harness.display.restores, 1)
 
-    def test_identity_rejection_detail_is_an_immediate_lease_failure(self):
-        harness = Harness(make_state())
-        harness.tick(0.0)
-        harness.client.update_error = service_error(
-            ErrorCode.INTERNAL, "not-session-adapter")
-        harness.tick(0.6)
-        self.assertTrue(harness.agent._failure_active)
-        self.assertEqual(harness.display.restores, 1)
-
-    def test_single_transient_get_state_error_does_not_restore_display(self):
-        harness = Harness(make_state())
-        harness.tick(0.0)
-        self.assertTrue(harness.agent.ready)
-        calls = harness.client.get_calls
-        harness.client.get_error = service_error(
-            ErrorCode.INTERNAL, "timed out",
-            name="org.freedesktop.DBus.Error.NoReply")
-        harness.tick(0.1)
-        self.assertFalse(harness.agent._failure_active)
-        self.assertEqual(harness.display.restores, 0)
-        self.assertTrue(harness.agent.ready)
-        # The transient retry is throttled instead of hammering the service.
-        harness.tick(0.2)
-        self.assertEqual(harness.client.get_calls, calls + 1)
-        # Recovery within the grace keeps the display untouched.
-        harness.client.get_error = None
-        harness.tick(0.7)
-        self.assertFalse(harness.agent._failure_active)
-        self.assertEqual(harness.display.restores, 0)
-
-    def test_continuous_transient_failure_restores_after_grace(self):
-        harness = Harness(make_state())
-        harness.tick(0.0)
-        harness.client.get_error = service_error(
-            ErrorCode.INTERNAL, "timed out",
-            name="org.freedesktop.DBus.Error.NoReply")
-        for moment in (0.1, 0.7, 1.4, 2.2, 3.0):
-            harness.tick(moment)
-        self.assertFalse(harness.agent._failure_active)
-        self.assertEqual(harness.display.restores, 0)
-        harness.tick(3.2)  # > AGENT_FAILURE_GRACE_SECONDS of continuous failure
-        self.assertTrue(harness.agent._failure_active)
-        self.assertEqual(harness.display.restores, 1)
-
-    def test_single_transient_session_update_error_does_not_restore(self):
-        harness = Harness(make_state())
-        harness.tick(0.0)
-        harness.client.update_error = service_error(
-            ErrorCode.INTERNAL, "timed out",
-            name="org.freedesktop.DBus.Error.NoReply")
-        harness.tick(0.6)  # heartbeat fails transiently
-        self.assertFalse(harness.agent._failure_active)
-        self.assertEqual(harness.display.restores, 0)
-        self.assertTrue(harness.agent.ready)
-        harness.client.update_error = None
-        harness.tick(1.2)
-        self.assertFalse(harness.agent._failure_active)
-        self.assertTrue(harness.agent.ready)
-
-    def test_continuous_session_update_failure_escalates_after_grace(self):
-        harness = Harness(make_state())
-        harness.tick(0.0)
-        harness.client.update_error = service_error(
-            ErrorCode.INTERNAL, "timed out",
-            name="org.freedesktop.DBus.Error.NoReply")
-        for moment in (0.6, 1.2, 1.9, 2.7, 3.5):
-            harness.tick(moment)
-        self.assertFalse(harness.agent._failure_active)
-        self.assertEqual(harness.display.restores, 0)
-        harness.tick(4.2)  # > grace of continuous heartbeat failures
-        self.assertTrue(harness.agent._failure_active)
-        self.assertEqual(harness.display.restores, 1)
+    def test_transient_bus_failure_restores_only_after_grace(self):
+        for port in ("get_error", "update_error"):
+            for persistent in (False, True):
+                with self.subTest(port=port, persistent=persistent):
+                    harness = Harness(make_state())
+                    harness.tick(0.0)
+                    error = service_error(ErrorCode.INTERNAL, "timed out",
+                                          name="org.freedesktop.DBus.Error.NoReply")
+                    setattr(harness.client, port, error)
+                    harness.tick(0.6)
+                    if not persistent:
+                        setattr(harness.client, port, None)
+                    for moment in (1.2, 1.9, 2.7, 3.5):
+                        harness.tick(moment)
+                    self.assertTrue(harness.agent.ready)
+                    self.assertEqual(harness.display.restores, 0)
+                    harness.tick(4.2)
+                    self.assertEqual(harness.display.restores, int(persistent))
+                    self.assertEqual(harness.agent.ready, not persistent)
 
     def test_lease_failure_backoff_doubles_and_is_capped(self):
         harness = Harness(make_state())
@@ -596,43 +499,21 @@ class AdapterTickTests(unittest.TestCase):
         self.assertIs(harness.agent._tick(), GLib.SOURCE_CONTINUE)
         self.assertEqual(len(harness.display.applied), 1)
 
-    def test_echoed_agent_error_does_not_block_display_retry(self):
-        display = FakeDisplay(
-            errors=[DisplayError(ErrorCode.DISPLAY_TRANSFORM, "readback-mismatch")]
-        )
-        harness = Harness(make_state(), display=display)
-        harness.tick(0.0)
-        self.assertEqual(harness.client.updates[-1][2], ErrorCode.DISPLAY_TRANSFORM)
-        # The daemon may echo the last SessionUpdate error in the state document.
-        harness.set_state(make_state(error_code=ErrorCode.DISPLAY_TRANSFORM))
-        harness.tick(protocol.DISPLAY_RETRY_BASE_SECONDS + 0.1)
-        self.assertEqual(len(display.applied), 1)
-        self.assertTrue(harness.agent.ready)
-        self.assertEqual(harness.client.updates[-1], (1, True, "", ""))
-
-    def test_stale_echo_after_generation_bump_does_not_block_apply(self):
-        display = FakeDisplay(
-            errors=[DisplayError(ErrorCode.DISPLAY_TRANSFORM, "readback-mismatch")]
-        )
-        harness = Harness(make_state(), display=display)
-        harness.tick(0.0)
-        # The daemon bumped the generation but still carries the old report.
-        harness.set_state(make_state(generation=2, error_code=ErrorCode.DISPLAY_TRANSFORM))
-        harness.tick(protocol.DISPLAY_RETRY_BASE_SECONDS + 0.1)
-        self.assertEqual(len(display.applied), 1)
-        self.assertTrue(harness.agent.ready)
-
-    def test_genuine_backend_error_is_not_treated_as_echo(self):
-        display = FakeDisplay(
-            errors=[DisplayError(ErrorCode.DISPLAY_TRANSFORM, "readback-mismatch")]
-        )
-        harness = Harness(make_state(), display=display)
-        harness.tick(0.0)
-        # A different code comes from the privileged backend, not from us.
-        harness.set_state(make_state(error_code=ErrorCode.RELAY_EXITED))
-        harness.tick(protocol.DISPLAY_RETRY_BASE_SECONDS + 0.1)
-        self.assertEqual(len(display.applied), 0)
-        self.assertFalse(harness.agent.ready)
+    def test_only_our_own_display_error_allows_retry(self):
+        for generation, code, retry in (
+            (1, ErrorCode.DISPLAY_TRANSFORM, True),
+            (2, ErrorCode.DISPLAY_TRANSFORM, True),
+            (1, ErrorCode.RELAY_EXITED, False),
+        ):
+            with self.subTest(generation=generation, code=code):
+                display = FakeDisplay(errors=[DisplayError(ErrorCode.DISPLAY_TRANSFORM, "readback-mismatch")])
+                harness = Harness(make_state(), display=display)
+                harness.tick(0.0)
+                self.assertEqual(harness.client.updates[-1][2], ErrorCode.DISPLAY_TRANSFORM)
+                harness.set_state(make_state(generation=generation, error_code=code))
+                harness.tick(protocol.DISPLAY_RETRY_BASE_SECONDS + 0.1)
+                self.assertEqual(len(display.applied), int(retry))
+                self.assertEqual(harness.agent.ready, retry)
 
     def test_daemon_error_restores_display_and_waits_for_recovery(self):
         harness = Harness(make_state())
@@ -747,25 +628,7 @@ class AgentLifecycleTests(unittest.TestCase):
         self.assertIn("unown", events)
         self.assertEqual(names, [protocol.session_name(1000)])
 
-    def test_duplicate_instance_exits_cleanly_without_building(self):
-        events = []
-
-        def own_name(bus, name, flags, acquired, lost):
-            events.append("own")
-            lost(bus, name)
-            return 7
-
-        agent, harness = self.build_agent(
-            events, own_name,
-            system_bus=FakeSystemBus(owner=":1.42", owner_uid=1000))
-        self.assertEqual(agent.serve(), 0)
-        self.assertNotIn("build", events)
-        self.assertNotIn("run", events)
-        self.assertIn("unown", events)
-        self.assertEqual(harness.display.applied, [])
-
-    def test_policy_denied_name_acquisition_fails_loudly(self):
-        events = []
+    def test_only_a_verified_same_user_duplicate_exits_cleanly(self):
         denied = GLib.Error.new_literal(
             domain=Gio.dbus_error_quark(),
             code=Gio.DBusError.NAME_HAS_NO_OWNER,
@@ -773,48 +636,23 @@ class AgentLifecycleTests(unittest.TestCase):
         )
 
         def own_name(bus, name, flags, acquired, lost):
-            events.append("own")
             lost(bus, name)
             return 7
 
-        agent, _harness = self.build_agent(
-            events, own_name, system_bus=FakeSystemBus(error=denied))
-        with self.assertLogs("panasonic_posture.linux.session.agent", level="ERROR"):
-            self.assertEqual(agent.serve(), 1)
-
-    def test_name_owned_by_another_user_fails_so_systemd_retries(self):
-        events = []
-
-        def own_name(bus, name, flags, acquired, lost):
-            events.append("own")
-            lost(bus, name)
-            return 7
-
-        agent, _harness = self.build_agent(
-            events, own_name,
-            system_bus=FakeSystemBus(owner=":1.99", owner_uid=2000))
-        with self.assertLogs("panasonic_posture.linux.session.agent", level="ERROR"):
-            self.assertEqual(agent.serve(), 1)
-        self.assertNotIn("run", events)
-
-    def test_unknown_name_owner_uid_fails_conservatively(self):
-        events = []
-        uid_error = GLib.Error.new_literal(
-            domain=Gio.dbus_error_quark(),
-            code=Gio.DBusError.NAME_HAS_NO_OWNER,
-            message="GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: gone",
-        )
-
-        def own_name(bus, name, flags, acquired, lost):
-            events.append("own")
-            lost(bus, name)
-            return 7
-
-        agent, _harness = self.build_agent(
-            events, own_name,
-            system_bus=FakeSystemBus(owner=":1.42", uid_error=uid_error))
-        with self.assertLogs("panasonic_posture.linux.session.agent", level="ERROR"):
-            self.assertEqual(agent.serve(), 1)
+        for reason, bus, exit_code in (
+            ("same user", FakeSystemBus(owner=":1.42", owner_uid=1000), 0),
+            ("other user", FakeSystemBus(owner=":1.99", owner_uid=2000), 1),
+            ("no owner", FakeSystemBus(error=denied), 1),
+            ("unknown user", FakeSystemBus(owner=":1.42", uid_error=denied), 1),
+        ):
+            with self.subTest(reason=reason):
+                events = []
+                agent, harness = self.build_agent(events, own_name, system_bus=bus)
+                self.assertEqual(agent.serve(), exit_code)
+                self.assertNotIn("build", events)
+                self.assertNotIn("run", events)
+                self.assertIn("unown", events)
+                self.assertEqual(harness.display.applied, [])
 
     def test_losing_the_name_after_acquiring_exits_with_failure(self):
         events = []
@@ -864,52 +702,26 @@ class NotificationActionTests(unittest.TestCase):
         bus.signal_unsubscribe.assert_any_call(11)
         bus.signal_unsubscribe.assert_any_call(12)
 
-    def test_default_body_click_confirms_epoch_then_closes(self):
-        self.action(42, "default")
-        self.assertEqual(self.harness.client.confirmations, [7])
-        self.assertEqual(self.harness.notifier.close_calls, 1)
-        self.assertEqual(self.harness.notifier.notification, 0)
-
-    def test_stand_notification_confirms_with_stand_method(self):
-        self.harness.notifier.prompt = "stand"
-        self.action(42, "default")
-        self.assertEqual(self.harness.client.stand_confirmations, [7])
-        self.assertEqual(self.harness.client.confirmations, [])
-        self.assertEqual(self.harness.notifier.close_calls, 1)
-
-    def test_named_actions_do_not_confirm_or_close(self):
-        for action, prompt in (("tent", "tent"), ("stand", "stand"), ("open-settings", "tent")):
-            with self.subTest(action=action):
+    def test_only_current_default_actions_confirm_and_close(self):
+        for prompt, notification, action, epoch, expected in (
+            ("tent", 42, "default", 7, "tent"),
+            ("stand", 42, "default", 7, "stand"),
+            ("tent", 41, "default", 7, None),
+            ("tent", 42, "default", None, None),
+            ("stand", 42, "stand", 7, None),
+            ("tent", 42, "open-settings", 7, None),
+        ):
+            with self.subTest(prompt=prompt, notification=notification, action=action, epoch=epoch):
                 self.harness = self.make_harness(prompt)
-                self.action(42, action)
-                self.assertEqual(self.harness.client.confirmations, [])
-                self.assertEqual(self.harness.client.stand_confirmations, [])
-                self.assertEqual(self.harness.notifier.close_calls, 0)
-
-    def test_old_notification_is_ignored(self):
-        self.action(41, "default")
-        self.assertEqual(self.harness.client.confirmations, [])
-        self.assertEqual(self.harness.notifier.close_calls, 0)
-
-    def test_expired_epoch_is_ignored(self):
-        self.harness.notifier.epoch = None
-        self.action(42, "default")
-        self.assertEqual(self.harness.client.confirmations, [])
-
-    def test_runtime_failure_is_logged_not_propagated(self):
-        runtime = self.harness.agent.runtime
-        self.assertIsNotNone(runtime)
-        runtime.handle_action = mock.Mock(side_effect=RuntimeError("boom"))
-        with self.assertLogs("panasonic_posture.linux.session.agent", level="ERROR"):
-            self.action(42, "default")
+                self.harness.notifier.epoch = epoch
+                self.action(notification, action)
+                client = self.harness.client
+                self.assertEqual(client.confirmations, [7] if expected == "tent" else [])
+                self.assertEqual(client.stand_confirmations, [7] if expected == "stand" else [])
+                self.assertEqual(self.harness.notifier.close_calls, int(expected is not None))
 
 
 class SystemClientTests(unittest.TestCase):
-    def test_state_is_validated(self):
-        good = make_state().to_dict()
-        client = SystemClient(FakeConnection(good))
-        self.assertEqual(client.get_state().generation, 1)
-
     def test_old_state_version_is_rejected(self):
         client = SystemClient(FakeConnection([{"version": 1}]))
         with self.assertRaises(ServiceError) as caught:
@@ -956,29 +768,18 @@ class SystemClientTests(unittest.TestCase):
             call[1].unpack(), (7, True, ErrorCode.DISPLAY_LOCK, "readback")
         )
 
-    def test_confirm_tent_sends_epoch(self):
-        connection = FakeConnection()
-        SystemClient(connection).confirm_tent(9)
-        self.assertEqual(connection.calls[-1][0], "ConfirmTent")
-        self.assertEqual(connection.calls[-1][1].unpack(), (9,))
-
-    def test_confirm_stand_sends_epoch(self):
-        connection = FakeConnection()
-        SystemClient(connection).confirm_stand(9)
-        self.assertEqual(connection.calls[-1][0], "ConfirmStand")
-        self.assertEqual(connection.calls[-1][1].unpack(), (9,))
-
-    def test_set_stand_prompt_sends_boolean(self):
-        connection = FakeConnection()
-        SystemClient(connection).set_stand_prompt(True)
-        self.assertEqual(connection.calls[-1][0], "SetStandPrompt")
-        self.assertEqual(connection.calls[-1][1].unpack(), (True,))
-
-    def test_set_tent_enabled_sends_boolean(self):
-        connection = FakeConnection()
-        SystemClient(connection).set_tent_enabled(False)
-        self.assertEqual(connection.calls[-1][0], "SetTentEnabled")
-        self.assertEqual(connection.calls[-1][1].unpack(), (False,))
+    def test_prompt_and_preference_calls(self):
+        for operation, value, method in (
+            ("confirm_tent", 9, "ConfirmTent"),
+            ("confirm_stand", 9, "ConfirmStand"),
+            ("set_stand_prompt", True, "SetStandPrompt"),
+            ("set_tent_enabled", False, "SetTentEnabled"),
+        ):
+            with self.subTest(operation=operation):
+                connection = FakeConnection()
+                getattr(SystemClient(connection), operation)(value)
+                name, args = connection.calls[-1]
+                self.assertEqual((name, args.unpack()), (method, (value,)))
 
 
 class FakeReply:

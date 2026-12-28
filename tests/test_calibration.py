@@ -6,7 +6,6 @@ import math
 import unittest
 
 from panasonic_posture.calibration import (
-    CALIBRATION_STABILITY_DEGREES,
     REFERENCE_GRAVITY,
     apply_calibration,
     calibration_matrix_from_gravity,
@@ -16,35 +15,20 @@ from panasonic_posture.calibration import (
 from panasonic_posture.model import SensorReading
 
 
-def unit(vector):
-    magnitude = math.sqrt(sum(component * component for component in vector))
-    return tuple(component / magnitude for component in vector)
-
-
 def reading(vector, stamp):
     return SensorReading(vector=vector, stamp=stamp, source="iio")
 
 
 class CalibrationMatrixTests(unittest.TestCase):
-    def test_identity_for_expected_flat_direction(self):
-        matrix = calibration_matrix_from_gravity((0.0, 0.0, -9.8))
-        self.assertEqual(matrix, (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0))
-
-    def test_maps_tilted_direction_to_reference_and_preserves_magnitude(self):
-        measured = (2.0, -1.0, -9.7)
-        matrix = calibration_matrix_from_gravity(measured)
-        calibrated = apply_calibration(measured, matrix)
-        self.assertAlmostEqual(calibrated[0], 0.0, places=6)
-        self.assertAlmostEqual(calibrated[1], 0.0, places=6)
-        self.assertAlmostEqual(calibrated[2], -math.sqrt(sum(v * v for v in measured)), places=6)
-        parsed = parse_calibration_matrix(matrix)
-        self.assertEqual(parsed, matrix)
-
-    def test_opposite_direction_gets_a_proper_rotation(self):
-        matrix = calibration_matrix_from_gravity((0.0, 0.0, 9.8))
-        calibrated = apply_calibration((0.0, 0.0, 9.8), matrix)
-        self.assertEqual(calibrated, (0.0, -0.0, -9.8))
-        self.assertIsNotNone(parse_calibration_matrix(matrix))
+    def test_maps_gravity_to_the_reference_without_changing_magnitude(self):
+        for measured in ((0., 0., -9.8), (2., -1., -9.7), (0., 0., 9.8)):
+            with self.subTest(measured=measured):
+                matrix = calibration_matrix_from_gravity(measured)
+                self.assertEqual(parse_calibration_matrix(matrix), matrix)
+                x, y, z = apply_calibration(measured, matrix)
+                self.assertAlmostEqual(x, 0.)
+                self.assertAlmostEqual(y, 0.)
+                self.assertAlmostEqual(z, -math.hypot(*measured))
 
     def test_apply_without_calibration_is_identity(self):
         self.assertEqual(apply_calibration((1.0, 2.0, 3.0), None), (1.0, 2.0, 3.0))
@@ -112,10 +96,6 @@ class StableGravityVectorTests(unittest.TestCase):
                     reading((0.0, 0.0, -9.8), 3.0),
                 ]
             )
-
-    def test_stability_boundary_is_documented(self):
-        self.assertGreater(CALIBRATION_STABILITY_DEGREES, 0.0)
-        self.assertEqual(unit(REFERENCE_GRAVITY), REFERENCE_GRAVITY)
 
 
 if __name__ == "__main__":

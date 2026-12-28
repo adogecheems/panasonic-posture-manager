@@ -1,4 +1,4 @@
-"""Verified convertible-slate access and ETW-gated posture notification."""
+"""Physical indicator reads, qualified display writes and recovery."""
 from pathlib import Path
 import tempfile
 import unittest
@@ -6,7 +6,7 @@ from unittest import mock
 
 from panasonic_posture.model import HardwareStatus, StateSnapshot, Target
 from panasonic_posture.contracts import ErrorCode
-from panasonic_posture.session.failures import DisplayError, FailureKind, ServiceError
+from panasonic_posture.session.failures import DisplayError, ServiceError
 from panasonic_posture.windows.hardware.convertible_slate import (
     NativeSlateDevice,
     SlateError,
@@ -15,20 +15,17 @@ from panasonic_posture.windows.hardware.convertible_slate import (
     slate_instance_matches,
 )
 from panasonic_posture.windows.session.display import QualifiedDisplay, SessionHardwareQuery
-from panasonic_posture.windows.session.qualification import QualifiedSessionClient
-from panasonic_posture.windows.hardware.slate_journal import SlateJournal, lease_path
+from panasonic_posture.windows.hardware.slate_journal import SlateJournal
 
 
 class FakeSlateDevice:
     def __init__(self, state=False):
         self.state = state
         self.sets = []
-        self.reads = 0
         self.closed = False
         self.fail_set = False
 
     def read(self):
-        self.reads += 1
         return self.state
 
     def set(self, slate):
@@ -75,30 +72,6 @@ class FakeDisplay:
         self.calls.append(('restore', normal))
 
 
-class StatefulDisplay(FakeDisplay):
-    """Model a Windows display changed by the platform after a CSM write."""
-
-    def __init__(self):
-        super().__init__()
-        self.mode = None
-        self.locked = False
-        self.corrupted = False
-        self.sticky_corruption = False
-
-    def apply(self, target):
-        super().apply(target)
-        self.mode = target.mode
-        self.locked = True
-        if not self.sticky_corruption:
-            self.corrupted = False
-
-    def verify_software_target(self, target):
-        if self.corrupted:
-            raise DisplayError(ErrorCode.DISPLAY_LOCK, 'rotation-lock-took-over')
-        if not self.locked or self.mode != target.mode:
-            raise DisplayError(ErrorCode.DISPLAY_TRANSFORM, 'fixed-rotation-changed')
-
-
 def healthy(value=False):
     return lambda: (value, HardwareStatus.OK)
 
@@ -126,18 +99,6 @@ class SlateNotifierTests(unittest.TestCase):
             self.assertEqual(isolated[0].read_bytes(), b'{')
             self.assertTrue(device.state)
 
-    def test_postures_call_an_idempotent_set_and_track_the_temporary_lease(self):
-        device = FakeSlateDevice(False)
-        notifier = SlateNotifier(device, hardware_query=healthy())
-        self.assertTrue(notifier.sync_mode('tent'))
-        self.assertFalse(notifier.sync_mode('stand'))
-        self.assertFalse(notifier.sync_mode('hardware'))
-        self.assertTrue(notifier.sync_mode('laptop'))
-        self.assertFalse(notifier.sync_mode('unavailable'))
-        self.assertEqual(device.sets, [True, True, True, False])
-        self.assertFalse(notifier.original)
-        self.assertFalse(notifier.last)
-
     def test_every_write_and_clear_is_blocked_until_the_physical_source_is_healthy(self):
         with tempfile.TemporaryDirectory() as directory:
             journal = SlateJournal(Path(directory) / 'slate.json')
@@ -149,68 +110,23 @@ class SlateNotifierTests(unittest.TestCase):
                     action()
             self.assertEqual(device.sets, [])
             self.assertIsNotNone(journal.load())
-            self.assertIsNotNone(notifier.pending)
-            notifier.closed = True
 
-    def test_crash_recovery_in_the_same_target_retains_the_lease_until_release(self):
-        with tempfile.TemporaryDirectory() as directory:
-            journal = SlateJournal(Path(directory) / 'slate.json')
-            journal.save(False, True)
-            device = FakeSlateDevice(True)
-            notifier = SlateNotifier(device, journal, hardware_query=healthy())
-            self.assertFalse(notifier.sync_mode('tent'))
-            self.assertEqual(device.sets, [True])
-            self.assertFalse(notifier.original)
-            self.assertTrue(notifier.last)
-            self.assertIsNotNone(journal.load())
-            notifier.close()
-            self.assertFalse(device.state)
-            self.assertIsNone(journal.load())
-
-    def test_software_posture_to_hardware_reuses_the_lease_without_a_laptop_flash(self):
-        for mode in ('tent', 'stand'):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+    def test_fold_and_stale_laptop_requests_never_interrupt_tablet_ownership(self):
+        for recovered in (False, True):
+            with self.subTest(recovered=recovered), tempfile.TemporaryDirectory() as directory:
                 journal = SlateJournal(Path(directory) / 'slate.json')
-                journal.save(False, True)
-                device = FakeSlateDevice(True)
+                device = FakeSlateDevice(recovered)
+                if recovered:
+                    journal.save(False, True)
                 notifier = SlateNotifier(device, journal, hardware_query=healthy(True))
-                self.assertFalse(notifier.sync_mode(mode))
-                self.assertFalse(notifier.sync_mode('hardware'))
-                self.assertEqual(device.sets, [True, True])
-                self.assertTrue(device.state)
-                self.assertIsNotNone(journal.load())
+                for mode in ('tent', 'stand', 'hardware', 'laptop'):
+                    notifier.sync_mode(mode)
+                    self.assertTrue(device.state)
+                    self.assertNotIn(False, device.sets)
+                    self.assertFalse(journal.load().original)
                 notifier.close()
                 self.assertFalse(device.state)
                 self.assertIsNone(journal.load())
-
-    def test_new_lease_is_retained_in_memory_for_the_next_same_target(self):
-        with tempfile.TemporaryDirectory() as directory:
-            journal = SlateJournal(Path(directory) / 'slate.json')
-            device = FakeSlateDevice(False)
-            notifier = SlateNotifier(device, journal, hardware_query=healthy(True))
-            self.assertTrue(notifier.sync_mode('tent'))
-            self.assertIsNotNone(notifier.pending)
-            self.assertFalse(notifier.sync_mode('hardware'))
-            self.assertEqual(device.sets, [True, True])
-            self.assertIsNotNone(journal.load())
-            notifier.close()
-            self.assertFalse(device.state)
-            self.assertIsNone(journal.load())
-
-    def test_physical_tablet_ignores_a_stale_laptop_notification(self):
-        with tempfile.TemporaryDirectory() as directory:
-            journal = SlateJournal(Path(directory) / 'slate.json')
-            journal.save(False, True)
-            device = FakeSlateDevice(True)
-            notifier = SlateNotifier(device, journal, hardware_query=healthy(True))
-            self.assertFalse(notifier.sync_mode('tent'))
-            self.assertFalse(notifier.sync_mode('laptop'))
-            self.assertTrue(device.state)
-            self.assertEqual(device.sets, [True])
-            self.assertIsNotNone(journal.load())
-            notifier.close()
-            self.assertFalse(device.state)
-            self.assertIsNone(journal.load())
 
     def test_recovery_for_laptop_restores_and_clears_without_an_extra_flash(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -222,80 +138,37 @@ class SlateNotifierTests(unittest.TestCase):
             self.assertEqual(device.sets, [False, False])
             self.assertFalse(device.state)
             self.assertIsNone(journal.load())
-            self.assertIsNone(notifier.pending)
 
-    def test_failed_set_keeps_the_journal_and_never_advances_the_baseline(self):
-        with tempfile.TemporaryDirectory() as directory:
-            journal = SlateJournal(Path(directory) / 'slate.json')
-            device = FakeSlateDevice(False)
-            device.fail_set = True
-            notifier = SlateNotifier(device, journal, hardware_query=healthy())
-            with self.assertRaises(SlateError):
-                notifier.sync_mode('tent')
-            self.assertFalse(notifier.original)
-            self.assertFalse(notifier.last)
-            self.assertIsNotNone(journal.load())
-            device.fail_set = False
-            notifier.close()
-            self.assertIsNone(journal.load())
-
-    def test_failed_same_target_recovery_keeps_the_pending_lease(self):
-        with tempfile.TemporaryDirectory() as directory:
-            journal = SlateJournal(Path(directory) / 'slate.json')
-            journal.save(False, True)
-            device = FakeSlateDevice(True)
-            device.fail_set = True
-            notifier = SlateNotifier(device, journal, hardware_query=healthy(True))
-            with self.assertRaises(SlateError):
-                notifier.sync_mode('hardware')
-            self.assertIsNotNone(notifier.pending)
-            self.assertIsNotNone(journal.load())
-            self.assertTrue(device.state)
-            device.fail_set = False
-            notifier.close()
-            self.assertFalse(device.state)
-            self.assertIsNone(journal.load())
+    def test_failed_notification_preserves_a_recoverable_baseline(self):
+        for recovered in (False, True):
+            with self.subTest(recovered=recovered), tempfile.TemporaryDirectory() as directory:
+                journal = SlateJournal(Path(directory) / 'slate.json')
+                device = FakeSlateDevice(recovered)
+                if recovered:
+                    journal.save(False, True)
+                notifier = SlateNotifier(device, journal, hardware_query=healthy(recovered))
+                device.fail_set = True
+                with self.assertRaises(SlateError):
+                    notifier.sync_mode('hardware' if recovered else 'tent')
+                self.assertFalse(journal.load().original)
+                self.assertEqual(device.state, recovered)
+                device.fail_set = False
+                notifier.close()
+                self.assertFalse(device.state)
+                self.assertIsNone(journal.load())
 
     def test_an_unchanged_set_result_does_not_adopt_a_new_baseline(self):
-        with tempfile.TemporaryDirectory() as directory:
-            journal = SlateJournal(Path(directory) / 'slate.json')
-            device = FakeSlateDevice(False)
-            notifier = SlateNotifier(device, journal, hardware_query=healthy())
-            device.state = True  # External state already matches the next target.
-            self.assertFalse(notifier.sync_mode('tent'))
-            self.assertFalse(notifier.original)
-            self.assertTrue(notifier.last)
-            self.assertEqual(journal.load().original, False)
-            notifier.release()
-            self.assertFalse(device.state)
-            self.assertIsNone(journal.load())
-
-    def test_release_restores_startup_state_and_keeps_the_device_open(self):
-        device = FakeSlateDevice(True)
-        notifier = SlateNotifier(device, hardware_query=healthy(True))
-        notifier.sync_mode('tablet')
-        notifier.release()
-        self.assertTrue(device.state)
-        self.assertFalse(device.closed)
-        notifier.close()
-        self.assertTrue(device.closed)
-
-    def test_repeated_release_is_idempotent_without_another_hardware_query(self):
-        queries = []
-
-        def hardware():
-            queries.append(True)
-            return True, HardwareStatus.OK
-
-        device = FakeSlateDevice(False)
-        notifier = SlateNotifier(device, hardware_query=hardware)
-        notifier.sync_mode('tent')
-        notifier.release()
-        notifier.release()
-        self.assertEqual(device.sets, [True, False])
-        self.assertEqual(len(queries), 2)
-        notifier.close()
-        self.assertEqual(len(queries), 2)
+        for persistent in (False, True):
+            with self.subTest(persistent=persistent), tempfile.TemporaryDirectory() as directory:
+                journal = SlateJournal(Path(directory) / 'slate.json') if persistent else None
+                device = FakeSlateDevice(False)
+                notifier = SlateNotifier(device, journal, hardware_query=healthy())
+                device.state = True  # External state already matches the next target.
+                self.assertFalse(notifier.sync_mode('tent'))
+                notifier.release()
+                self.assertFalse(device.state)
+                if journal is not None:
+                    self.assertIsNone(journal.load())
 
     def test_failed_release_keeps_the_journal_for_the_next_startup(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -307,7 +180,6 @@ class SlateNotifierTests(unittest.TestCase):
             with self.assertRaises(SlateError):
                 notifier.release()
             self.assertIsNotNone(journal.load())
-            self.assertTrue(notifier.last)
             device.fail_set = False
             notifier.close()
             self.assertFalse(device.state)
@@ -322,72 +194,23 @@ class SlateNotifierTests(unittest.TestCase):
             self.assertEqual(SessionHardwareQuery(lambda state=state: state)(),
                              (None, HardwareStatus.READ_ERROR if state.hardware_status == HardwareStatus.OK
                               else state.hardware_status))
-        broken_calls = []
+    def test_queries_only_retry_transport_failures_within_the_handoff_budget(self):
+        recovered = StateSnapshot(hardware=False, hardware_status=HardwareStatus.OK)
+        load = mock.Mock(side_effect=[OSError('disconnected'), recovered])
+        self.assertEqual(SessionHardwareQuery(load, sleep=mock.Mock())(), (False, HardwareStatus.OK))
 
-        def broken():
-            broken_calls.append(True)
-            raise OSError('service unavailable')
-        sleeps = []
-        self.assertEqual(
-            SessionHardwareQuery(broken, sleep=sleeps.append)(),
-            (None, HardwareStatus.READ_ERROR),
-        )
-        self.assertEqual(len(broken_calls), 6)
-        self.assertEqual(sleeps, [0.1] * 5)
-
-        def rejected():
-            raise ServiceError(ErrorCode.DISPLAY_UNAVAILABLE, 'session context unavailable')
-        self.assertEqual(SessionHardwareQuery(rejected)(), (None, HardwareStatus.READ_ERROR))
-
-        timeout_calls = []
-        timeout_sleeps = []
-
-        def timed_out():
-            timeout_calls.append(True)
-            raise TimeoutError('hardware request timed out')
-
-        self.assertEqual(
-            SessionHardwareQuery(timed_out, sleep=timeout_sleeps.append)(),
-            (None, HardwareStatus.READ_ERROR),
-        )
-        self.assertEqual(len(timeout_calls), 1)
-        self.assertEqual(timeout_sleeps, [])
-
-    def test_session_query_reconnects_after_a_transport_failure(self):
-        calls = []
-        sleeps = []
-        released = StateSnapshot(hardware=False, hardware_status=HardwareStatus.OK)
-
-        def load():
-            calls.append(True)
-            if len(calls) == 1:
-                raise OSError(233, 'hardware pipe write failed')
-            return released
-
-        self.assertEqual(
-            SessionHardwareQuery(load, sleep=sleeps.append)(),
-            (False, HardwareStatus.OK),
-        )
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(sleeps, [0.1])
-
-        rejected_calls = []
-
-        def rejected():
-            rejected_calls.append(True)
-            raise ServiceError(ErrorCode.DISPLAY_UNAVAILABLE, 'session context unavailable')
-
-        self.assertEqual(
-            SessionHardwareQuery(rejected, sleep=lambda _delay: None)(),
-            (None, HardwareStatus.READ_ERROR),
-        )
-        self.assertEqual(len(rejected_calls), 1)
-
-    def test_journal_path_is_a_sibling_of_the_display_journal(self):
-        self.assertEqual(
-            lease_path(Path('state/native-display.json')),
-            Path('state/native-display-slate.json'),
-        )
+        for error in (TimeoutError(), ServiceError(ErrorCode.DISPLAY_UNAVAILABLE), OSError()):
+            with self.subTest(error=type(error)):
+                load = mock.Mock(side_effect=error)
+                sleep = mock.Mock()
+                self.assertEqual(SessionHardwareQuery(load, sleep=sleep)(),
+                                 (None, HardwareStatus.READ_ERROR))
+                if type(error) is OSError:
+                    self.assertGreater(load.call_count, 1)
+                    self.assertLess(sum(call.args[0] for call in sleep.call_args_list), 2)
+                else:
+                    load.assert_called_once_with()
+                    sleep.assert_not_called()
 
 
 class NativeSlateDeviceTests(unittest.TestCase):
@@ -488,159 +311,52 @@ class NativeSlateDeviceTests(unittest.TestCase):
 
 
 class QualifiedDisplayTests(unittest.TestCase):
-    def test_tent_publication_precedes_the_display_apply_and_settle(self):
-        events = []
-        slate = mock.Mock()
-        slate.sync_mode.side_effect = lambda mode: events.append(('notify', mode))
-        display, context = FakeDisplay(), FakeContext()
-        original_apply = display.apply
+    def test_posture_publication_respects_display_handoff_order(self):
+        for mode, order in (
+            ('tent', ['notify', .5, 'apply']),
+            ('stand', ['notify', .5, 'apply']),
+            ('hardware', ['notify', 'apply']),
+            ('laptop', ['apply', 'notify']),
+        ):
+            with self.subTest(mode=mode):
+                events = []
+                display, slate = FakeDisplay(), mock.Mock()
+                display.apply = lambda target: events.append('apply')
+                slate.sync_mode.side_effect = lambda mode: events.append('notify')
+                QualifiedDisplay(display, FakeContext(), slate, settle=events.append).apply(Target(mode=mode))
+                slate.sync_mode.assert_called_once_with(mode)
+                self.assertEqual(events, order)
 
-        def apply(target):
-            events.append(('apply', target.mode))
-            original_apply(target)
+    def test_native_rotation_after_settling_allows_one_correction_then_rolls_back(self):
+        for recovered in (True, False):
+            with self.subTest(recovered=recovered):
+                display = FakeDisplay()
+                failure = DisplayError(ErrorCode.DISPLAY_LOCK, 'rotation-lock-took-over')
+                display.verify_software_target = mock.Mock(side_effect=[failure, None if recovered else failure])
+                proxy = QualifiedDisplay(display, FakeContext(), service_registry=True, settle=lambda _: None)
+                target = Target(mode='tent')
+                expected = [('apply', 'tent')] * 2
+                if recovered:
+                    proxy.apply(target)
+                else:
+                    with self.assertRaises(DisplayError):
+                        proxy.apply(target)
+                    expected.append(('restore', False))
+                self.assertEqual(display.calls, expected)
 
-        display.apply = apply
-        QualifiedDisplay(
-            display,
-            context,
-            slate,
-            settle=lambda delay: events.append(('settle', delay)),
-        ).apply(Target(mode='tent'))
-        self.assertEqual(events, [
-            ('notify', 'tent'),
-            ('settle', 0.5),
-            ('apply', 'tent'),
-        ])
-
-    def test_laptop_display_apply_precedes_slate_notification(self):
-        events = []
-        slate = mock.Mock()
-        slate.sync_mode.side_effect = lambda mode: events.append(('notify', mode))
-        display, context = FakeDisplay(), FakeContext()
-        original_apply = display.apply
-
-        def apply(target):
-            events.append(('apply', target.mode))
-            original_apply(target)
-
-        display.apply = apply
-        QualifiedDisplay(display, context, slate).apply(Target(mode='laptop'))
-        self.assertEqual(events, [('apply', 'laptop'), ('notify', 'laptop')])
-
-    def test_platform_change_after_slate_notification_reasserts_the_fixed_target(self):
-        events = []
-        display = StatefulDisplay()
-        original_apply = display.apply
-        applies = []
-
-        def apply(target):
-            events.append(('apply', target.mode))
-            original_apply(target)
-            applies.append(True)
-            if len(applies) == 1:
-                # Windows finishes its own tablet response after the final
-                # write, taking the lock back one last time.
-                display.corrupted = True
-
-        display.apply = apply
-        slate = mock.Mock()
-        slate.sync_mode.side_effect = lambda mode: events.append(('notify', mode))
-
-        QualifiedDisplay(
-            display,
-            FakeContext(),
-            slate,
-            settle=lambda delay: events.append(('settle', delay)),
-        ).apply(Target(mode='tent'))
-        self.assertEqual(events, [
-            ('notify', 'tent'),
-            ('settle', 0.5),
-            ('apply', 'tent'),
-            ('apply', 'tent'),
-        ])
-        self.assertEqual(display.mode, 'tent')
-        self.assertTrue(display.locked)
-
-    def test_failed_post_slate_reassertion_keeps_the_csm_lease(self):
-        display = StatefulDisplay()
-        display.sticky_corruption = True
-        slate = mock.Mock()
-        slate.sync_mode.side_effect = lambda mode: setattr(display, 'corrupted', True)
-        proxy = QualifiedDisplay(
-            display,
-            FakeContext(),
-            slate,
-            settle=lambda delay: None,
-        )
-        with self.assertRaises(DisplayError):
-            proxy.apply(Target(mode='tent'))
-        self.assertEqual(display.calls, [
-            ('apply', 'tent'),
-            ('apply', 'tent'),
-            ('restore', False),
-        ])
-        slate.release.assert_not_called()
-
-    def test_hardware_handoff_keeps_slate_notification_first(self):
-        events = []
-        slate = mock.Mock()
-        slate.sync_mode.side_effect = lambda mode: events.append(('notify', mode))
-        display, context = FakeDisplay(), FakeContext()
-        original_apply = display.apply
-
-        def apply(target):
-            events.append(('apply', target.mode))
-            original_apply(target)
-
-        display.apply = apply
-        QualifiedDisplay(display, context, slate).apply(Target(mode='hardware'))
-        self.assertEqual(events, [('notify', 'hardware'), ('apply', 'hardware')])
-
-    def test_stale_software_target_does_not_republish_after_native_handoff(self):
-        with tempfile.TemporaryDirectory() as directory:
-            journal = SlateJournal(Path(directory) / 'slate.json')
-            journal.save(False, True)
-            device = FakeSlateDevice(True)
-            slate = SlateNotifier(device, journal, hardware_query=healthy(True))
-            slate.sync_mode('tent')
-
-            class HandoffDisplay(FakeDisplay):
-                native_handoff_active = True
-
-            display = HandoffDisplay()
-            QualifiedDisplay(display, FakeContext(), slate).apply(Target(mode='laptop'))
-            self.assertEqual(display.calls, [('apply', 'laptop')])
-            self.assertTrue(device.state)
-            self.assertEqual(device.sets, [True, True])
-            self.assertIsNotNone(journal.load())
-            slate.close()
-
-    def test_physical_takeover_during_verification_keeps_the_tablet_lease(self):
-        with tempfile.TemporaryDirectory() as directory:
-            journal = SlateJournal(Path(directory) / 'slate.json')
-            journal.save(False, True)
-            device = FakeSlateDevice(True)
-            slate = SlateNotifier(device, journal, hardware_query=healthy(True))
-            slate.sync_mode('tent')
-
-            class TakeoverDisplay(FakeDisplay):
-                def verify_software_target(self, target):
-                    raise DisplayError(
-                        ErrorCode.DISPLAY_LOCK,
-                        'physical-tablet-took-over',
-                    )
-
-            display = TakeoverDisplay()
-            QualifiedDisplay(
-                display,
-                FakeContext(),
-                slate,
-                settle=lambda delay: None,
-            ).apply(Target(mode='tent'))
-            self.assertTrue(device.state)
-            self.assertEqual(device.sets, [True, True, True])
-            self.assertIsNotNone(journal.load())
-            slate.close()
+    def test_native_handoff_never_republishes_a_software_posture(self):
+        for mode in ('laptop', 'tent'):
+            with self.subTest(mode=mode):
+                display, slate = FakeDisplay(), mock.Mock()
+                if mode == 'laptop':
+                    display.native_handoff_active = True
+                else:
+                    display.verify_software_target = mock.Mock(
+                        side_effect=DisplayError(ErrorCode.DISPLAY_LOCK, 'physical-tablet-took-over'))
+                QualifiedDisplay(display, FakeContext(), slate, settle=lambda _: None).apply(Target(mode=mode))
+                self.assertEqual(display.calls, [('apply', mode)])
+                slate.sync_mode.assert_called_with('hardware')
+                slate.release.assert_not_called()
 
     def test_notification_failure_restores_display_and_releases_slate(self):
         slate = mock.Mock()
@@ -677,23 +393,19 @@ class QualifiedDisplayTests(unittest.TestCase):
         slate.sync_mode.assert_called_once_with('tent')
         slate.release.assert_not_called()
 
-    def test_context_loss_still_releases_the_slate_lease(self):
-        slate = mock.Mock()
+    def test_unqualified_session_cannot_rotate_the_display(self):
         display, context = FakeDisplay(), FakeContext()
-        original_apply = display.apply
+        context.available = False
+        with self.assertRaises(DisplayError) as caught:
+            QualifiedDisplay(display, context, service_registry=True).apply(Target(mode='tent'))
+        self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_UNAVAILABLE)
+        self.assertEqual(display.calls, [])
 
-        def apply(target):
-            original_apply(target)
-            context.available = False
-
-        display.apply = apply
+    def test_session_loss_mid_apply_releases_the_slate_lease(self):
+        display, context, slate = FakeDisplay(), FakeContext(), mock.Mock()
+        display.apply = lambda _: setattr(context, 'available', False)
         with self.assertRaises(DisplayError):
-            QualifiedDisplay(
-                display,
-                context,
-                slate,
-                settle=lambda delay: None,
-            ).apply(Target(mode='tent'))
+            QualifiedDisplay(display, context, slate, settle=lambda _: None).apply(Target(mode='tent'))
         slate.release.assert_called_once_with()
 
     def test_restore_releases_slate_even_if_display_restore_fails(self):
@@ -722,69 +434,3 @@ class QualifiedDisplayTests(unittest.TestCase):
         self.assertEqual(caught.exception.detail, 'native-session-control-transient')
         self.assertEqual(display.calls, [])
         slate.release.assert_not_called()
-
-    def test_genuine_context_loss_still_restores_and_releases(self):
-        display, context = FakeDisplay(), FakeContext()
-        context.available = False
-        context.snapshot = lambda: dict(
-            suspended=False,
-            presence=dict(active=True, locked=True),
-        )
-        slate = mock.Mock()
-        proxy = QualifiedDisplay(display, context, slate, settle=lambda delay: None)
-        with self.assertRaises(DisplayError) as caught:
-            proxy.apply(Target(mode='tent'))
-        self.assertEqual(caught.exception.detail, 'native session control is unavailable')
-        # Entry qualification loss fails before any write; the runtime failure
-        # mode owns the subsequent restore and CSM release.
-        self.assertEqual(display.calls, [])
-        slate.release.assert_not_called()
-
-
-class QualifiedSessionClientTests(unittest.TestCase):
-    def make_client(self, snapshot):
-        context = FakeContext()
-        context.available = False
-        context.snapshot = snapshot
-        state = StateSnapshot(
-            instance='fixture',
-            generation=1,
-            session_connected=True,
-        )
-        inner = mock.Mock()
-        inner.get_state.return_value = state
-        return QualifiedSessionClient(inner, context), inner
-
-    def test_stale_presence_blip_is_transient_and_does_not_report_lost(self):
-        client, inner = self.make_client(
-            lambda: dict(suspended=False, error=None, display_on=True, control_available=False,
-                         presence_stale=True,
-                         presence=dict(session_id=1, console_session_id=1, active=True, locked=False)),
-        )
-        with self.assertRaises(ServiceError) as caught:
-            client.get_state()
-        self.assertEqual(caught.exception.kind, FailureKind.UNAVAILABLE)
-        inner.session_update.assert_not_called()
-
-        with self.assertRaises(ServiceError) as caught:
-            client.session_update(1, False)
-        self.assertEqual(caught.exception.kind, FailureKind.UNAVAILABLE)
-        inner.session_update.assert_not_called()
-
-    def test_locked_console_is_still_an_immediate_rejection(self):
-        client, inner = self.make_client(
-            lambda: dict(suspended=False, presence=dict(active=True, locked=True)),
-        )
-        with self.assertRaises(ServiceError) as caught:
-            client.get_state()
-        self.assertEqual(caught.exception.kind, FailureKind.REJECTED)
-        inner.session_update.assert_called_once_with(
-            1,
-            False,
-            ErrorCode.DISPLAY_UNAVAILABLE,
-            'native-session-unavailable',
-        )
-
-
-if __name__ == '__main__':
-    unittest.main()

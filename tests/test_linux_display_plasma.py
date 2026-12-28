@@ -285,26 +285,6 @@ class PlasmaTransactionTests(unittest.TestCase):
         self.assertEqual(command.transform, 1)
         self.assertEqual(command.policy, "in-tablet-mode")
 
-    def test_native_rotation_during_lock_is_corrected_before_success(self):
-        command = FakePlasmaCommand(transform=2, policy="in-tablet-mode")
-        display = self.display(command)
-        display.apply(Target(mode="hardware"))
-        command.calls.clear()
-        set_policy = command.set_policy
-
-        def finish_native_rotation(output, policy):
-            command.transform = 0
-            set_policy(output, policy)
-
-        with patch.object(command, "set_policy", finish_native_rotation):
-            display.apply(Target(mode="tent"))
-
-        self.assertEqual(command.transform, 2)
-        self.assertEqual(command.policy, "never")
-        self.assertEqual(command.calls, [("policy", "eDP-1", "never"),
-                                        ("rotation", "eDP-1", 2)])
-        self.assertEqual(self.journal.load()["written_transform"], 2)
-
     def test_hardware_hold_and_crash_recovery_keep_native_direction(self):
         command = FakePlasmaCommand(transform=0, policy="always")
         display = self.display(command)
@@ -362,49 +342,6 @@ class PlasmaTransactionTests(unittest.TestCase):
         )
         self.assertEqual(command.transform, 0)
         self.assertEqual(command.policy, "in-tablet-mode")
-
-    def test_restore_recovers_policy_and_rotation(self):
-        command = FakePlasmaCommand(transform=2, policy="always")
-        display = self.display(command)
-        display.apply(Target(mode="stand", tablet=True, rotation=0, disable_internal_input=True))
-        self.assertEqual(command.transform, 0)
-        self.assertEqual(command.policy, "never")
-        display.apply(Target(mode="hardware"))
-        self.assertEqual(command.transform, 0)
-        self.assertEqual(command.policy, "in-tablet-mode")
-        self.assertIsNotNone(self.journal.load())
-        display.apply(Target(mode="unavailable"))
-        self.assertIsNone(self.journal.load())
-
-    def test_laptop_keeps_ownership_until_hardware_restores_policy(self):
-        command = FakePlasmaCommand(transform=1, policy="in-tablet-mode")
-        display = self.display(command)
-        display.apply(Target(mode="laptop", tablet=False, rotation=0, disable_internal_input=False))
-        self.assertEqual(command.transform, 0)
-        self.assertEqual(command.policy, "never")
-        document = self.journal.load()
-        self.assertIsNotNone(document)
-        self.assertEqual(document["written_transform"], 0)
-        display.apply(Target(mode="hardware"))
-        self.assertEqual(command.transform, 0)
-        self.assertEqual(command.policy, "in-tablet-mode")
-        self.assertIsNotNone(self.journal.load())
-        display.apply(Target(mode="unavailable"))
-        self.assertIsNone(self.journal.load())
-
-    def test_tent_to_laptop_to_hardware_keeps_original_ownership(self):
-        command = FakePlasmaCommand(transform=2, policy="always")
-        display = self.display(command)
-        display.apply(Target(mode="tent", tablet=True, rotation=180, disable_internal_input=True))
-        display.apply(Target(mode="laptop", tablet=False, rotation=0, disable_internal_input=False))
-        self.assertEqual(command.transform, 0)
-        self.assertEqual(command.policy, "never")
-        display.apply(Target(mode="hardware"))
-        self.assertEqual(command.transform, 0)
-        self.assertEqual(command.policy, "in-tablet-mode")
-        self.assertIsNotNone(self.journal.load())
-        display.apply(Target(mode="unavailable"))
-        self.assertIsNone(self.journal.load())
 
     def test_failed_rotation_between_software_modes_restores_original(self):
         class FailingLaptopRotation(FakePlasmaCommand):

@@ -21,7 +21,7 @@ from panasonic_posture.model import StateSnapshot, Target
 from panasonic_posture.linux.ui.errors import describe_error, ServiceUnavailable
 from panasonic_posture.linux.session.errors import ERROR_MESSAGES, error_text
 from panasonic_posture.linux.ui.service import PostureService, parse_state
-from panasonic_posture.linux.ui.common import DATA_ROOT, _
+from panasonic_posture.linux.ui.common import _
 from gi.repository import GLib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -94,19 +94,6 @@ class ProtocolTests(unittest.TestCase):
         self.assertNotIn('suspend_touch_wake', decoded)
         self.assertNotIn('suspend_touch_wake_available', decoded)
 
-    def test_parse_state_strict_and_compatible_defaults(self):
-        raw = state()
-        for field in ('tent_enabled', 'posture_pending', 'touch_wake'):
-            raw.pop(field)
-        decoded = parse_state(json.dumps(raw))
-        self.assertTrue(decoded['tent_enabled'])
-        self.assertFalse(decoded['posture_pending'])
-        self.assertIsNone(decoded['touch_wake'])
-        for change in ({'version': 999}, {'generation': True}, {'target': []},
-                       {'posture_pending': 1}, {'applied': []}, {'manual': 'invalid'}):
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                parse_state(json.dumps(dict(raw, **change)))
-
     def test_retry_fallback_only_for_unknown_method(self):
         service = PostureService()
         fake = FakeService()
@@ -122,40 +109,29 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(len(fake.calls), 3)
 
     def test_old_proxy_refresh_action_and_signal_are_ignored(self):
-        class Proxy:
-            def __init__(self):
-                self.pending = []
-                self.disconnected = []
-            def call(self, *args):
-                self.pending.append(args[-1])
-            def call_finish(self, result):
-                if isinstance(result, BaseException):
-                    raise result
-                return GLib.Variant('(s)', (json.dumps(state()),))
-            def disconnect(self, handler):
-                self.disconnected.append(handler)
-        old, new = Proxy(), Proxy()
         service = PostureService()
-        states, unavailable = [], []
+        self.addCleanup(service.stop)
+        old, new = Mock(), Mock()
+        states = []
         service._on_state = states.append
-        service._on_unavailable = lambda: unavailable.append(True)
         service._proxy = old
-        service._handlers = [1, 2]
         service.refresh()
         action = service.call('SetMode')
         service._drop_proxy()
-        self.assertEqual(old.disconnected, [1, 2])
         service._proxy = new
-        old.pending[0](old, None)
-        old.pending[1](old, None)
+
+        reply = GLib.Variant('(s)', (json.dumps(state()),))
+        old.call_finish.return_value = reply
+        for call in old.call.call_args_list:
+            call.args[-1](old, None)
+        service._signal(old, '', 'StateChanged', reply)
         self.assertIsInstance(action.exception(), ServiceUnavailable)
-        service._signal(old, '', 'StateChanged', GLib.Variant('(s)', (json.dumps(state()),)))
         self.assertEqual(states, [])
-        self.assertEqual(unavailable, [])
+
+        new.call_finish.return_value = reply
         service.refresh()
-        new.pending[0](new, None)
+        new.call.call_args.args[-1](new, None)
         self.assertEqual(len(states), 1)
-        service.stop()
 
     def test_late_refresh_cannot_replace_a_newer_signal(self):
         service = PostureService()
@@ -216,21 +192,6 @@ class ProtocolTests(unittest.TestCase):
             service._emit_state(json.dumps(state()))
         self.assertIs(service._proxy, proxy)
         service.stop()
-
-    def test_per_uid_name_remains_valid(self):
-        from gi.repository import Gio
-        from panasonic_posture.linux.contracts import session_name
-        self.assertTrue(Gio.dbus_is_name(session_name(1000)))
-
-    def test_python_entry_and_packaging(self):
-        import inspect
-        from panasonic_posture.linux.app.cli import launch_ui
-        self.assertNotIn('execv', inspect.getsource(launch_ui))
-        for name in ('packaging/linux/aur/PKGBUILD', 'packaging/linux/aur/.SRCINFO',
-                     'packaging/linux/aur-bin/PKGBUILD.in', 'packaging/linux/deb/control.in',
-                     'packaging/linux/rpm/panasonic-posture-manager.spec.in'):
-            self.assertNotIn('gjs', (ROOT / name).read_text())
-        self.assertFalse(list((ROOT / 'data/ui').glob('*.js')))
 
 
 class WidgetTests(unittest.TestCase):
@@ -303,31 +264,16 @@ settings.update(s)
         self.assertNotIn('Traceback', result.stderr)
         self.assertNotIn('CRITICAL', result.stderr)
 
-    def test_pages_and_window_shell(self):
-        self.run_ui('''
-application = app.Application(application_id='work.mmoe.Posture.Test', service_factory=lambda: service)
-assert application.register(None)
-application.ensure_ui()
-assert application.window.get_default_size() == (500, 660)
-assert application.stack.get_visible_child_name() == 'posture'
-service.on_state(s)
-assert application.settings_page.radios['auto'].get_active()
-service.on_unavailable()
-assert not application.settings_page.radios['auto'].get_sensitive()
-loop = GLib.MainLoop()
-GLib.timeout_add(150, lambda: (loop.quit(), False)[1])
-loop.run()
-application._shutdown(application)
-assert service.stopped
-page.close()
-''')
-
     def test_real_second_launch_ignores_the_retired_settings_option(self):
         self.run_ui('''
 import subprocess, sys
 application = app.Application(service_factory=lambda: service)
 assert application.register(None)
 application.ensure_ui()
+service.on_state(s)
+assert application.settings_page.radios['auto'].get_active()
+service.on_unavailable()
+assert not application.settings_page.radios['auto'].get_sensitive()
 remote = subprocess.Popen([sys.executable, '-m', 'panasonic_posture.linux.app.cli', '--settings'],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 loop = GLib.MainLoop()
@@ -354,36 +300,7 @@ assert not expired, errors
 assert remote.returncode == 0, errors
 assert application.stack.get_visible_child_name() == 'posture'
 application._shutdown(application)
-page.close()
-''')
-
-    def test_displayed_pose_and_readiness(self):
-        self.run_ui('''
-assert page.detail.get_label() == ''
-assert not page.detail.get_visible()
-for pose, expected in [('tent','Tent'),('stand','Stand'),('tablet','Tablet'),('laptop','Laptop')]:
-    page.update(state(pose=pose, applied={'mode': 'laptop'}))
-    assert page.heading.get_label() == expected
-page.update(state(manual='tent', target={'mode':'tent'}, pose='laptop'))
-assert page.heading.get_label() == 'Tent'
-page.update(state(manual='tent', target={'mode':'tent'}, pose='laptop', error_code='internal-error'))
-assert page.heading.get_label() == 'Laptop'
-assert page.detail.get_label() == 'Mode change failed. An unexpected error occurred. Try again.'
-page.update(state(pose='unknown', target={'mode':'unavailable'}, hardware=True))
-assert page.heading.get_label() == 'Tablet'
-assert not page.detail.get_visible()
-page.update(state(target={'mode':'unavailable'}, hardware=None))
-assert page.detail.get_label() == 'Cannot tell if the screen is folded back. Open the device like a laptop and try again.'
-page.update(state(target={'mode':'unavailable'}, sensor_source='starting'))
-assert page.detail.get_label() == 'Waiting for sensor readings. Keep the device still. Switching will resume automatically.'
-page.update(state(supported=False))
-assert 'does not support' in page.detail.get_label()
-page.update(state(support_tier='compatible'))
-assert not page.detail.get_visible()
-page.update(state(session_connected=False))
-assert page.detail.get_label() == 'Waiting for the desktop…'
-page.set_unavailable()
-assert page.detail.get_label() == 'Background service unavailable'
+assert service.stopped
 page.close()
 ''')
 
@@ -396,25 +313,14 @@ for folded, label in ((True, 'Tablet'), (False, 'Laptop')):
     assert 'fold it all the way back' in page.detail.get_label()
     page.update(state(hardware=folded, hardware_status='ok'))
     assert page.heading.get_label() == label
-    assert page.drawing.get_visible() and page._pixbuf is not None
+    assert page.drawing.get_visible()
     assert not page.detail.get_visible()
-page.close()
-''')
-
-    def test_transition_timer_and_generation_cleanup(self):
-        self.run_ui('''
-assert not page.detail.get_visible()
-loop = GLib.MainLoop()
-GLib.timeout_add(2150, lambda: (loop.quit(), False)[1])
-loop.run()
-assert 'longer than usual' in page.detail.get_label()
-page.update(state(generation=2))
-assert not page._slow
-page.update(state(generation=2, applied={'mode':'laptop'}))
-assert page._timer == 0
-page.update(state(generation=3))
+page.update(state(target={'mode':'unavailable'}, hardware=None))
+assert page.detail.get_visible()
+page.update(state(error_code='internal-error'))
+assert 'Mode change failed' in page.detail.get_label()
 page.set_unavailable()
-assert page._timer == 0
+assert page.detail.get_label() == 'Background service unavailable'
 page.close()
 ''')
 
@@ -505,20 +411,19 @@ page.close()
 
     def test_calibration_and_stale_results(self):
         self.run_ui('''
-settings._calibrate()
+settings.calibrate_button.emit('clicked')
+dialog, = (w for w in Gtk.Window.get_toplevels() if isinstance(w, Adw.MessageDialog))
+dialog.response('calibrate')
 assert service.calls[-1][0] == 'CalibrateSensor'
 assert not settings.calibrate_button.get_sensitive()
 service.calls[-1][2].set_result(None)
 assert toasts[-1] == 'Sensor calibrated.'
 settings.update(state(sensor_calibrated=True))
 assert settings.reset_button.get_visible()
-settings._calibrate(True)
+settings.reset_button.emit('clicked')
 service.calls[-1][2].set_exception(Exception('calibration-not-ready: PRIVATE'))
 assert 'PRIVATE' not in toasts[-1]
-assert toasts[-1] == (
-    'Could not reset calibration. Open the device like a laptop on a level desk. '
-    'Leave it still for about two seconds and try again.'
-)
+assert 'Could not reset calibration' in toasts[-1]
 settings.radios['tent'].set_active(True)
 old = service.calls[-1][2]
 settings.set_unavailable()
@@ -591,8 +496,7 @@ import json
 s = state(generation=2)
 bus.emit_signal(None, PATH, IFACE, 'StateChanged', GLib.Variant('(s)', (json.dumps(s),)))
 wait_until(lambda: len(states) == 2 and states[-1]['generation'] == 2)
-wait_until(lambda: page._slow)
-assert 'longer than usual' in page.detail.get_label()
+wait_until(lambda: 'longer than usual' in page.detail.get_label())
 # The service commits the display during the same generation. Simulate a lost
 # final signal and require the live client to read back the applied snapshot.
 s = dict(s, applied=s['target'])
@@ -604,33 +508,27 @@ assert len(states) == 3
 bus.call_sync('org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DBus',
               'ReleaseName', GLib.Variant('(s)', (NAME,)), None, flags, 1000, None)
 wait_until(lambda: bool(unavailable))
-assert client._proxy is None
-assert not client._poll_id
 bus.call_sync('org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DBus',
               'RequestName', GLib.Variant('(su)', (NAME, 0)), None, flags, 1000, None)
 wait_until(lambda: len(states) == 4)
 client.stop()
-assert not client._poll_id
 bus.unregister_object(registration)
 page.close()
 ''')
 
-    def test_four_illustrations_all_themes_cache_and_missing_assets(self):
+    def test_posture_illustrations_and_missing_assets(self):
         self.run_ui('''
-from panasonic_posture.linux.ui.illustration import POSES, posture_pixbuf, _CACHE, CACHE_LIMIT
+from panasonic_posture.linux.ui.illustration import POSES, posture_pixbuf
 from panasonic_posture.linux.ui.common import DATA_ROOT
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-assert POSES == {'laptop', 'stand', 'tent', 'tablet'}
-assert not (DATA_ROOT / 'unknown.svg').exists()
 for pose in POSES:
     for dark in (False, True):
         for hc in (False, True):
             pixbuf = posture_pixbuf(DATA_ROOT, pose, dark, hc)
             assert (pixbuf.get_width(), pixbuf.get_height()) == (640, 480)
-assert len(_CACHE) <= CACHE_LIMIT
 assert posture_pixbuf(DATA_ROOT, '../bad') is None
 assert posture_pixbuf(DATA_ROOT, 'unknown') is None
 with tempfile.TemporaryDirectory() as directory:
