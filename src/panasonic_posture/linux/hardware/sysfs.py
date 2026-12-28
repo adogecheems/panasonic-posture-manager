@@ -47,6 +47,7 @@ INPUT_PROP_DIRECT = 0x01
 INPUT_PROP_BUTTONPAD = 0x05
 BUS_USB = 0x03
 BUS_BLUETOOTH = 0x05
+BUS_VIRTUAL = 0x06
 
 CAPABILITY_FILES = ("ev", "key", "rel", "abs", "msc", "sw", "led", "snd", "ff")
 
@@ -156,6 +157,7 @@ def _features(
         "tablet_switch": bool(switches & (1 << SW_TABLET_MODE)),
         "switch_only": (
             bool(event_types & (1 << EV_SW))
+            and not event_types & (1 << EV_KEY)
             and keys == 0
             and switches == (1 << SW_TABLET_MODE)
         ),
@@ -200,7 +202,7 @@ def input_device_info(event_dir: str | Path) -> dict[str, Any] | None:
     vendor_text = _optional_text(device_dir / "id" / "vendor")
     product_text = _optional_text(device_dir / "id" / "product")
     bustype = _hex_value(bustype_text)
-    virtual = name == RELAY_VIRTUAL_NAME or (bool(phys) and phys == RELAY_VIRTUAL_PHYS)
+    virtual = bustype == BUS_VIRTUAL or name == RELAY_VIRTUAL_NAME or phys == RELAY_VIRTUAL_PHYS
 
     capabilities: dict[str, int] = {}
     capabilities_error: str | None = None
@@ -260,25 +262,24 @@ def input_devices(sysfs_root: str | Path | None = None) -> list[dict[str, Any]]:
     return devices
 
 
-def _switch_candidate(event_dir: Path, switch_name: str | None) -> dict[str, Any] | None:
-    """Return a candidate description if the sysfs entry is a safe switch."""
+def _switch_candidate(event_dir: Path) -> dict[str, Any] | None:
+    """Identify physical tablet switches, including unsafe mixed nodes."""
     device_dir = event_dir / "device"
-    try:
-        name = read_text(device_dir / "name").strip()
-    except FileNotFoundError:
-        return None
-    if not name:
-        return None
-    if switch_name is not None and name != switch_name:
-        return None
-    phys = _optional_text(device_dir / "phys")
-    if name == RELAY_VIRTUAL_NAME or (bool(phys) and phys == RELAY_VIRTUAL_PHYS):
-        return None
-
     capabilities = read_capabilities(device_dir)
     switches = capabilities.get("sw")
     if switches is None or not switches & (1 << SW_TABLET_MODE):
         return None  # not a tablet-switch-like device; other switches ignored
+    if int(read_text(device_dir / "id" / "bustype"), 16) == BUS_VIRTUAL:
+        return None
+    name = read_text(device_dir / "name").strip()
+    if not name:
+        raise _CandidateError("tablet switch has no device name")
+    try:
+        phys = read_text(device_dir / "phys").strip()
+    except FileNotFoundError:
+        phys = ""
+    if name == RELAY_VIRTUAL_NAME or phys == RELAY_VIRTUAL_PHYS:
+        return None
     # From here on the device claims the tablet switch bit.  Require complete,
     # safe evidence; otherwise fail closed instead of reporting "absent".
     event_types = capabilities.get("ev")
@@ -289,15 +290,9 @@ def _switch_candidate(event_dir: Path, switch_name: str | None) -> dict[str, Any
         )
     # Mirror backend/linux/switch.c exactly: a device that declares EV_KEY events is
     # not a switch-only aggregation source, even when its key bitmap is empty.
-    if event_types & (1 << EV_KEY):
-        return None
-    if keys != 0:
-        return None
-    if not event_types & (1 << EV_SW):
-        return None
-    if switches != (1 << SW_TABLET_MODE):
-        return None
-    return {"event": event_dir.name, "name": name, "phys": phys}
+    dedicated = (bool(event_types & (1 << EV_SW)) and not event_types & (1 << EV_KEY)
+                 and keys == 0 and switches == (1 << SW_TABLET_MODE))
+    return {"event": event_dir.name, "name": name, "phys": phys, "dedicated": dedicated}
 
 
 def _default_open(path: str) -> int:
@@ -352,14 +347,14 @@ def _read_state(
 
 
 def _scan_candidates(
-    entries: tuple[Path, ...], switch_name: str | None
+    entries: tuple[Path, ...],
 ) -> tuple[list[dict[str, Any]], int, HardwareStatus | None]:
-    """Enumerate safe switch candidates without opening device nodes."""
+    """Enumerate physical switch nodes before applying any name preference."""
     candidates: list[dict[str, Any]] = []
     errors = 0
     for event_dir in entries:
         try:
-            candidate = _switch_candidate(event_dir, switch_name)
+            candidate = _switch_candidate(event_dir)
         except PermissionError:
             _LOG.warning("permission denied reading %s", event_dir)
             return [], 0, HardwareStatus.PERMISSION
@@ -405,28 +400,6 @@ def _read_candidates(
             errors += 1
             _LOG.warning("cannot read %s: %s", candidate["event"], exc)
     return matches, errors, None
-
-
-def _discover_and_read(
-    entries: tuple[Path, ...],
-    dev: Path,
-    switch_name: str | None,
-    opener: Callable[[str], int],
-    ioctl_call: Callable[..., Any],
-) -> tuple[
-    list[dict[str, Any]],
-    list[tuple[dict[str, Any], bool]],
-    int,
-    HardwareStatus | None,
-]:
-    """Run full discovery and read all candidates through one code path."""
-    candidates, errors, failure = _scan_candidates(entries, switch_name)
-    if failure is not None:
-        return [], [], errors, failure
-    matches, read_errors, failure = _read_candidates(
-        dev, candidates, opener, ioctl_call
-    )
-    return candidates, matches, errors + read_errors, failure
 
 
 def _combine_switch_result(
@@ -552,20 +525,25 @@ class SwitchReader:
             return self._cached_result
         self._event_names = names
 
-        candidates, matches, errors, failure = _discover_and_read(
-            tuple(self._root / name for name in names),
-            self._dev,
-            self._switch_name,
-            self._opener,
-            self._ioctl,
-        )
+        nodes, errors, failure = _scan_candidates(tuple(self._root / name for name in names))
+        # Even a mixed node retires the boot sample, but only a dedicated
+        # switch may be opened. Never retry with another device after I/O fails.
+        candidates = [node for node in nodes if node["dedicated"]]
+        if nodes and not candidates:
+            failure = HardwareStatus.READ_ERROR
+        preferred = [node for node in candidates if node["name"] == self._switch_name]
+        if failure is None:
+            matches, read_errors, failure = _read_candidates(
+                self._dev, preferred or candidates, self._opener, self._ioctl
+            )
+            errors += read_errors
         if failure is not None:
             result: tuple[bool | None, HardwareStatus] = (None, failure)
             self._candidate = None
         else:
             result = _combine_switch_result(matches, errors)
             self._candidate = (
-                candidates[0] if result[1] == HardwareStatus.OK else None
+                matches[0][0] if result[1] == HardwareStatus.OK else None
             )
         self._cached_result = result
         self._next_scan = current + self._rescan_seconds

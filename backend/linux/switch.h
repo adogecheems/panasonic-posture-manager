@@ -1,6 +1,8 @@
 #ifndef PPM_SWITCH_H
 #define PPM_SWITCH_H
 
+#include <sys/types.h>
+
 /* SW_TABLET_MODE lives in linux/input-event-codes.h; mirrored here so the
  * capability arithmetic in switch.c stays readable. */
 #define PPM_SW_TABLET_MODE 0x01
@@ -10,15 +12,12 @@ struct switch_hardware {
     int present; /* number of safe physical tablet switches: 0, 1 or > 1 */
     int value;   /* 0/1 when present == 1 and readable, otherwise -1 */
     int error;   /* 1 when a matching switch existed but its state failed */
+    dev_t device;
+    ino_t inode;
 };
 
-/*
- * Capability-only verification of an open event device.  A safe aggregation
- * source carries EV_SW and no EV_KEY, and exactly SW_TABLET_MODE.  The
- * relay's own uinput device is always rejected; when wanted != NULL the
- * device name must match exactly.
- */
-int switch_is_tablet(int fd, const char *wanted);
+/* Revalidate an existing grab against the latest unambiguous selection. */
+int switch_matches(int fd, const struct switch_hardware *scan);
 
 /*
  * Enumerate /dev/input/event* and fill out with the physical tablet switch

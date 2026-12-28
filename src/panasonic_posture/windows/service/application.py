@@ -59,13 +59,14 @@ def create_hardware_runtime(
     resolved_profile = profile if profile is not None else resolve_windows_profile()
     sensor = WindowsSensor(
         mount_matrix=resolved_profile.mount_matrix,
+        accel_name=resolved_profile.accel_name,
         include_orientation=False,
     )
     switch = IndicatorSwitch(
         clock=clock,
         fallback_factory=lambda: AcpiPhysicalSwitch(trusted_startup_baseline=False),
     )
-    controller = Controller(config=getattr(resolved_profile, 'policy', None), input_control=False)
+    controller = Controller(config=resolved_profile.policy, input_control=False)
     engine = Engine(
         controller=controller,
         sensor=sensor,

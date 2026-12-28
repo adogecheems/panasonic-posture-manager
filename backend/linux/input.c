@@ -2,8 +2,8 @@
  * Internal keyboard/touchpad discovery and grabbing.
  *
  * Discovery is capability-based and never trusts device names on its own:
- * external USB/Bluetooth devices are rejected by bus and phys, and a profile
- * supplied exact name is still capability-checked.  A grab failure is not
+ * external USB/Bluetooth devices are rejected by bus and phys, and names
+ * only disambiguate capable devices.  A grab failure is not
  * fatal: the caller retries while the aggregate tablet mode stays on.
  */
 #include "input.h"
@@ -51,7 +51,7 @@ static int has_bit(const unsigned char *bits, int code) {
 }
 
 static int external_device(const struct input_id *id, const char *phys) {
-    if (id->bustype == BUS_USB || id->bustype == BUS_BLUETOOTH)
+    if (id->bustype == BUS_USB || id->bustype == BUS_BLUETOOTH || id->bustype == BUS_VIRTUAL)
         return 1;
     return contains_ci(phys, "usb") || contains_ci(phys, "bluetooth");
 }
@@ -80,11 +80,14 @@ struct device_info {
 
 static int read_device_info(int fd, struct device_info *info) {
     memset(info, 0, sizeof *info);
-    if (ioctl(fd, EVIOCGNAME(sizeof info->name), info->name) < 0)
+    if (ioctl(fd, EVIOCGNAME(sizeof info->name), info->name) < 0 || !info->name[0])
         return -1;
     info->name[sizeof info->name - 1] = '\0';
-    if (ioctl(fd, EVIOCGPHYS(sizeof info->phys), info->phys) < 0)
+    if (ioctl(fd, EVIOCGPHYS(sizeof info->phys), info->phys) < 0) {
+        if (errno != ENOENT)
+            return -1;
         info->phys[0] = '\0';
+    }
     info->phys[sizeof info->phys - 1] = '\0';
     if (ioctl(fd, EVIOCGID, &info->id) < 0)
         return -1;
@@ -92,50 +95,61 @@ static int read_device_info(int fd, struct device_info *info) {
     return 0;
 }
 
-static int keyboard_candidate(int fd, const struct device_info *info,
-                              const char *wanted) {
+/* Distinguish internal buses from device names supplied by the firmware.
+ * In particular, an I2C keyboard need not have an English name. */
+static int internal_bus(const struct input_id *id) {
+    return id->bustype == BUS_I8042 || id->bustype == BUS_I2C || id->bustype == BUS_SPI ||
+           id->bustype == BUS_ISA || id->bustype == BUS_ISAPNP || id->bustype == BUS_RMI;
+}
+
+static int keyboard_candidate(int fd, const struct device_info *info) {
+    unsigned char keys[(KEY_CNT + 7) / 8] = {0};
+    unsigned long types = 0;
+
+    if (info->own || external_device(&info->id, info->phys))
+        return 0;
+    if (!internal_bus(&info->id) &&
+        (!info->phys[0] || (info->id.bustype != BUS_HOST &&
+         !contains_ci(info->phys, "isa") && !contains_ci(info->phys, "i8042"))))
+        return 0;
+    /* Never suppress a switch or a touch panel sharing the same node. */
+    if (ioctl(fd, EVIOCGBIT(0, sizeof types), &types) < 0)
+        return -1;
+    if (!(types & (1UL << EV_KEY)) || (types & ((1UL << EV_SW) | (1UL << EV_ABS))))
+        return 0;
+    if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) < 0)
+        return -1;
+    return has_bit(keys, KEY_A) && has_bit(keys, KEY_Z);
+}
+
+static int touchpad_candidate(int fd, const struct device_info *info) {
+    unsigned long props = 0, types = 0;
+    unsigned char axes[(ABS_CNT + 7) / 8] = {0};
     unsigned char keys[(KEY_CNT + 7) / 8] = {0};
 
     if (info->own || external_device(&info->id, info->phys))
         return 0;
-    if (wanted != NULL) {
-        /* A profile name only disambiguates; capabilities and the external
-         * bus/phys exclusion above still apply. */
-        if (strcmp(info->name, wanted) != 0)
-            return 0;
-    } else {
-        if (info->phys[0] == '\0')
-            return 0;
-        if (!contains_ci(info->name, "keyboard") &&
-            !contains_ci(info->phys, "isa") &&
-            !contains_ci(info->phys, "i8042"))
-            return 0;
-    }
-    return ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) >= 0 &&
-           has_bit(keys, KEY_A) && has_bit(keys, KEY_Z);
-}
-
-static int touchpad_candidate(int fd, const struct device_info *info,
-                              const char *wanted) {
-    unsigned long props = 0;
-    unsigned char axes[(ABS_CNT + 7) / 8] = {0};
-
-    if (info->own || external_device(&info->id, info->phys))
+    if (!info->phys[0] && !internal_bus(&info->id))
         return 0;
-    if (wanted != NULL && strcmp(info->name, wanted) != 0)
+    if (ioctl(fd, EVIOCGBIT(0, sizeof types), &types) < 0)
+        return -1;
+    if (!(types & (1UL << EV_ABS)) || (types & (1UL << EV_SW)))
         return 0;
-    if (wanted == NULL && info->phys[0] == '\0')
+    if ((types & (1UL << EV_KEY)) && ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) < 0)
+        return -1;
+    if (has_bit(keys, KEY_A) || has_bit(keys, KEY_Z))
         return 0;
     /* An unreadable property mask cannot rule out a direct touchscreen. */
-    if (ioctl(fd, EVIOCGPROP(sizeof props), &props) < 0 ||
-        (props & (1UL << INPUT_PROP_DIRECT)))
+    if (ioctl(fd, EVIOCGPROP(sizeof props), &props) < 0)
+        return -1;
+    if (props & (1UL << INPUT_PROP_DIRECT))
         return 0;
-    if (wanted == NULL &&
-        !(props & ((1UL << INPUT_PROP_POINTER) | (1UL << INPUT_PROP_BUTTONPAD))) &&
-        !contains_ci(info->phys, "i2c"))
+    if (!(props & ((1UL << INPUT_PROP_POINTER) | (1UL << INPUT_PROP_BUTTONPAD))) &&
+        info->id.bustype != BUS_I2C && !contains_ci(info->phys, "i2c"))
         return 0;
-    return ioctl(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes) >= 0 &&
-           has_bit(axes, ABS_MT_POSITION_X);
+    if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes) < 0)
+        return -1;
+    return has_bit(axes, ABS_MT_POSITION_X);
 }
 
 /* Return -1 when a failed capability query leaves another panel possible. */
@@ -251,10 +265,10 @@ int input_touch_activity(int fd, int *desynchronized) {
 }
 
 static int slot_candidate(int fd, const struct device_info *info,
-                          int slot, const char *wanted) {
+                          int slot) {
     if (slot == PPM_INPUT_KEYBOARD)
-        return keyboard_candidate(fd, info, wanted);
-    return touchpad_candidate(fd, info, wanted);
+        return keyboard_candidate(fd, info);
+    return touchpad_candidate(fd, info);
 }
 
 void input_init(struct input_set *set) {
@@ -299,7 +313,8 @@ int input_acquire(struct input_set *set, const char *keyboard_name,
                   const char *touchpad_name) {
     glob_t paths;
     struct device_info infos[PPM_INPUT_DEVICES];
-    int found[PPM_INPUT_DEVICES];
+    struct relay_match found[PPM_INPUT_DEVICES] = {0};
+    const char *wanted[PPM_INPUT_DEVICES] = {keyboard_name, touchpad_name};
     int returned;
     int slot;
     size_t index;
@@ -310,7 +325,7 @@ int input_acquire(struct input_set *set, const char *keyboard_name,
         return -1;
     input_release(set);
     for (slot = 0; slot < PPM_INPUT_DEVICES; slot++) {
-        found[slot] = -1;
+        found[slot].fd = -1;
         memset(&infos[slot], 0, sizeof infos[slot]);
     }
 
@@ -326,54 +341,51 @@ int input_acquire(struct input_set *set, const char *keyboard_name,
         const char *device_path = paths.gl_pathv[index];
         struct device_info info;
         int descriptor;
-        int candidate;
+        int candidate, eligible;
 
         if (device_path == NULL)
-            continue;
+            goto cleanup;
         descriptor = relay_open_event_device(device_path);
         if (descriptor < 0)
-            continue;
+            goto cleanup;
         if (read_device_info(descriptor, &info) < 0 ||
             !relay_identity_matches_sysfs(descriptor, device_path)) {
             /* Reject a recycled/renamed node instead of grabbing it. */
             close(descriptor);
-            continue;
+            goto cleanup;
         }
-        if (keyboard_candidate(descriptor, &info, keyboard_name))
-            candidate = PPM_INPUT_KEYBOARD;
-        else if (touchpad_candidate(descriptor, &info, touchpad_name))
-            candidate = PPM_INPUT_TOUCHPAD;
-        else
-            candidate = -1;
-        if (candidate < 0) {
-            close(descriptor);
-            continue;
+        for (candidate = 0; candidate < PPM_INPUT_DEVICES; candidate++) {
+            eligible = slot_candidate(descriptor, &info, candidate);
+            if (eligible != 0)
+                break;
         }
-        if (found[candidate] >= 0) {
-            /* Ambiguous match: refuse to guess. */
-            relay_log("ambiguous internal input device for slot %d", candidate);
+        if (eligible < 0) {
+            /* An unreadable alternative could be the preferred device. */
             close(descriptor);
             goto cleanup;
         }
-        found[candidate] = descriptor;
-        infos[candidate] = info;
+        if (candidate == PPM_INPUT_DEVICES) {
+            close(descriptor);
+            continue;
+        }
+        if (relay_consider(&found[candidate], descriptor, info.name, wanted[candidate]))
+            infos[candidate] = info;
     }
-
-    if (found[PPM_INPUT_KEYBOARD] < 0 || found[PPM_INPUT_TOUCHPAD] < 0)
+    if (found[PPM_INPUT_KEYBOARD].count != 1 || found[PPM_INPUT_TOUCHPAD].count != 1)
         goto cleanup;
 
     for (slot = 0; slot < PPM_INPUT_DEVICES; slot++) {
-        if (!keys_idle(found[slot])) {
+        if (!keys_idle(found[slot].fd)) {
             status = PPM_INPUT_ACQUIRE_BUSY;
             goto cleanup;
         }
     }
     for (slot = 0; slot < PPM_INPUT_DEVICES; slot++) {
-        if (ioctl(found[slot], EVIOCGRAB, 1) < 0) {
+        if (ioctl(found[slot].fd, EVIOCGRAB, 1) < 0) {
             relay_log_errno("EVIOCGRAB");
             while (slot > 0) {
                 slot--;
-                (void)ioctl(found[slot], EVIOCGRAB, 0);
+                (void)ioctl(found[slot].fd, EVIOCGRAB, 0);
             }
             goto cleanup;
         }
@@ -384,10 +396,10 @@ int input_acquire(struct input_set *set, const char *keyboard_name,
      * leaving a stuck key: re-check after grabbing and back off if needed.
      */
     for (slot = 0; slot < PPM_INPUT_DEVICES; slot++) {
-        if (!keys_idle(found[slot])) {
+        if (!keys_idle(found[slot].fd)) {
             relay_log("keys pressed while grabbing; releasing grabs");
             while (slot >= 0) {
-                (void)ioctl(found[slot], EVIOCGRAB, 0);
+                (void)ioctl(found[slot].fd, EVIOCGRAB, 0);
                 slot--;
             }
             status = PPM_INPUT_ACQUIRE_BUSY;
@@ -396,8 +408,8 @@ int input_acquire(struct input_set *set, const char *keyboard_name,
     }
 
     for (slot = 0; slot < PPM_INPUT_DEVICES; slot++) {
-        set->fds[slot] = found[slot];
-        found[slot] = -1;
+        set->fds[slot] = found[slot].fd;
+        found[slot].fd = -1;
         memcpy(set->names[slot], infos[slot].name, sizeof set->names[slot]);
         set->names[slot][sizeof set->names[slot] - 1] = '\0';
         memcpy(set->phys[slot], infos[slot].phys, sizeof set->phys[slot]);
@@ -408,8 +420,8 @@ int input_acquire(struct input_set *set, const char *keyboard_name,
 cleanup:
     globfree(&paths);
     for (slot = 0; slot < PPM_INPUT_DEVICES; slot++) {
-        if (found[slot] >= 0)
-            close(found[slot]);
+        if (found[slot].fd >= 0)
+            close(found[slot].fd);
     }
     if (!success) {
         input_release(set);
@@ -434,7 +446,7 @@ int input_lost(const struct input_set *set) {
             strcmp(info.phys, set->phys[slot]) != 0)
             return 1;
         /* Same-name replacement: re-run the capability predicate as well. */
-        if (!slot_candidate(set->fds[slot], &info, slot, set->names[slot]))
+        if (slot_candidate(set->fds[slot], &info, slot) != 1)
             return 1;
     }
     return 0;

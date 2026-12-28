@@ -189,6 +189,17 @@ class BootTests(unittest.TestCase):
         boot_fold.probe()
         self.assertIs(boot_switch.take_boot_sample(), True)
 
+    def test_changing_the_intel_hid_source_invalidates_the_handoff(self):
+        source = 'bus/platform/drivers/intel-hid/INT33D5:00/firmware_node/path'
+        for replacement in (b'\\_SB_.HID2', b'\\_SB_.PCI0.HIDD'):
+            with self.subTest(replacement=replacement):
+                self.write(source, b'\\_SB_.HIDD')
+                boot_fold.probe()
+                self.write(source, replacement)
+                self.assertIsNone(boot_switch.take_boot_sample())
+                self.write(source, b'\\_SB_.HIDD')
+                self.assertIsNone(boot_switch.take_boot_sample())
+
     def test_existing_module_is_never_unloaded_or_used_when_writable(self):
         for flag, expected in ((b'Y', None), (b'N', True)):
             with self.subTest(flag=flag):

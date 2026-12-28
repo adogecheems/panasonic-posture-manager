@@ -22,7 +22,7 @@ from ...presentation import PosePresentation
 from ...service.engine import Engine
 from .access import AccessControl
 from .actuator import Actuator
-from ..hardware.boot_switch import event_source_available, take_boot_sample
+from ..hardware.boot_switch import EventSource, event_device, take_boot_sample
 from ..hardware.profile import load_profile
 from ..hardware.sysfs import SwitchReader
 from .sensor import SensorManager, linux_sample_clock
@@ -37,6 +37,7 @@ class _BootSwitch:
 
     _reader: SwitchReader
     _sample: bool | None
+    _source: EventSource
 
     def read(self) -> tuple[bool | None, HardwareStatus]:
         # Discard first so even a failed read or a lost event source prevents
@@ -44,7 +45,7 @@ class _BootSwitch:
         sample, self._sample = self._sample, None
         value, status = self._reader.read()
         if (sample is not None and value is False and status is HardwareStatus.ABSENT
-                and event_source_available()):
+                and event_device() == self._source):
             self._sample = sample
             return sample, HardwareStatus.OK
         return value, status
@@ -111,10 +112,11 @@ class ServiceApplication:
         if resolved_switch is None:
             name = getattr(resolved_profile, "switch_name", None)
             resolved_switch = SwitchReader(name)
-            if not development and name in (None, "Intel HID switches"):
-                sample = take_boot_sample()
-                if sample is not None:
-                    resolved_switch = _BootSwitch(resolved_switch, sample)
+            if not development:
+                source = event_device()
+                sample = take_boot_sample(source)
+                if sample is not None and source is not None:
+                    resolved_switch = _BootSwitch(resolved_switch, sample, source)
         resolved_actuator = (
             actuator if actuator is not None else Actuator(resolved_profile)
         )

@@ -14,7 +14,7 @@ The display on a Panasonic Let's note can turn the wrong way in tent or stand mo
 
 ## Supported devices and installation
 
-The app has been tested on the Panasonic Let's note QV8, QV9 and QV1 series. Support for other 360° convertibles, including the RZ series, depends on hardware compatibility.
+The app has been tested on the Panasonic Let's note QV8, QV9 and QV1 series. On other 360° convertibles, including the RZ series and models from other brands, Windows and Linux enable the features supported by the hardware. You don’t need to select a model.
 
 | System | Installation steps |
 | --- | --- |

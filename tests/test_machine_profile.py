@@ -34,6 +34,15 @@ class ProfilePolicyTests(unittest.TestCase):
         self.assertEqual(found.id, "cfqv8")
         self.assertEqual(found.accel_name, "accel_3d")
 
+    def test_legacy_disabled_profile_keeps_only_device_and_tuning_information(self):
+        self.write("legacy", support_tier="unsupported", accel_name="panel",
+                   policy={"stable_seconds": 0.65})
+        found = load_profile(self.identity, self.root)
+        self.assertTrue(found.supported)
+        self.assertEqual(found.support_tier, "compatible")
+        self.assertEqual((found.id, found.accel_name), ("legacy", "panel"))
+        self.assertEqual(found.policy.stable_seconds, 0.65)
+
     def test_longer_model_numbers_do_not_inherit_shorter_family_hints(self):
         profiles = Path(__file__).resolve().parents[1] / "data" / "profiles"
         for product in ("CFQV10", "CF-QV81", "CFQV90-TEST"):

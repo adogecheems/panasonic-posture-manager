@@ -238,12 +238,16 @@ static void emit_if_changed(struct relay_state *relay, double now) {
 
 /* --- Physical switch ownership ------------------------------------------- */
 
-static void release_monitor(struct relay_state *relay, int announce) {
+static void close_monitor_fd(struct relay_state *relay) {
     if (relay->monitor_fd >= 0) {
         (void)ioctl(relay->monitor_fd, EVIOCGRAB, 0);
         close(relay->monitor_fd);
         relay->monitor_fd = -1;
     }
+}
+
+static void release_monitor(struct relay_state *relay, int announce) {
+    close_monitor_fd(relay);
     relay->hardware_state = 0;
     relay->output = -1;
     relay->reported_hardware = -1;
@@ -257,22 +261,32 @@ static void release_monitor(struct relay_state *relay, int announce) {
     }
 }
 
-static int attach_monitor(struct relay_state *relay, int announce) {
+static int attach_monitor(struct relay_state *relay, const struct switch_hardware *scan,
+                          int announce) {
     int state;
     int candidate;
 
     candidate = switch_monitor(relay->options.switch_name);
     if (candidate < 0)
         return -1;
+    if (!switch_matches(candidate, scan)) {
+        close(candidate);
+        return -1;
+    }
     if (ioctl(candidate, EVIOCGRAB, 1) < 0) {
         relay_log_errno("cannot grab the physical tablet switch");
         close(candidate);
         return -1;
     }
+    state = switch_read_state(candidate);
+    if (state < 0) {
+        (void)ioctl(candidate, EVIOCGRAB, 0);
+        close(candidate);
+        return -1;
+    }
     relay->monitor_fd = candidate;
     relay->physical = 1;
-    state = switch_read_state(candidate);
-    relay->hardware_state = state >= 0 ? state : 0;
+    relay->hardware_state = state;
     relay->output = -1;
     relay->reported_hardware = -1;
     relay->reported_physical = -1;
@@ -343,7 +357,7 @@ static int initial_attach(struct relay_state *relay) {
             relay->hardware_state = 0;
             return RELAY_EXIT_OK;
         }
-        if (attach_monitor(relay, 0) == 0)
+        if (attach_monitor(relay, &scan, 0) == 0)
             return RELAY_EXIT_OK;
         if (attempt < RELAY_SWITCH_RETRY_LIMIT)
             sleep_milliseconds(RELAY_ATTACH_RETRY_MILLISECONDS);
@@ -359,8 +373,9 @@ static int initial_attach(struct relay_state *relay) {
 static int maintain_switch(struct relay_state *relay) {
     struct switch_hardware scan;
 
-    if (switch_read_hardware(relay->options.switch_name, &scan) != 0 ||
-        scan.error != 0) {
+    if (switch_read_hardware(relay->options.switch_name, &scan) != 0) {
+        if (relay->physical && relay->monitor_fd < 0)
+            return RELAY_EXIT_HARDWARE;
         relay->scan_failures++;
         relay_log("physical tablet switch re-read failed (%d/%d)",
                   relay->scan_failures, RELAY_SWITCH_RETRY_LIMIT);
@@ -369,18 +384,25 @@ static int maintain_switch(struct relay_state *relay) {
         return RELAY_EXIT_OK;
     }
     relay->scan_failures = 0;
+    /* Enumeration completed but the selected source cannot be trusted.
+     * Continuing with the old monitor could acknowledge the wrong posture. */
+    if (scan.error)
+        return RELAY_EXIT_HARDWARE;
     if (scan.present > 1) {
         relay_log("multiple physical tablet switches found; refusing to guess");
         return RELAY_EXIT_HARDWARE;
     }
-    if (relay->monitor_fd >= 0) {
-        if (scan.present == 0 ||
-            !switch_is_tablet(relay->monitor_fd, relay->options.switch_name)) {
-            relay_log("physical tablet switch disappeared or changed");
-            release_monitor(relay, 1);
-            relay->attach_failures = 0;
-            relay->next_scan = 0.0;
-        }
+    if (relay->physical) {
+        if (relay->monitor_fd >= 0 && switch_matches(relay->monitor_fd, &scan))
+            return RELAY_EXIT_OK;
+        /* A newly preferred device must be verified, grabbed and sampled
+         * before the main loop can report or act on the new selection. */
+        release_monitor(relay, scan.present == 0);
+        if (scan.present == 0)
+            return RELAY_EXIT_HARDWARE;
+        if (attach_monitor(relay, &scan, 0) < 0)
+            return RELAY_EXIT_SWITCH;
+        relay->attach_failures = 0;
         return RELAY_EXIT_OK;
     }
     if (scan.present == 0) {
@@ -388,7 +410,7 @@ static int maintain_switch(struct relay_state *relay) {
         relay->hardware_state = 0;
         return RELAY_EXIT_OK;
     }
-    if (attach_monitor(relay, 1) == 0) {
+    if (attach_monitor(relay, &scan, 1) == 0) {
         relay->attach_failures = 0;
         return RELAY_EXIT_OK;
     }
@@ -534,7 +556,9 @@ static void handle_touch(struct relay_state *relay, short revents) {
 
 static void detach_switch(struct relay_state *relay) {
     relay_log("physical tablet switch went away; detaching");
-    release_monitor(relay, 1);
+    /* Keep the last published presence until the forced scan. A replacement
+     * may already be registered when poll reports the old fd hung up. */
+    close_monitor_fd(relay);
     relay->attach_failures = 0;
     relay->next_scan = 0.0;
 }

@@ -119,6 +119,43 @@ class ParseTests(unittest.TestCase):
             parse_kscreenctl_json(ctl_json(rotation="flipped180"))
         self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_UNAVAILABLE)
 
+    def test_only_the_selected_outputs_rotation_must_be_known(self):
+        for parser, rotation in ((parse_doctor_json, None), (parse_kscreenctl_json, "flipped180")):
+            with self.subTest(parser=parser.__name__):
+                panel = {"name": "eDP-1", "rotation": 1}
+                other = {"name": "HDMI-1", "rotation": rotation}
+                payload = json.dumps([other, panel])
+                self.assertEqual(parser(payload).name, "eDP-1")
+                with self.assertRaises(DisplayError) as caught:
+                    parser(payload, "HDMI-1")
+                self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_UNAVAILABLE)
+                other["name"] = "eDP-2"
+                with self.assertRaises(DisplayError) as caught:
+                    parser(json.dumps([other, panel]))
+                self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_IDENTITY)
+
+    def test_builtin_markers_take_precedence_over_connector_names(self):
+        for parser in (parse_kscreenctl_json, parse_doctor_json):
+            for key in ("builtin", "isBuiltin", "is-builtin"):
+                with self.subTest(parser=parser.__name__, marker=key):
+                    internal = {"name": "PanelA", key: True, "rotation": 1}
+                    external = {"name": "eDP-2", key: False, "rotation": 2}
+                    self.assertEqual(parser(json.dumps([internal, external])).name, "PanelA")
+                    with self.assertRaises(DisplayError) as caught:
+                        parser(json.dumps([external]))
+                    self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_IDENTITY)
+
+    def test_kscreen_cannot_target_an_active_name_shared_with_an_external_display(self):
+        payload = json.dumps([
+            {"name": "eDP-1", "builtin": True, "rotation": 1},
+            {"name": "eDP-1", "builtin": False, "rotation": 2},
+        ])
+        for parser in (parse_kscreenctl_json, parse_doctor_json):
+            with self.subTest(parser=parser.__name__):
+                with self.assertRaises(DisplayError) as caught:
+                    parser(payload)
+                self.assertEqual(caught.exception.code, ErrorCode.DISPLAY_IDENTITY)
+
     def test_external_only_is_rejected_unless_explicitly_selected(self):
         for parser, items in (
             (parse_doctor_json, json.loads(doctor_json())["outputs"]),

@@ -14,7 +14,6 @@ from typing import Any
 
 from .contracts import (
     STATE_VERSION,
-    SUPPORT_TIERS,
     TARGET_MODES,
 )
 
@@ -234,4 +233,5 @@ def loads_state(text: str) -> dict[str, Any]:
 
 
 def ensure_support_tier(value: str) -> str:
-    return value if value in SUPPORT_TIERS else "compatible"
+    """Live devices carry a validation label only. Old snapshots decode separately."""
+    return "validated" if value == "validated" else "compatible"

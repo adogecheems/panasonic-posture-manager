@@ -231,6 +231,70 @@ class AccelSessionTests(unittest.TestCase):
             ) as accel:
                 self.assertEqual(accel.device, chosen)
 
+    def test_a_non_accelerometer_with_the_same_name_cannot_veto_the_only_sensor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "iio:device0/name", "panel")
+            write(root / "iio:device0/in_anglvel_x_raw", 0)
+            panel = make_device(tmp, index=1, name="panel")
+            for axis in "xyz":
+                write(panel / f"in_accel_{axis}_raw", 1)
+            for hint in ("", "panel"):
+                with self.subTest(hint=hint):
+                    self.assertEqual(iio.find_sysfs_accel(root, hint), panel)
+                    reader, writer = os.pipe()
+                    with os.fdopen(writer, "wb"), iio.Accel(
+                        threading.Event(), hint, root=root, open_device=lambda _: reader,
+                    ) as accel:
+                        self.assertEqual(accel.device, panel)
+
+    def test_an_unreadable_name_cannot_make_another_candidate_a_unique_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for index in (0, 1):
+                panel = make_device(tmp, index=index, name="panel")
+                for axis in "xyz":
+                    write(panel / f"in_accel_{axis}_raw", 1)
+            read = iio._read_text
+
+            def read_name(path):
+                if path == panel / "name":
+                    raise PermissionError("unreadable identity")
+                return read(path)
+
+            with mock.patch.object(iio, "_read_text", read_name), self.assertRaises(OSError):
+                iio.find_sysfs_accel(Path(tmp), "panel")
+
+    def test_changing_read_paths_cannot_select_a_different_accelerometer(self):
+        for hint in ("panel", "base", "", "missing"):
+            with self.subTest(hint=hint), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                panel = root / "iio:device0"
+                write(panel / "name", "panel")
+                write(panel / "in_accel_scale", 1)
+                for axis in "xyz":
+                    write(panel / f"in_accel_{axis}_raw", 1)
+                base = make_device(root, index=1, name="base")
+
+                if hint == "panel":
+                    self.assertEqual(iio.find_sysfs_accel(root, hint), panel)
+                else:
+                    with self.assertRaises(iio.Unavailable):
+                        iio.find_sysfs_accel(root, hint)
+
+                if hint == "base":
+                    reader, writer = os.pipe()
+                    with os.fdopen(writer, "wb"), iio.Accel(
+                        threading.Event(), hint, root=root, open_device=lambda _: reader,
+                    ) as accel:
+                        self.assertEqual(accel.device, base)
+                else:
+                    opener = mock.Mock(side_effect=AssertionError("unexpected device open"))
+                    accel = iio.Accel(threading.Event(), hint, root=root, open_device=opener)
+                    with mock.patch.object(iio, "_write_text") as update, self.assertRaises(iio.Unavailable):
+                        accel.setup()
+                    update.assert_not_called()
+                    opener.assert_not_called()
+
     def test_unreadable_capabilities_cannot_disambiguate_two_sensors(self):
         with tempfile.TemporaryDirectory() as tmp:
             blocked = make_device(tmp, name="base") / "scan_elements/in_accel_x_type"
@@ -249,14 +313,29 @@ class AccelSessionTests(unittest.TestCase):
                 iio.Accel(threading.Event(), root=tmp, open_device=opener).setup()
             opener.assert_not_called()
 
+    def test_a_single_sysfs_sensor_does_not_require_buffer_access(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            panel = make_device(root, name="panel")
+            for axis in "xyz":
+                write(panel / f"in_accel_{axis}_raw", 1)
+            blocked = panel / "scan_elements/in_accel_x_type"
+            original = Path.stat
+
+            def stat(path, *args, **kwargs):
+                if path == blocked:
+                    raise PermissionError("buffer unavailable")
+                return original(path, *args, **kwargs)
+
+            with mock.patch.object(Path, "stat", stat):
+                self.assertEqual(iio.find_sysfs_accel(root, ""), panel)
+
     def test_ambiguous_devices_raise_unavailable(self):
         # The sysfs fallback already requires exactly one matching device; the
         # IIO path must not silently pick the first of two identical sensors.
         with tempfile.TemporaryDirectory() as tmp:
             make_device(tmp)
-            duplicate = Path(tmp) / "iio:device1"
-            duplicate.mkdir()
-            (duplicate / "name").write_text("accel_3d\n", encoding="utf-8")
+            make_device(tmp, index=1)
             accel = iio.Accel(threading.Event(), "accel_3d", root=tmp)
             with self.assertRaisesRegex(iio.Unavailable, "multiple accel_3d"):
                 accel.setup()

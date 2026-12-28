@@ -25,6 +25,10 @@ HID_EVENT_FILTER_GUID = 'dde50426-fa77-4088-8e0c-f2f553fb6843'
 ACPI_NOTIFY_EVENT_ID = 115
 ACPI_TABLET_NOTIFY = 0xCC
 ACPI_LAPTOP_NOTIFY = 0xCD
+_NOTIFICATION_HEADERS = (
+    struct.pack('<I', 0xC0),
+    'Received ACPI Notification\0\0'.encode('utf-16-le'),
+)
 
 _EVENT_TRACE_REAL_TIME_MODE = 0x00000100
 _PROCESS_TRACE_MODE_EVENT_RECORD = 0x10000000
@@ -105,19 +109,13 @@ _EventRecordCallback = getattr(C, 'WINFUNCTYPE', C.CFUNCTYPE)(
 
 
 def parse_acpi_notification(data: bytes) -> bool | None:
-    """Return physical slate state from one ACPI-notification payload.
-
-    The provider manifest describes two integer fields.  Use only an
-    unambiguous transition marker so metadata or unknown provider extensions
-    cannot be mistaken for a switch event.
-    """
-    if not isinstance(data, bytes) or len(data) < 8 or len(data) % 4:
+    """Only the notification field of a known Event 115 format carries state."""
+    if not isinstance(data, bytes) or data[:-4] not in _NOTIFICATION_HEADERS:
         return None
-    words = struct.unpack('<%dI' % (len(data) // 4), data)
-    transitions = [word for word in words if word in (ACPI_TABLET_NOTIFY, ACPI_LAPTOP_NOTIFY)]
-    if len(transitions) != 1:
+    notification, = struct.unpack('<I', data[-4:])
+    if notification not in (ACPI_TABLET_NOTIFY, ACPI_LAPTOP_NOTIFY):
         return None
-    return transitions[0] == ACPI_TABLET_NOTIFY
+    return notification == ACPI_TABLET_NOTIFY
 
 
 class EtwBackend:
@@ -259,7 +257,8 @@ class WindowsHidEventFilterBackend(EtwBackend):
     def _on_record(self, record_pointer) -> None:
         try:
             record = record_pointer.contents
-            if record.EventHeader.EventDescriptor.Id != ACPI_NOTIFY_EVENT_ID:
+            if (record.EventHeader.EventDescriptor.Id != ACPI_NOTIFY_EVENT_ID
+                    or bytes(record.EventHeader.ProviderId) != uuid.UUID(self.provider_guid).bytes_le):
                 return
             if not record.UserData or not record.UserDataLength:
                 return

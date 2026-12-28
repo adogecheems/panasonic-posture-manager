@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 from .contracts import SUPPORT_TIERS
+from .model import ensure_support_tier
 from .policy import DEFAULT_POLICY, PolicyConfig
 from .mounting import (
     MOUNT_TOLERANCE as MOUNT_TOLERANCE,
@@ -49,9 +50,8 @@ class Profile:
     support_tier: str = "compatible"
     policy: PolicyConfig = DEFAULT_POLICY
 
-    @property
-    def supported(self) -> bool:
-        return self.support_tier in ("validated", "compatible")
+    # Retain the probe field for existing consumers. No profile denies a machine.
+    supported = True
 
     @property
     def label(self) -> str:
@@ -79,7 +79,7 @@ def _parse_support_tier(value: object) -> str:
         raise ValueError(
             "support_tier must be one of " + ", ".join(SUPPORT_TIERS)
         )
-    return value
+    return ensure_support_tier(value)
 
 
 def _parse_policy(value: object) -> PolicyConfig:

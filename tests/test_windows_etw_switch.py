@@ -7,7 +7,7 @@ import unittest
 from panasonic_posture.model import HardwareStatus
 from panasonic_posture.windows.hardware.etw_switch import (
     ACPI_LAPTOP_NOTIFY, ACPI_TABLET_NOTIFY, AcpiPhysicalSwitch,
-    _EventHeader, _EventRecord, parse_acpi_notification,
+    _EventHeader, _EventRecord, _Guid, HID_EVENT_FILTER_GUID, parse_acpi_notification,
     WindowsHidEventFilterBackend,
 )
 
@@ -31,6 +31,28 @@ class FakeBackend:
 
 
 class PayloadTests(unittest.TestCase):
+    def test_metadata_and_unknown_extensions_never_supply_a_transition(self):
+        for words in ((0xCC, 0xCA), (0xCD, 0xCB), (0xC0, 0xCC, 0xCA), (0xCC, 0xCD)):
+            with self.subTest(words=words):
+                self.assertIsNone(parse_acpi_notification(struct.pack('<' + 'I'*len(words), *words)))
+
+    def test_only_the_subscribed_provider_can_publish_event_115(self):
+        backend = object.__new__(WindowsHidEventFilterBackend)
+        backend.provider_guid = HID_EVENT_FILTER_GUID
+        received = []
+        backend._callback_ref = received.append
+        record = _EventRecord()
+        payload = struct.pack('<II', 0xC0, 0xCC)
+        buffer = C.create_string_buffer(payload)
+        record.UserData = C.addressof(buffer)
+        record.UserDataLength = len(payload)
+        record.EventHeader.EventDescriptor.Id = 115
+        backend._on_record(C.pointer(record))
+        self.assertEqual(received, [])
+        record.EventHeader.ProviderId = _Guid.parse(HID_EVENT_FILTER_GUID)
+        backend._on_record(C.pointer(record))
+        self.assertEqual(received, [payload])
+
     def test_consumer_return_invalidates_physical_source_unless_stopping(self):
         for stopping, result in ((False, 0), (False, 5), (True, 0), (True, 1223)):
             with self.subTest(stopping=stopping, result=result):

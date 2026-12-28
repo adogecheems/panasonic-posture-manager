@@ -1,6 +1,7 @@
 """One-use physical sample passed from the isolated boot helper to the daemon."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import logging
 import os
 from pathlib import Path
@@ -21,14 +22,15 @@ def now_ns() -> int:
     return time.clock_gettime_ns(time.CLOCK_BOOTTIME)
 
 
-def device_name(path: Path) -> bytes:
-    leaf = path.read_bytes().strip().split(b'.')[-1]
-    if not re.fullmatch(rb'[A-Z_][A-Z0-9_]{3}', leaf):
-        raise ValueError("invalid ACPI device path")
-    return leaf
+@dataclass(frozen=True)
+class EventSource:
+    """Match the driver instance and full ACPI path, not just the AML leaf."""
+
+    name: bytes
+    identity: bytes
 
 
-def event_device() -> bytes | None:
+def event_device() -> EventSource | None:
     """Only an active, unique, first-event Intel HID source can take over."""
     try:
         mode = SYS / 'module/intel_hid/parameters/enable_sw_tablet_mode'
@@ -36,13 +38,13 @@ def event_device() -> bytes | None:
             return None
         driver = SYS / 'bus/platform/drivers/intel-hid'
         device, = (entry for entry in driver.iterdir() if ':' in entry.name)
-        return device_name(device / 'firmware_node/path')
+        path = (device / 'firmware_node/path').read_bytes().strip()
+        leaf = path.split(b'.')[-1]
+        if not re.fullmatch(rb'[A-Z_][A-Z0-9_]{3}', leaf):
+            return None
+        return EventSource(leaf, os.fsencode(device.name) + b'\0' + path)
     except (OSError, ValueError):
         return None
-
-
-def event_source_available() -> bool:
-    return event_device() is not None
 
 
 def _sample_path() -> Path:
@@ -56,15 +58,15 @@ def discard_sample() -> None:
     _sample_path().unlink(missing_ok=True)
 
 
-def publish_sample(stamp: int, folded: bool) -> None:
+def publish_sample(stamp: int, folded: bool, source: EventSource) -> None:
     # The daemon starts after the helper exits. A short write or interrupted
     # start cannot be decoded as a complete sample.
     fd = os.open(_sample_path(), os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'wb') as stream:
-        stream.write(_SAMPLE.pack(stamp, folded))
+        stream.write(_SAMPLE.pack(stamp, folded) + source.identity)
 
 
-def take_boot_sample() -> bool | None:
+def take_boot_sample(source: EventSource | None = None) -> bool | None:
     try:
         path = _sample_path()
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -74,7 +76,10 @@ def take_boot_sample() -> bool | None:
             if (info.st_uid != OWNER or info.st_nlink != 1
                     or info.st_mode != stat.S_IFREG | 0o600):
                 return None
-            stamp, folded = _SAMPLE.unpack(stream.read(_SAMPLE.size + 1))
+            stamp, folded = _SAMPLE.unpack(stream.read(_SAMPLE.size))
+            source = source or event_device()
+            if source is None or stream.read(len(source.identity) + 1) != source.identity:
+                return None
             if folded in (0, 1) and 0 <= now_ns() - stamp < _MAX_AGE_NS:
                 return bool(folded)
     except FileNotFoundError:

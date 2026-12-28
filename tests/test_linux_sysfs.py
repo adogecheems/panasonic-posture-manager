@@ -188,6 +188,10 @@ class QuerySwitchTests(unittest.TestCase):
             (("other", RELAY_VIRTUAL_NAME), None, (False, HardwareStatus.OK)),
             (("physical", "other"), None, (None, HardwareStatus.AMBIGUOUS)),
             (("physical", "other"), "physical", (True, HardwareStatus.OK)),
+            (("renamed",), "old", (True, HardwareStatus.OK)),
+            (("other", "physical"), "physical", (True, HardwareStatus.OK)),
+            (("physical", "other"), "old", (None, HardwareStatus.AMBIGUOUS)),
+            (("same", "same"), "same", (None, HardwareStatus.AMBIGUOUS)),
         ):
             with self.subTest(sources=sources, preferred=preferred), tempfile.TemporaryDirectory() as root:
                 devices = {}
@@ -197,6 +201,26 @@ class QuerySwitchTests(unittest.TestCase):
                     make_input(root, event, name, phys=phys, capabilities=switch_capabilities())
                     devices[event] = {"name": name, "phys": phys, "state": name != "other"}
                 self.assertEqual(self.query(root, devices, switch_name=preferred), expected)
+
+    def test_unreadable_preferred_switch_does_not_select_a_different_device(self):
+        with tempfile.TemporaryDirectory() as root:
+            for i, name in enumerate(("other", "preferred")):
+                make_input(root, f"event{i}", name, capabilities=switch_capabilities())
+            devices = {"event0": {"name": "other", "state": True},
+                       "event1": {"name": "preferred", "state_error": OSError("lost")}}
+            self.assertEqual(self.query(root, devices, "preferred"), (None, HardwareStatus.READ_ERROR))
+            Path(root, "event1", "device", "name").write_text("")
+            self.assertEqual(self.query(root, devices, "preferred"), (None, HardwareStatus.READ_ERROR))
+
+    def test_virtual_bus_cannot_claim_the_physical_switch_even_by_name(self):
+        with tempfile.TemporaryDirectory() as root:
+            make_input(root, "event0", "preferred", bustype="0006", capabilities=switch_capabilities())
+            self.assertTrue(sysfs.input_devices(root)[0]["virtual"])
+            devices = {"event0": {"name": "preferred", "state": True}}
+            self.assertEqual(self.query(root, devices, "preferred"), (False, HardwareStatus.ABSENT))
+            make_input(root, "event1", "hinge", capabilities=switch_capabilities())
+            devices["event1"] = {"name": "hinge", "state": False}
+            self.assertEqual(self.query(root, devices, "preferred"), (False, HardwareStatus.OK))
 
     def test_switch_device_errors_never_report_laptop(self):
         name = "Intel HID switches"
@@ -237,8 +261,8 @@ class QuerySwitchTests(unittest.TestCase):
             with self.subTest(overrides=overrides), tempfile.TemporaryDirectory() as tmp:
                 make_input(tmp, "event0", name, capabilities=switch_capabilities(**overrides))
                 state, status = self.query(tmp, {"event0": {"name": name, "state": True}})
-                self.assertIs(state, False)
-                self.assertIs(status, HardwareStatus.ABSENT)
+                self.assertIsNone(state)
+                self.assertIs(status, HardwareStatus.READ_ERROR)
 
     def test_unreadable_ev_capability_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -62,10 +62,47 @@ class SampleTrackerTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(SensorError):
                 tracker.accept(frame(1000.1, **changes), received_at=50.1, wall_time=1000.2)
 
-    def test_requires_explicit_proper_mount_and_strict_timestamps(self):
-        for matrix in (None, [1.] * 9, (-1., 0., 0., 0., 1., 0., 0., 0., 1.)):
+    def test_profile_hint_narrows_only_ambiguous_standard_accelerometers(self):
+        for hint, devices, names in (
+            ('panel', ['sensor-2', 'sensor-1'], ['base', 'panel']),
+            ('sensor-1', ['sensor-1', 'sensor-2'], ['same', 'same']),
+            ('obsolete', ['sensor-1'], ['renamed']),
+        ):
+            with self.subTest(hint=hint):
+                tracker = SampleTracker(mount_matrix=IDENTITY, accel_name=hint)
+                sample = frame(candidates=devices, candidate_names=names)
+                tracker.accept(sample, received_at=50., wall_time=1000.1)
+                self.assertEqual(tracker.info.device, 'sensor-1')
+
+    def test_rejects_ambiguous_or_inconsistent_enumeration_with_a_hint(self):
+        cases = (
+            ('missing hint', '', ['sensor-1', 'sensor-2'], ['panel', 'base']),
+            ('substring', 'panel', ['sensor-1', 'sensor-2'], ['panel A', 'base']),
+            ('similar name', 'Panel', ['sensor-1', 'sensor-2'], ['panel', 'base']),
+            ('duplicate name', 'panel', ['sensor-1', 'sensor-2'], ['panel', 'panel']),
+            ('duplicate ID', 'panel', ['sensor-1', 'sensor-1'], ['panel', 'base']),
+            ('ID and name collide', 'sensor-1', ['sensor-1', 'sensor-2'], ['panel', 'sensor-1']),
+            ('wrong open device', 'panel', ['sensor-1', 'sensor-2'], ['base', 'panel']),
+            ('missing name', 'panel', ['sensor-1', 'sensor-2'], ['panel']),
+            ('invalid ID', 'panel', ['sensor-1', None], ['panel', 'base']),
+            ('invalid name', 'panel', ['sensor-1', 'sensor-2'], ['panel', 1]),
+        )
+        for case, hint, devices, names in cases:
+            with self.subTest(case=case):
+                tracker = SampleTracker(mount_matrix=IDENTITY, accel_name=hint)
+                with self.assertRaises(SensorError):
+                    tracker.accept(frame(candidates=devices, candidate_names=names),
+                                   received_at=50., wall_time=1000.1)
+                self.assertFalse(tracker.info.ready)
+
+    def test_explicit_orthonormal_mount_and_strict_timestamps(self):
+        for matrix in (None, [1.] * 9, (-1., 0., 0., 0., 1., 0., 0., 0., .9)):
             with self.subTest(matrix=matrix), self.assertRaises(ValueError):
                 self.tracker(matrix)
+        # Axis mounting can change handedness. A user calibration cannot.
+        tracker = self.tracker((-1., 0., 0., 0., 1., 0., 0., 0., 1.))
+        reading = tracker.accept(frame(x=1., z=0.), received_at=50., wall_time=1000.1)
+        self.assertAlmostEqual(reading.vector[0], -9.80665)
         for changes in ({'timestamp': '2026-11-08'}, {'observed_at': 'bad'},
                         {'observed_at': datetime.fromtimestamp(999., timezone.utc).isoformat()},
                         {'x': True}, {'x': float('nan')}):
@@ -102,6 +139,23 @@ class SourceTests(unittest.TestCase):
                 self.assertEqual(script.count('$task.Wait($enumerationTimeoutMs)'), 2 if enabled else 1)
                 self.assertNotRegex(script, r'\.(ReportInterval|ReadingTransform)\s*=')
                 self.assertNotIn('shell', spawn.call_args.kwargs)
+
+    def test_device_hint_is_data_and_only_enumerated_ids_can_be_opened(self):
+        import base64
+        hint = "Panel '$(test)\\加速度"
+        process = SimpleNamespace(stdout=io.BytesIO(b''), poll=lambda: 0)
+        with patch('panasonic_posture.windows.hardware.sensor.sys.platform', 'win32'), \
+             patch('panasonic_posture.windows.hardware.sensor._parent_start_time', return_value=123), \
+             patch('panasonic_posture.windows.hardware.sensor.subprocess.Popen', return_value=process) as spawn:
+            sensor = WindowsSensor(mount_matrix=IDENTITY, accel_name=hint)
+            self.addCleanup(sensor.close)
+            sensor.source_factory().close()
+        script = base64.b64decode(spawn.call_args.args[0][-1]).decode('utf-16-le')
+        self.assertNotIn(hint, script)
+        self.assertEqual(spawn.call_args.kwargs['env']['PPM_ACCEL_HINT'], hint)
+        self.assertIn('::FromIdAsync($selectedId)', script)
+        self.assertIn('$openTask.Wait($enumerationTimeoutMs)', script)
+        self.assertIn('candidate_names=$names', script)
 
     def test_process_frames_are_bounded_and_eof_is_a_failure(self):
         payload = json.dumps(frame()).encode() + b'\n'
@@ -217,7 +271,7 @@ class ManagerTests(unittest.TestCase):
             sources.append(source)
             return source
 
-        sensor = WindowsSensor(mount_matrix=IDENTITY, source_factory=factory)
+        sensor = WindowsSensor(mount_matrix=IDENTITY, source_factory=factory, accel_name='panel')
         self.addCleanup(sensor.close)
         sensor.start()
         self.until(lambda: len(sources) == 1)
@@ -235,11 +289,12 @@ class ManagerTests(unittest.TestCase):
         self.assertFalse(sensor.reading().valid)
         self.assertTrue(sources[0].closed.wait(2))
         self.until(lambda: len(sources) == 2)
-        sources[1].publish(device='replacement', candidates=['replacement'])
+        sources[1].publish(device='replacement', candidates=['replacement', 'base'],
+                           candidate_names=['panel', 'other'])
         self.until(lambda: sensor.info.error == 'accelerometer identity changed')
         self.assertFalse(sensor.reading().valid)
         self.until(lambda: len(sources) == 3)
-        sources[2].publish()
+        sources[2].publish(candidates=['base', 'sensor-1'], candidate_names=['other', 'panel'])
         self.until(lambda: sensor.info.ready)
         sensor.close()
         self.assertTrue(sources[2].closed.is_set())

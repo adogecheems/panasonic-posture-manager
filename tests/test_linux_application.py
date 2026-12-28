@@ -66,13 +66,23 @@ class ApplicationTests(unittest.TestCase):
             reader.read.return_value = (False, HardwareStatus.ABSENT)
         self.enterContext(mock.patch.object(application, 'SwitchReader', return_value=reader))
         take = self.enterContext(mock.patch.object(application, 'take_boot_sample', return_value=sample))
-        source = self.enterContext(mock.patch.object(application, 'event_source_available', return_value=True))
+        source = self.enterContext(mock.patch.object(
+            application, 'event_device', return_value=application.EventSource(b'HIDD', b'original')
+        ))
         app = self.make(switch, **options)
+        if not options.get("development") and switch is None:
+            source.assert_called_once_with()
+            source.reset_mock()
         self.addCleanup(app.close)
         return app, reader, take, source
 
     def test_boot_reading_survives_rescans_until_the_first_physical_event(self):
-        for folded, name in ((True, None), (False, 'Intel HID switches')):
+        for folded, name, actual in (
+            (True, None, "Intel HID switches"),
+            (False, "Intel HID switches", "Intel HID switches"),
+            (True, "Intel HID switches", "Renamed hinge"),
+            (False, "Other hinge", "Renamed hinge"),
+        ):
             with self.subTest(folded=folded), tempfile.TemporaryDirectory() as root:
                 devices = FakeDevices({})
                 now = 0.
@@ -92,13 +102,26 @@ class ApplicationTests(unittest.TestCase):
                     if folded:
                         self.assertEqual(state.target.mode, 'hardware')
                         self.assertIs(state.pose, Pose.TABLET)
-                make_input(root, 'event3', 'Intel HID switches', capabilities=switch_capabilities())
-                devices.devices['event3'] = {'name': 'Intel HID switches', 'state': not folded}
+                make_input(root, 'event3', actual, capabilities=switch_capabilities())
+                devices.devices['event3'] = {'name': actual, 'state': not folded}
                 now += 0.1
                 app.engine.tick(now)
                 self.assertIs(app.engine.state.hardware, not folded)
                 self.assertIs(app.engine.state.hardware_status, HardwareStatus.OK)
-                take.assert_called_once_with()
+                take.assert_called_once_with(application.EventSource(b'HIDD', b'original'))
+
+    def test_mixed_switch_retires_boot_sample_without_becoming_a_grab_candidate(self):
+        with tempfile.TemporaryDirectory() as root:
+            devices = FakeDevices({})
+            reader = SwitchReader(sysfs_root=root, open_device=devices.open,
+                                  ioctl_device=devices.ioctl, rescan_seconds=0)
+            app, _, _, _ = self.boot(True, reader=reader)
+            self.assertEqual(app.switch.read(), (True, HardwareStatus.OK))
+            make_input(root, "event1", "Mixed hinge", capabilities=switch_capabilities(ev="23"))
+            self.assertEqual(app.switch.read(), (None, HardwareStatus.READ_ERROR))
+            Path(root, "event1").rename(Path(root, "gone"))
+            self.assertEqual(app.switch.read(), (False, HardwareStatus.ABSENT))
+            self.assertFalse(devices.opened)
 
     def test_switch_result_retires_boot_sample_even_if_the_node_disappears(self):
         for value, status in ((False, HardwareStatus.OK), (None, HardwareStatus.AMBIGUOUS),
@@ -111,7 +134,7 @@ class ApplicationTests(unittest.TestCase):
                 source.assert_not_called()
 
     def test_boot_reading_cannot_survive_suspend_source_loss_or_exception(self):
-        for failure in ('suspend', 'unbound', 'read error', 'source error'):
+        for failure in ('suspend', 'unbound', 'replaced', 'read error', 'source error'):
             with self.subTest(failure=failure):
                 app, reader, take, source = self.boot(True)
                 self.assertEqual(app.switch.read(), (True, HardwareStatus.OK))
@@ -119,10 +142,12 @@ class ApplicationTests(unittest.TestCase):
                     app.sleep_event(True)
                     app.sleep_event(False)
                     self.assertEqual(reader.invalidate.call_count, 2)
-                elif failure == 'unbound':
-                    source.return_value = False
+                elif failure in ('unbound', 'replaced'):
+                    original = source.return_value
+                    source.return_value = None if failure == 'unbound' else application.EventSource(
+                        b'HIDD', b'replacement')
                     self.assertEqual(app.switch.read(), (False, HardwareStatus.ABSENT))
-                    source.return_value = True
+                    source.return_value = original
                 else:
                     failing = source if failure == 'source error' else reader.read
                     failing.side_effect = OSError('device lost')
@@ -130,10 +155,10 @@ class ApplicationTests(unittest.TestCase):
                         app.switch.read()
                     failing.side_effect = None
                 self.assertEqual(app.switch.read(), (False, HardwareStatus.ABSENT))
-                take.assert_called_once_with()
+                take.assert_called_once_with(application.EventSource(b'HIDD', b'original'))
 
     def test_only_default_production_reader_can_use_a_compatible_boot_sample(self):
-        for options in ({'switch': mock.Mock()}, {'development': True}, {'name': 'other switch'}, {}):
+        for options in ({'switch': mock.Mock()}, {'development': True}, {}):
             with self.subTest(options=options):
                 app, reader, take, source = self.boot(True if options else None, **options)
                 self.assertIs(app.switch, options.get('switch', reader))

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import logging
 from pathlib import Path
 
-from panasonic_posture.machine_profile import load_profile
+from panasonic_posture.machine_profile import DEFAULT_ACCEL_NAME, load_profile
 from panasonic_posture.policy import DEFAULT_POLICY, PolicyConfig
 from panasonic_posture.windows.common.layout import distribution_root
 from panasonic_posture.windows.hardware.machine_identity import read_machine_identity
@@ -25,6 +25,7 @@ class WindowsProfile:
     support_tier: str
     mount_matrix: tuple[float, ...]
     policy: PolicyConfig = DEFAULT_POLICY
+    accel_name: str = DEFAULT_ACCEL_NAME
 
 
 def resolve_windows_profile(
@@ -59,6 +60,7 @@ def resolve_windows_profile(
         support_tier=resolved.support_tier,
         mount_matrix=resolved.mount_matrix or IDENTITY,
         policy=resolved.policy,
+        accel_name=resolved.accel_name,
     )
 
 

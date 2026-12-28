@@ -1,7 +1,7 @@
 """Read accelerometer samples from WinRT without changing sensor settings.
 
 The diagnostic command prints one JSON record per sample using the native
-sensor axes. The posture engine requires a verified mounting rotation.
+sensor axes. The posture engine requires a verified mounting transform.
 """
 from dataclasses import asdict, replace
 from collections.abc import Callable, Sequence
@@ -18,8 +18,8 @@ import sys
 import threading
 import time
 
-from panasonic_posture.calibration import apply_calibration, parse_calibration_matrix
 from panasonic_posture.model import SensorInfo, SensorReading
+from panasonic_posture.mounting import apply_mount, parse_mount_matrix
 from panasonic_posture.windows.hardware.probe import parse_sample, SensorProbeError
 from panasonic_posture.windows.ipc.frames import MAX_FRAME, decode
 from panasonic_posture.windows.hardware.orientation import (
@@ -54,6 +54,7 @@ $asTask=[System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
 } | Select-Object -First 1
 __ORIENTATION_SETUP__
 $selector=[Windows.Devices.Sensors.Accelerometer]::GetDeviceSelector([Windows.Devices.Sensors.AccelerometerReadingType]::Standard)
+$hint=$env:PPM_ACCEL_HINT
 $sensor=$null
 $ids=@()
 $sampleMaxAgeSeconds=__SAMPLE_MAX_AGE_SECONDS__
@@ -65,20 +66,42 @@ while (-not $parent.HasExited) {
     if ($ids.Count -eq 0 -or $identityCheck.Elapsed.TotalSeconds -ge $sampleMaxAgeSeconds) {
         $operation=[Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($selector)
         $task=$asTask.MakeGenericMethod([Windows.Devices.Enumeration.DeviceInformationCollection]).Invoke($null,@($operation))
+        if (-not $task.Wait($enumerationTimeoutMs)) { throw 'Accelerometer enumeration timed out' }
+        $ids=@($task.Result | ForEach-Object { [string]$_.Id })
+        $names=@($task.Result | ForEach-Object { [string]$_.Name })
+        $choices=$ids
+        if ($ids.Count -gt 1 -and $hint) {
+            $choices=@(for ($i=0; $i -lt $ids.Count; $i++) {
+                if ([string]::Equals($ids[$i],$hint,[StringComparison]::Ordinal) -or
+                    [string]::Equals($names[$i],$hint,[StringComparison]::Ordinal)) { $ids[$i] }
+            })
+        }
+        if ($choices.Count -ne 1 -or -not $choices[0] -or @($ids -eq $choices[0]).Count -ne 1) {
+            throw 'Accelerometer selection is ambiguous'
+        }
+        $selectedId=$choices[0]
         $opening=$null -eq $sensor
         if ($opening) {
-            $sensor=[Windows.Devices.Sensors.Accelerometer]::GetDefault([Windows.Devices.Sensors.AccelerometerReadingType]::Standard)
+            if ($ids.Count -eq 1) {
+                $sensor=[Windows.Devices.Sensors.Accelerometer]::GetDefault([Windows.Devices.Sensors.AccelerometerReadingType]::Standard)
+            } else {
+                # Only the enumerated ID may reach WinRT, never the profile string.
+                $open=[Windows.Devices.Sensors.Accelerometer]::FromIdAsync($selectedId)
+                $openTask=$asTask.MakeGenericMethod([Windows.Devices.Sensors.Accelerometer]).Invoke($null,@($open))
+                if (-not $openTask.Wait($enumerationTimeoutMs)) { throw 'Accelerometer open timed out' }
+                $sensor=$openTask.Result
+            }
             if ($null -eq $sensor) { throw 'Windows accelerometer is unavailable' }
             $deviceId=$sensor.DeviceId
         }
-        if (-not $task.Wait($enumerationTimeoutMs)) { throw 'Accelerometer enumeration timed out' }
+        if (-not [string]::Equals($selectedId,$deviceId,[StringComparison]::Ordinal)) {
+            throw 'Accelerometer identity changed'
+        }
         # If opening the sensor was slow, refresh discovery once against the
         # opened sensor before publishing the first sample.
         if ($opening -and $identityCheck.Elapsed.TotalSeconds -ge $sampleMaxAgeSeconds) {
             continue
         }
-        $ids=@($task.Result | ForEach-Object { $_.Id })
-        if ($ids.Count -ne 1 -or $ids[0] -ne $deviceId) { throw 'Accelerometer identity is ambiguous or changed' }
         $identityCheck.Restart()
     }
     $reading=$sensor.GetCurrentReading()
@@ -89,6 +112,7 @@ while (-not $parent.HasExited) {
         version=1
         device=$deviceId
         candidates=$ids
+        candidate_names=$names
         minimum_report_interval_ms=$sensor.MinimumReportInterval
         timestamp=$reading.Timestamp.ToString('o')
         observed_at=[DateTimeOffset]::UtcNow.ToString('o')
@@ -149,6 +173,25 @@ class StaleSample(SensorError):
     """A cached frame may be followed by fresh data on the same connection."""
 
 
+def _selected_accelerometer(frame: dict, hint: str) -> str:
+    """Verify the helper's selection against the full standard-sensor list."""
+    ids = frame.get('candidates')
+    if (not isinstance(ids, list) or not ids
+            or any(not isinstance(key, str) or not key for key in ids)
+            or len({key.casefold() for key in ids}) != len(ids)):
+        raise SensorError('accelerometer selection is ambiguous')
+    if len(ids) == 1:
+        return ids[0]
+    names = frame.get('candidate_names')
+    if (not hint or not isinstance(names, list) or len(names) != len(ids)
+            or not all(isinstance(name, str) for name in names)):
+        raise SensorError('accelerometer selection is ambiguous')
+    matches = [key for key, name in zip(ids, names, strict=True) if hint in (key, name)]
+    if len(matches) != 1:
+        raise SensorError('accelerometer selection is ambiguous')
+    return matches[0]
+
+
 def _valid_acquisition_age(age: float) -> bool:
     # Allow small clock skew only before clamping a reading to its receipt time.
     return -.05 <= age <= SAMPLE_MAX_AGE
@@ -169,10 +212,11 @@ def _timestamp(value: object) -> float:
 class SampleTracker:
     """Map sample time once; repeated cached readings cannot renew a lease."""
 
-    def __init__(self, *, mount_matrix: Sequence[float]) -> None:
-        self.mount = parse_calibration_matrix(mount_matrix)
+    def __init__(self, *, mount_matrix: Sequence[float], accel_name: str = '') -> None:
+        self.mount = parse_mount_matrix(mount_matrix)
         if self.mount is None:
-            raise ValueError('an explicit verified mount rotation is required')
+            raise ValueError('an explicit verified mount matrix is required')
+        self.accel_name = accel_name
         self.info = SensorInfo(backend='windows-winrt')
         self.latest = SensorReading(source='windows-winrt')
         self.anchor = None
@@ -185,7 +229,7 @@ class SampleTracker:
         except SensorProbeError as error:
             raise SensorError(str(error)) from error
         device = value['device']
-        if frame.get('candidates') != [device]:
+        if _selected_accelerometer(frame, self.accel_name) != device:
             raise SensorError('accelerometer selection is ambiguous')
         if self.info.device and self.info.device != device:
             raise SensorError('accelerometer identity changed')
@@ -213,7 +257,7 @@ class SampleTracker:
                 raise SensorError('sensor time moved backwards')
             if stamp == self.last_timestamp:
                 return self.latest
-        self.latest = SensorReading(apply_calibration(value['acceleration_m_s2'], self.mount),
+        self.latest = SensorReading(apply_mount(value['acceleration_m_s2'], self.mount),
                                     min(received_at, mapped), 'windows-winrt')
         self.last_timestamp = stamp
         self.info = SensorInfo(ready=True, backend='windows-winrt', device=device)
@@ -234,7 +278,7 @@ def _parent_start_time() -> int:
 class PowerShellSource:
     """Bounded stream from a fixed system executable; cancellation kills it."""
 
-    def __init__(self, *, include_orientation: bool = False) -> None:
+    def __init__(self, *, include_orientation: bool = False, accel_name: str = '') -> None:
         if sys.platform != 'win32':
             raise SensorError('run WinRT acquisition inside Windows')
         # Pin the actual parent process instance. Even a forced backend exit
@@ -249,7 +293,9 @@ class PowerShellSource:
         encoded = base64.b64encode(script.encode('utf-16-le')).decode('ascii')
         self.frames = queue.Queue(maxsize=32)
         self.stopped = threading.Event()
+        # Supply the hint as data, overriding even a pre-existing environment value.
         self.process = subprocess.Popen([str(program), '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+            env={**os.environ, 'PPM_ACCEL_HINT': accel_name},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             close_fds=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.reader = threading.Thread(target=self._read, daemon=True, name='winrt-pipe')
@@ -298,15 +344,15 @@ class PowerShellSource:
 class WindowsSensor:
     """Threaded, read-only SensorBackend with bounded stale/startup retries."""
 
-    def __init__(self, *, mount_matrix: Sequence[float], source_factory: Callable | None = None,
+    def __init__(self, *, mount_matrix: Sequence[float], accel_name: str = '', source_factory: Callable | None = None,
                  clock: Callable[[], float] = time.monotonic, include_orientation: bool = False) -> None:
-        self.mount_matrix = parse_calibration_matrix(mount_matrix)
-        self.tracker = SampleTracker(mount_matrix=self.mount_matrix)
+        self.tracker = SampleTracker(mount_matrix=mount_matrix, accel_name=accel_name)
+        self.mount_matrix = self.tracker.mount
         if type(include_orientation) is not bool:
             raise ValueError('orientation acquisition must be explicitly enabled')
         self.clock = clock
         self.source_factory = source_factory if source_factory is not None else (
-            lambda: PowerShellSource(include_orientation=include_orientation))
+            lambda: PowerShellSource(include_orientation=include_orientation, accel_name=accel_name))
         self._include_orientation = include_orientation
         self._orientation = OrientationTracker()
         self._lock = threading.Lock()
@@ -354,7 +400,7 @@ class WindowsSensor:
             try:
                 with self._lock:
                     previous = self.tracker
-                    self.tracker = SampleTracker(mount_matrix=self.mount_matrix)
+                    self.tracker = SampleTracker(mount_matrix=self.mount_matrix, accel_name=previous.accel_name)
                     # A retry re-anchors the clocks after suspend/time changes,
                     # but cannot bless a replacement device or count the same
                     # cached reading again. Mount validation belongs to the

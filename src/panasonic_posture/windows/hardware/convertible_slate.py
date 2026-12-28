@@ -1,8 +1,8 @@
-"""Narrow access to the unique Intel convertible-slate GPIO indicator.
+"""Narrow access to the unique ACPI laptop/slate GPIO indicator.
 
 The Windows PDO consumes a one-byte write which toggles the indicator; it is
-not an assignment API. This module discovers one present device with the
-supported ACPI hardware ID, opens only its physical-device-object path, reads
+not an assignment API. Only the read-only service path can discover additional
+standard GPIO indicators. The legacy writer opens only its original device, reads
 the current raw state before every change, performs at most one toggle, and
 verifies the result by reading it back. It never writes the shell tablet mode
 and never patches the CSM registry cache.
@@ -28,6 +28,12 @@ _FILE_SHARE_DELETE = 0x00000004
 _OPEN_EXISTING = 3
 _FILE_ATTRIBUTE_NORMAL = 0x00000080
 _DEVPROP_TYPE_STRING = 0x00000012
+_DEVPROP_TYPE_STRING_LIST = 0x00002012
+_ERROR_INSUFFICIENT_BUFFER = 122
+_ERROR_NOT_FOUND = 1168
+_ALLOC_LOG_CONF = 2
+_RES_TYPE_IRQ = 4
+_CR_NO_MORE_RES_DES = 15
 _DIGCF_PRESENT = 0x00000002
 _DIGCF_ALLCLASSES = 0x00000004
 _INVALID_HANDLE_VALUE = C.c_void_p(-1).value
@@ -80,15 +86,16 @@ class DevicePropertyKey(C.Structure):
     _fields_ = [("format_id", GUID), ("property_id", wintypes.DWORD)]
 
 
-_DEVPKEY_DEVICE_PDO_NAME = DevicePropertyKey(
-    GUID(
-        0xA45C254E,
-        0xDF1C,
-        0x4EFD,
-        (0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0),
-    ),
-    16,
+_DEVICE_PROPERTIES = GUID(
+    0xA45C254E, 0xDF1C, 0x4EFD, (0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0),
 )
+_DEVPKEY_DEVICE_HARDWARE_IDS = DevicePropertyKey(_DEVICE_PROPERTIES, 3)
+_DEVPKEY_DEVICE_COMPATIBLE_IDS = DevicePropertyKey(_DEVICE_PROPERTIES, 4)
+_DEVPKEY_DEVICE_PDO_NAME = DevicePropertyKey(_DEVICE_PROPERTIES, 16)
+_LAPTOP_SLATE_INTERFACE = GUID(
+    0x317FC439, 0x3F77, 0x41C8, (0xB0, 0x9E, 0x08, 0xAD, 0x63, 0x27, 0x2A, 0xA3),
+)
+_LAPTOP_SLATE_IDS = frozenset((r"acpi\pnp0c60", r"acpi\ven_pnp&dev_0c60", "*pnp0c60"))
 
 
 class NativeSlateDevice:
@@ -169,6 +176,21 @@ class NativeSlateDevice:
         self.SetupDiDestroyDeviceInfoList = bind(
             self.setup, "SetupDiDestroyDeviceInfoList", wintypes.BOOL, wintypes.HANDLE
         )
+        cfg = C.WinDLL("cfgmgr32")
+        self.CM_Get_Device_Interface_ListW = bind(
+            cfg, "CM_Get_Device_Interface_ListW", wintypes.ULONG,
+            C.POINTER(GUID), wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.ULONG, wintypes.ULONG,
+        )
+        self.CM_Get_First_Log_Conf = bind(
+            cfg, "CM_Get_First_Log_Conf", wintypes.ULONG,
+            C.POINTER(C.c_size_t), wintypes.DWORD, wintypes.ULONG,
+        )
+        self.CM_Get_Next_Res_Des = bind(
+            cfg, "CM_Get_Next_Res_Des", wintypes.ULONG,
+            C.POINTER(C.c_size_t), C.c_size_t, wintypes.ULONG, C.POINTER(wintypes.ULONG), wintypes.ULONG,
+        )
+        self.CM_Free_Log_Conf_Handle = bind(cfg, "CM_Free_Log_Conf_Handle", wintypes.ULONG, C.c_size_t)
+        self.CM_Free_Res_Des_Handle = bind(cfg, "CM_Free_Res_Des_Handle", wintypes.ULONG, C.c_size_t)
         self.CreateFileW = bind(
             self.kernel,
             "CreateFileW",
@@ -205,6 +227,72 @@ class NativeSlateDevice:
             self.kernel, "CloseHandle", wintypes.BOOL, wintypes.HANDLE
         )
 
+    def _device_ids(self, handle, info: DevInfoData, key: DevicePropertyKey) -> set[str]:
+        """Read an exact DEVPROP_TYPE_STRING_LIST. Missing optional IDs are normal."""
+        kind, size = wintypes.DWORD(), wintypes.DWORD()
+        buffer = C.create_string_buffer(1024)
+        while not self.SetupDiGetDevicePropertyW(
+            handle, C.byref(info), C.byref(key), C.byref(kind), buffer,
+            len(buffer), C.byref(size), 0,
+        ):
+            error = C.get_last_error()
+            if error == _ERROR_NOT_FOUND:
+                return set()
+            if error != _ERROR_INSUFFICIENT_BUFFER or not len(buffer) < size.value <= 65536:
+                raise SlateError(error, "cannot read ACPI device identities")
+            buffer = C.create_string_buffer(size.value)
+        if (kind.value != _DEVPROP_TYPE_STRING_LIST or size.value > len(buffer)
+                or size.value % 2 or size.value < 2):
+            raise SlateError("invalid ACPI device identity list")
+        try:
+            text = buffer[:size.value].decode("utf-16-le")
+        except UnicodeDecodeError as error:
+            raise SlateError("invalid ACPI device identity encoding") from error
+        if text in ("\0", "\0\0"):
+            return set()
+        if text.startswith("\0") or not text.endswith("\0\0") or "\0\0" in text[:-1]:
+            raise SlateError("invalid ACPI device identity terminator")
+        return set(text[:-2].casefold().split("\0"))
+
+    def _has_interrupt(self, info: DevInfoData) -> bool:
+        # PNP0C60 also covers software-injected indicators. Only extend the
+        # physical reader to devices with their own allocated interrupt.
+        config, resource = C.c_size_t(), C.c_size_t()
+        if self.CM_Get_First_Log_Conf(C.byref(config), info.dev_inst, _ALLOC_LOG_CONF):
+            raise SlateError("cannot inspect ACPI indicator resources")
+        try:
+            status = self.CM_Get_Next_Res_Des(C.byref(resource), config, _RES_TYPE_IRQ, None, 0)
+            if status == _CR_NO_MORE_RES_DES:
+                return False
+            if status:
+                raise SlateError("cannot verify ACPI indicator interrupt")
+            self.CM_Free_Res_Des_Handle(resource)
+            return True
+        finally:
+            self.CM_Free_Log_Conf_Handle(config)
+
+    def _matches_indicator(self, handle, info: DevInfoData, instance: str, hardware_id: str) -> bool:
+        if slate_instance_matches(instance, hardware_id):
+            return True
+        if (not self.read_only or hardware_id != SLATE_HARDWARE_ID
+                or not instance.casefold().startswith("acpi\\")):
+            return False
+        ids = self._device_ids(handle, info, _DEVPKEY_DEVICE_HARDWARE_IDS)
+        if hardware_id.casefold() in ids:
+            return True
+        # The standard ACPI laptop/slate indicator can have a vendor-specific
+        # hardware ID. Its compatible ID alone does not prove a driver is active.
+        ids.update(self._device_ids(handle, info, _DEVPKEY_DEVICE_COMPATIBLE_IDS))
+        if ids.isdisjoint(_LAPTOP_SLATE_IDS) or not self._has_interrupt(info):
+            return False
+        interfaces = C.create_unicode_buffer(4096)
+        result = self.CM_Get_Device_Interface_ListW(
+            C.byref(_LAPTOP_SLATE_INTERFACE), instance, interfaces, len(interfaces), 0,
+        )
+        if result or not interfaces.value:
+            raise SlateError("ACPI laptop/slate interface is unavailable")
+        return True
+
     def _physical_device_object_name(self, hardware_id: str) -> str:
         handle = self.SetupDiGetClassDevsW(
             None, None, None, _DIGCF_PRESENT | _DIGCF_ALLCLASSES
@@ -227,7 +315,7 @@ class NativeSlateDevice:
                     handle, C.byref(info), buffer, len(buffer), None
                 ):
                     raise SlateError(C.get_last_error(), "cannot read device identity")
-                if slate_instance_matches(buffer.value, hardware_id):
+                if self._matches_indicator(handle, info, buffer.value, hardware_id):
                     found.append(info)
                 index += 1
             if not found:

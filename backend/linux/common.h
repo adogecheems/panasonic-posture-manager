@@ -102,6 +102,33 @@ static inline int relay_open_event_device(const char *path) {
     return relay_open_character_device(path, O_RDONLY | O_NONBLOCK);
 }
 
+/* Keep at most one fd per role while counting equally good candidates.
+ * A later exact match may disambiguate an earlier set of generic matches.
+ * The caller may use the retained fd only when count == 1. */
+struct relay_match {
+    int fd;
+    int count;
+    int preferred;
+};
+
+static inline int relay_consider(struct relay_match *match, int fd,
+                                 const char *name, const char *wanted) {
+    int preferred = wanted != NULL && strcmp(name, wanted) == 0;
+
+    if (preferred > match->preferred) {
+        if (match->count)
+            close(match->fd);
+        match->count = 0;
+        match->preferred = preferred;
+    }
+    if (preferred == match->preferred && ++match->count == 1) {
+        match->fd = fd;
+        return 1;
+    }
+    close(fd);
+    return 0;
+}
+
 /*
  * Read a small sysfs text attribute and strip the trailing newline.  Returns
  * 0 on success, -1 on any error.

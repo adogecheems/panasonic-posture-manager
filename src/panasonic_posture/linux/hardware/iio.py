@@ -209,7 +209,9 @@ def _device_entries(root: Path) -> list[Path]:
 
 
 def _find_named_device(entries: Sequence[Path], name: str) -> Path | None:
-    matches = [device for device in entries if _optional_text(device / "name") == name]
+    # With multiple capable devices a missing identity cannot eliminate a
+    # potential second match. Let the caller treat read errors as unavailable.
+    matches = [device for device in entries if _read_text(device / "name").strip() == name]
     if not matches:
         return None
     if len(matches) > 1:
@@ -239,22 +241,29 @@ def _has_accel(device: Path, *, buffered: bool) -> bool:
 
 
 def _find_device(root: Path, name: str, *, buffered: bool) -> Path:
-    """Prefer the profile name, then require a unique sensor for this read path."""
-    entries = _device_entries(root)
-    named = _find_named_device(entries, name) if name else None
-    if named is not None and _has_accel(named, buffered=buffered):
-        return named
+    """Select one physical accelerometer before checking the requested read path."""
+    def is_candidate(device: Path) -> bool:
+        # A working read path need not have permission to inspect the other.
+        return _has_accel(device, buffered=buffered) or _has_accel(device, buffered=not buffered)
+
+    candidates = [device for device in _device_entries(root) if is_candidate(device)]
     source = "IIO" if buffered else "sysfs"
-    fallback = [device for device in entries
-                if device != named and _has_accel(device, buffered=buffered)]
-    if len(fallback) > 1:
-        raise Unavailable(
-            f"multiple {source} accelerometer devices found: "
-            + ", ".join(device.name for device in fallback)
-        )
-    if not fallback:
+    if not candidates:
         raise Unavailable(f"{source} accelerometer not found")
-    return fallback[0]
+    if len(candidates) == 1:
+        selected = candidates[0]
+    else:
+        selected = _find_named_device(candidates, name) if name else None
+        if selected is None:
+            raise Unavailable(
+                f"multiple {source} accelerometer devices found: "
+                + ", ".join(device.name for device in candidates)
+            )
+    # Posture changes switch the read path. Substituting a second sensor here
+    # would mix panel and base orientations in the same posture history.
+    if not _has_accel(selected, buffered=buffered):
+        raise Unavailable(f"{selected.name} does not support {source} acquisition")
+    return selected
 
 
 def find_sysfs_accel(root: Path, name: str) -> Path:

@@ -323,22 +323,36 @@ class StateSnapshotTests(EngineTestCase):
         self.tick(engine)
         self.assertEqual(self.actuator.calls, [])
 
-    def test_unsupported_model_is_gated(self) -> None:
+    def test_legacy_model_label_cannot_gate_hardware_or_skip_receipts(self) -> None:
         self.profile = replace(self.profile, support_tier="unsupported")
         engine = self.make()
         self.controller.target = TENT
+        self.actuator.keep_state = INPUT_READY
+        self.tick(engine)
+        self.assertTrue(engine.state.supported)
+        self.assertEqual(engine.state.support_tier, "compatible")
+        self.assertEqual(engine.state.backend.value, "ready")
+        self.assertEqual(engine.state.target, TENT)
+        self.assertIsNone(engine.state.applied)
+        self.assertNotIn("keep", self.actuator.calls)
         self.lease(engine)
         self.tick(engine)
-        state = engine.state
-        self.assertFalse(state.supported)
-        self.assertEqual(state.backend.value, "unsupported")
-        self.assertEqual(state.target, Target(mode="unavailable"))
-        self.assertIsNone(state.pending_notification)
-        self.assertEqual(self.actuator.calls, [])
-        for action, args in ((engine.set_mode, ("tent",)), (engine.confirm_tent, (1,)), (engine.retry, ())):
-            with self.subTest(method=action.__name__), self.assertRaises(ServiceError) as caught:
-                action(*args)
-            self.assertEqual(caught.exception.code, ErrorCode.UNSUPPORTED_MODEL)
+        self.assertIn("keep", self.actuator.calls)
+        self.assertEqual(engine.state.applied, TENT)
+        self.assertTrue(engine.set_mode("tent"))
+        self.assertTrue(engine.retry())
+        for action, code in (
+            (lambda: engine.confirm_tent(1), ErrorCode.EXPIRED_CONFIRMATION),
+            (engine.calibrate_sensor, ErrorCode.CALIBRATION_NOT_READY),
+        ):
+            with self.subTest(code=code), self.assertRaises(ServiceError) as caught:
+                action()
+            self.assertEqual(caught.exception.code, code)
+        self.hardware = True
+        self.tick(engine)
+        with self.assertRaises(ServiceError) as caught:
+            engine.set_mode("stand")
+        self.assertEqual(caught.exception.code, ErrorCode.HARDWARE_PRIORITY)
 
     def test_settings_load_failure_keeps_defaults(self) -> None:
         self.settings.load = mock.Mock(side_effect=OSError("cannot read"))

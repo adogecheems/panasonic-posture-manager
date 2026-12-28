@@ -56,7 +56,8 @@ class LinuxProfileTests(unittest.TestCase):
             write_profile(local / "a.json", "first", support_tier="unsupported")
             found = profile.load_profile(IDENTITY, [local / "missing", local, installed])
             self.assertEqual(found.id, "first")
-            self.assertFalse(found.supported)
+            self.assertTrue(found.supported)
+            self.assertEqual(found.support_tier, "compatible")
 
     def test_all_specified_identity_filters_must_match(self):
         with TemporaryDirectory() as directory:

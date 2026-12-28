@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import xml.etree.ElementTree as ET
 
 from panasonic_posture.model import HardwareStatus, SensorInfo, SensorReading
+from panasonic_posture.windows.hardware.machine_profile import WindowsProfile
 from panasonic_posture.windows.service.application import create_hardware_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,8 +19,8 @@ class ProductionSettingsTests(unittest.TestCase):
         now = [1000.]
         sensor = SimpleNamespace(info=SensorInfo(ready=True, backend='windows-winrt'),
                                  reading=lambda: SensorReading((2, 0, -9.8), now[0]))
-        profile = SimpleNamespace(mount_matrix=(1, 0, 0, 0, 1, 0, 0, 0, 1),
-                                  support_tier='validated', id='test', vendor='test', product='test')
+        profile = WindowsProfile(mount_matrix=(1, 0, 0, 0, 1, 0, 0, 0, 1),
+                                 support_tier='validated', id='test', vendor='test', product='test')
         with TemporaryDirectory() as directory, patch.dict(os.environ, ProgramData=directory), \
                 patch('panasonic_posture.windows.service.application.WindowsSensor', return_value=sensor), \
                 patch('panasonic_posture.windows.service.application.AcpiPhysicalSwitch'), \

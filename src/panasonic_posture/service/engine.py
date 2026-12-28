@@ -158,8 +158,7 @@ class Engine:
         self._handoff_until: float | None = None
 
         self.support_tier = ensure_support_tier(device.support_tier)
-        self.supported = self.support_tier != "unsupported"
-        self._manage_actuator = self.supported and not self.development
+        self._manage_actuator = not self.development
 
         # Sensor-source preference follows the effective hardware state.
         self._prefer_shared: bool | None = None
@@ -241,8 +240,6 @@ class Engine:
 
     def set_mode(self, mode: str) -> bool:
         """Change the manual mode; idempotent when the mode is unchanged."""
-        if not self.supported:
-            raise ServiceError(ErrorCode.UNSUPPORTED_MODEL)
         value = str(mode)
         if value not in MODES:
             raise ServiceError(ErrorCode.INVALID_MODE, value)
@@ -282,8 +279,6 @@ class Engine:
         can retry the transaction. Even if the selected mode is unchanged,
         each explicit retry starts a new attempt.
         """
-        if not self.supported:
-            raise ServiceError(ErrorCode.UNSUPPORTED_MODEL)
         self._bump_generation()
         if self._manage_actuator:
             self._queue_retry()
@@ -318,8 +313,6 @@ class Engine:
     def calibrate_sensor(self) -> bool:
         """Use the current flat laptop pose as the sensor's level reference."""
 
-        if not self.supported:
-            raise ServiceError(ErrorCode.UNSUPPORTED_MODEL)
         if (self.suspended or self._hardware_observation.raw is not False
                 or self._hardware_observation.status != HardwareStatus.OK):
             raise ServiceError(ErrorCode.CALIBRATION_NOT_READY)
@@ -381,8 +374,6 @@ class Engine:
         return self._confirm(epoch, self._controller.confirm_stand)
 
     def _confirm(self, epoch: int, confirm: Callable[[int], bool]) -> bool:
-        if not self.supported:
-            raise ServiceError(ErrorCode.UNSUPPORTED_MODEL)
         try:
             accepted = confirm(int(epoch))
         except (TypeError, ValueError):
@@ -657,8 +648,6 @@ class Engine:
         if not self._lease_active(now):
             self._controller.set_session_context(False)
         generation, target = self._controller.update(boot_now, reading, hardware)
-        if not self.supported:
-            target = Target(mode="unavailable")
         if target != self._target:
             self._log.info(
                 "target changed %s -> %s (policy=%s generation=%s sensor=%s)",
@@ -840,7 +829,7 @@ class Engine:
     ) -> bool:
         observation = self._hardware_observation
         healthy = (
-            lease and self.supported and self.agent_error_code is None
+            lease and self.agent_error_code is None
             and self._controller.error_code is None
             and self._sensor.info.error is None
             and bool(self._controller.sensor_fresh)
@@ -1025,11 +1014,9 @@ class Engine:
         """Build the public snapshot from the current transaction state."""
         sensor_info = self._sensor.info
         error_code, error_detail = self._effective_error()
-        target = self._target if self.supported else Target(mode="unavailable")
+        target = self._target
         backend = (
-            BackendState.UNSUPPORTED
-            if not self.supported
-            else BackendState.DEVELOPMENT
+            BackendState.DEVELOPMENT
             if self.development
             else BackendState.ERROR
             if error_code
@@ -1048,20 +1035,19 @@ class Engine:
             stand_prompt=controller.stand_prompt,
             target=target,
             applied=controller.applied,
-            pending_notification=controller.pending_notification if self.supported else None,
-            pending_prompt=controller.pending_prompt if self.supported else None,
+            pending_notification=controller.pending_notification,
+            pending_prompt=controller.pending_prompt,
             backend=backend,
             error_code=error_code,
             error_detail=error_detail,
             session_connected=lease,
             touch_wake=self._touch_wake(lease),
-            supported=self.supported,
             support_tier=self.support_tier,
             sensor_source=sensor_info.backend or "starting",
             sensor_info=sensor_info,
             sensor_error=sensor_info.error,
             posture_pending=bool(
-                self.supported and lease and not error_code
+                lease and not error_code
                 and sensor_info.ready and not sensor_info.error
                 and target.mode == "unavailable"
                 and self._controller.posture_pending

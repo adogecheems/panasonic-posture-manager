@@ -114,101 +114,69 @@ def _parse_outputs(text: str) -> list[dict]:
     return [item for item in items if isinstance(item, dict)]
 
 
-def _select_output(
-    text: str,
-    forced_output: str | None,
-    *,
-    builtin_types: Callable[[dict], bool],
-) -> PlasmaOutput:
-    active: list[tuple[PlasmaOutput, dict]] = []
+def _is_builtin(item: dict, *, doctor: bool) -> bool:
+    markers = [item[key] for key in ("builtin", "isBuiltin", "is-builtin") if key in item]
+    if markers:
+        # A connector name must never override an explicit external marker.
+        return all(marker is True for marker in markers)
+    output_type = item.get("type")
+    if doctor and type(output_type) is int and output_type == 7:  # KScreen::Output::Panel
+        return True
+    if isinstance(output_type, str) and output_type.strip().lower() in {"panel", "edp", "lvds", "dsi"}:
+        return True
+    return _INTERNAL_NAME.fullmatch(item["name"]) is not None
+
+
+def _select_output(text: str, forced_output: str | None, *, doctor: bool) -> PlasmaOutput:
+    active = []
     for item in _parse_outputs(text):
         name = item.get("name")
         if not isinstance(name, str) or not name:
             continue
         if item.get("connected", True) is False or item.get("enabled", True) is False:
             continue
-        transform = _transform_from_value(item.get("rotation"))
-        if transform is None:
-            raise DisplayError(ErrorCode.DISPLAY_UNAVAILABLE, "current-rotation-unavailable")
-        capabilities = _capabilities(item)
-        capabilities_present = "capabilities" in item
-        raw_policy = item.get("autoRotate", item.get("autoRotatePolicy"))
-        policy = _policy_from_value(raw_policy)
-        supported = (
-            "auto-rotate" in capabilities
-            if capabilities_present
-            else "autoRotate" in item or "autoRotatePolicy" in item
-        )
-        if not supported:
-            policy = None
-        active.append(
-            (
-                PlasmaOutput(
-                    name=name,
-                    transform=transform,
-                    auto_rotate=policy,
-                    auto_rotate_supported=supported,
-                ),
-                item,
-            )
-        )
-    if not active:
-        raise DisplayError(ErrorCode.DISPLAY_IDENTITY, "internal-monitor-not-found")
+        active.append(item)
 
     if forced_output:
-        matches = [output for output, _item in active if output.name == forced_output]
+        matches = [item for item in active if item["name"] == forced_output]
         if len(matches) != 1:
             raise DisplayError(ErrorCode.DISPLAY_IDENTITY, "requested-output-not-active")
     else:
-        matches = [
-            output for output, item in active
-            if builtin_types(item) or _INTERNAL_NAME.match(output.name)
-        ]
+        matches = [item for item in active if _is_builtin(item, doctor=doctor)]
         if not matches:
             raise DisplayError(ErrorCode.DISPLAY_IDENTITY, "internal-monitor-not-found")
-        if len(matches) > 1:
+        # KScreen writes address a connector by name alone.
+        if len(matches) > 1 or sum(item["name"] == matches[0]["name"] for item in active) != 1:
             raise DisplayError(ErrorCode.DISPLAY_IDENTITY, "internal-monitor-not-unique")
 
-    output = matches[0]
-    # Only the selected panel's policy is journaled and verified. Guessing
-    # "never" here would falsely confirm a lock and lose the user's setting.
-    if output.auto_rotate_supported and output.auto_rotate is None:
+    # Resolve identity first. Only this output's rotation and lock participate
+    # in the transaction, and an unreadable second panel is still ambiguous.
+    selected = matches[0]
+    transform = _transform_from_value(selected.get("rotation"))
+    if transform is None:
+        raise DisplayError(ErrorCode.DISPLAY_UNAVAILABLE, "current-rotation-unavailable")
+    supported = (
+        "auto-rotate" in _capabilities(selected)
+        if "capabilities" in selected
+        else "autoRotate" in selected or "autoRotatePolicy" in selected
+    )
+    raw_policy = selected.get("autoRotate", selected.get("autoRotatePolicy"))
+    policy = _policy_from_value(raw_policy) if supported else None
+    if supported and policy is None:
         raise DisplayError(ErrorCode.DISPLAY_LOCK, "orientation-lock-unavailable")
-    return output
-
-
-def _doctor_builtin(item: dict) -> bool:
-    output_type = item.get("type")
-    if isinstance(output_type, int) and output_type == 7:  # KScreen::Output::Panel
-        return True
-    if isinstance(output_type, str) and output_type.strip().lower() in {
-        "panel",
-        "edp",
-        "lvds",
-        "dsi",
-    }:
-        return True
-    return False
-
-
-def _ctl_builtin(item: dict) -> bool:
-    for key in ("builtin", "isBuiltin", "is-builtin"):
-        if key in item:
-            return bool(item[key])
-    output_type = item.get("type")
-    return isinstance(output_type, str) and output_type.strip().lower() in {"panel", "edp", "lvds", "dsi"}
+    return PlasmaOutput(selected["name"], transform, policy, supported)
 
 
 def parse_doctor_json(text: str, forced_output: str | None = None) -> PlasmaOutput:
     """Parse ``kscreen-doctor -j`` (Plasma 6.0-6.8)."""
 
-    return _select_output(text, forced_output, builtin_types=_doctor_builtin)
+    return _select_output(text, forced_output, doctor=True)
 
 
 def parse_kscreenctl_json(text: str, forced_output: str | None = None) -> PlasmaOutput:
     """Parse ``kscreenctl list-outputs --json`` (Plasma 6.8+)."""
 
-    return _select_output(text, forced_output, builtin_types=_ctl_builtin)
+    return _select_output(text, forced_output, doctor=False)
 
 
 class PlasmaCommand:

@@ -1,4 +1,5 @@
 """Physical indicator reads, qualified display writes and recovery."""
+import ctypes as C
 from pathlib import Path
 import tempfile
 import unittest
@@ -99,6 +100,130 @@ class SlateNotifierTests(unittest.TestCase):
 
 
 class NativeSlateDeviceTests(unittest.TestCase):
+    def discover(self, devices, *, read_only=True, interface=True, irq_status=0):
+        """Exercise native enumeration with synthetic ACPI properties."""
+        device = object.__new__(NativeSlateDevice)
+        device.read_only = read_only
+        device.SetupDiGetClassDevsW = mock.Mock(return_value=1)
+        device.SetupDiDestroyDeviceInfoList = mock.Mock()
+        last_error = 0
+
+        def enumerate_device(handle, index, info):
+            nonlocal last_error
+            if index >= len(devices):
+                last_error = 259
+                return False
+            info._obj.dev_inst = index
+            return True
+
+        def identity(handle, info, buffer, length, size):
+            buffer.value = devices[info._obj.dev_inst][0]
+            return True
+
+        def properties(handle, info, key, kind, buffer, length, size, flags):
+            nonlocal last_error
+            index = info._obj.dev_inst
+            pid = key._obj.property_id
+            if pid == 16:
+                kind._obj.value = 0x12
+                value = C.create_unicode_buffer(fr'\Device\PDO-{index}')
+                size._obj.value = C.sizeof(value)
+                C.memmove(buffer, value, size._obj.value)
+                return True
+            values = devices[index][{3: 1, 4: 2}[pid]]
+            if isinstance(values, int):
+                last_error = values
+                return False
+            kind._obj.value = 0x2012
+            data = values if isinstance(values, bytes) else (
+                '\0'.join(values) + '\0\0').encode('utf-16-le')
+            size._obj.value = len(data)
+            if length < len(data):
+                last_error = 122
+                return False
+            C.memmove(buffer, data, len(data))
+            return True
+
+        def interfaces(guid, instance, buffer, length, flags):
+            self.assertEqual(guid._obj.data1, 0x317FC439)
+            self.assertEqual(flags, 0)
+            if interface:
+                buffer.value = 'active-interface'
+            return 0
+
+        def allocated(config, node, flags):
+            self.assertEqual(flags, 2)
+            config._obj.value = 101
+            return 0
+
+        def interrupt(resource, config, kind, other, flags):
+            self.assertEqual((config.value, kind, other, flags), (101, 4, None, 0))
+            resource._obj.value = 102
+            return irq_status
+
+        device.CM_Get_First_Log_Conf = allocated
+        device.CM_Get_Next_Res_Des = interrupt
+        device.CM_Free_Log_Conf_Handle = mock.Mock(return_value=0)
+        device.CM_Free_Res_Des_Handle = mock.Mock(return_value=0)
+        device.SetupDiEnumDeviceInfo = enumerate_device
+        device.SetupDiGetDeviceInstanceIdW = identity
+        device.SetupDiGetDevicePropertyW = properties
+        device.CM_Get_Device_Interface_ListW = interfaces
+        with mock.patch('ctypes.get_last_error', lambda: last_error, create=True):
+            try:
+                return device._physical_device_object_name(r'ACPI\INT33D3')
+            finally:
+                device.SetupDiDestroyDeviceInfoList.assert_called_once_with(1)
+                if device.CM_Free_Log_Conf_Handle.called:
+                    self.assertEqual(device.CM_Free_Log_Conf_Handle.call_args.args[0].value, 101)
+                    self.assertEqual(device.CM_Free_Res_Des_Handle.called, irq_status == 0)
+
+    def test_indicator_discovery_uses_hardware_ids_and_standard_acpi_capability(self):
+        unrelated = (r'ACPI\OTHER\0', [r'ACPI\INT33D30'], b'\0\0')
+        for candidate in (
+            (r'ACPI\VEN_INT&DEV_33D3\0', ['other', r'acpi\int33d3'], 1168),
+            (r'ACPI\VEND0001\0', [r'ACPI\VEND0001'], [r'ACPI\PNP0C60']),
+            (r'ACPI\VEND0002\0', 1168, ['*PNP0C60']),
+            (r'ACPI\PNP0C60\0', [r'ACPI\PNP0C60'], 1168),
+            (r'ACPI\OTHER\0', ['x' * 100] * 6 + [r'ACPI\INT33D3'], 1168),
+        ):
+            with self.subTest(candidate=candidate):
+                self.assertEqual(self.discover([unrelated, candidate]), r'\Device\PDO-1')
+                with self.assertRaises(SlateDeviceAbsent):
+                    self.discover([candidate], read_only=False)
+
+    def test_a_software_only_interface_is_not_a_physical_switch(self):
+        candidate = (r'ACPI\VEND0001\0', 1168, [r'ACPI\PNP0C60'])
+        with self.assertRaises(SlateDeviceAbsent):
+            self.discover([candidate], irq_status=15)  # CR_NO_MORE_RES_DES
+        with self.assertRaises(SlateError) as caught:
+            self.discover([candidate], irq_status=51)  # CR_ACCESS_DENIED
+        self.assertNotIsInstance(caught.exception, SlateDeviceAbsent)
+
+    def test_no_partial_ids_foreign_buses_or_docking_indicators(self):
+        with self.assertRaises(SlateDeviceAbsent):
+            self.discover([
+                (r'ACPI\OTHER\0', [r'ACPI\INT33D30'], [r'ACPI\PNP0C600']),
+                (r'ACPI\DOCK\0', 1168, ['*PNP0C70']),
+                (r'USB\OTHER\0', [r'ACPI\INT33D3'], ['*PNP0C60']),
+            ])
+
+    def test_discovery_errors_are_not_absence_and_cannot_enable_event_fallback(self):
+        standard = (r'ACPI\OTHER\0', 1168, [r'ACPI\PNP0C60'])
+        for candidates, interface in (
+            ([standard], False),
+            ([standard, (r'ACPI\INT33D3\1', 1168, 1168)], True),
+            ([(r'ACPI\OTHER\0', 5, 1168)], True),
+            ([(r'ACPI\OTHER\0', 1168, 5)], True),
+            ([(r'ACPI\OTHER\0', b'\0\xfe\xff', 1168)], True),
+            ([(r'ACPI\OTHER\0', '\0ACPI\\INT33D3\0\0'.encode('utf-16-le'), 1168)], True),
+            ([(r'ACPI\OTHER\0', 'ACPI\\INT33D3\0'.encode('utf-16-le'), 1168)], True),
+        ):
+            with self.subTest(candidates=candidates, interface=interface):
+                with self.assertRaises(SlateError) as caught:
+                    self.discover(candidates, interface=interface)
+                self.assertNotIsInstance(caught.exception, SlateDeviceAbsent)
+
     def test_discovery_distinguishes_absence_from_ambiguity(self):
         for instances, error in (((), SlateDeviceAbsent),
                                  ((r'ACPI\INT33D3\a', r'ACPI\INT33D3\b'), SlateError)):

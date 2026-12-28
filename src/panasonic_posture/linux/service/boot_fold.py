@@ -79,7 +79,7 @@ def probe() -> None:
             hid = boot_switch.event_device()
             if hid is not None:
                 break
-    if hid is None or not firmware.supports_fold(root / 'firmware/acpi/tables', hid, ec):
+    if hid is None or not firmware.supports_fold(root / 'firmware/acpi/tables', hid.name, ec):
         return
     if not _switch_absent(root) or boot_switch.event_device() != hid:
         return
@@ -94,7 +94,7 @@ def probe() -> None:
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, previous)
     if _switch_absent(root) and boot_switch.event_device() == hid:
-        boot_switch.publish_sample(stamp, folded)
+        boot_switch.publish_sample(stamp, folded, hid)
 
 
 def main() -> None:

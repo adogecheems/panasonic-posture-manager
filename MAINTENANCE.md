@@ -89,7 +89,7 @@ Linux 的 `panasonic-posture-manager-fold.service` 在主服务前运行一次�
 
 辅助服务不执行固件方法，不修改驱动参数。它检查 `ec_sys` 的只读模式，只读一个字节，随后只卸载自己临时加载的模块。常驻服务没有加载模块的权限。内核对[直接访问控制器的风险](https://github.com/torvalds/linux/blob/master/drivers/acpi/Kconfig#L132-L147)有明确提示，排障时请勿扫描寄存器或开启写入。若模块不可用、系统禁止访问调试接口或读取失败，服务仍按普通开关路径运行。可用 `journalctl -b -u panasonic-posture-manager-fold.service` 检查本次启动的失败信息。
 
-启动读数只在受保护的运行目录内交接一次，超过 5 秒不再接收。主服务接收后持续检查物理开关，首次读到开关后立即以它为准。开关异常、事件来源消失或进入睡眠时丢弃启动读数。若不能取得初值，自动模式显示“姿态待确认”，展开再完全折回即可触发开关。
+启动读数只在受保护的运行目录内交接一次，必须在 5 秒内接收且驱动实例和 ACPI 路径一致。主服务接收后持续检查物理开关。出现平板开关节点、开关异常、事件来源消失或改变、进入睡眠时均丢弃启动读数。复合输入节点不能作为独立开关抓取。若不能取得初值，自动模式显示“姿态待确认”，展开再完全折回即可触发开关。
 
 使用 `Intel HID switches` 时，可进一步查看内核的开关注册方式。
 
@@ -177,10 +177,10 @@ Get-Content "$env:ProgramData\PanasonicPostureManager\Logs\hardware-service.log"
 
 #### 识别物理姿态
 
-所有机型都先查找硬件 ID 为 `ACPI\INT33D3` 的物理指示器。根据服务日志区分以下情况。
+所有机型都先查找唯一的 ACPI 物理指示器。服务检查实例 ID 和[硬件 ID 列表](https://learn.microsoft.com/zh-cn/windows-hardware/drivers/install/devpkey-device-hardwareids)中的 `ACPI\INT33D3`。其他厂商的[标准笔记本和平板指示器](https://learn.microsoft.com/en-us/windows-hardware/drivers/gpiobtn/acpi-descriptor-samples)须在硬件 ID 或兼容 ID 中声明 `PNP0C60`。由于[驱动也可注入状态](https://learn.microsoft.com/en-us/windows-hardware/drivers/gpiobtn/button-implementation)，扩展的只读路径还要求同一设备实例具有已分配的中断资源和活动的 `GUID_GPIOBUTTONS_LAPTOPSLATE_INTERFACE` 接口。根据服务日志区分以下情况。
 
-- **只找到一个且可读**　服务以只读方式采样。启动或唤醒后取得新读数即可恢复识别，即使设备一直折叠也无需重新展开。
-- **确认没有匹配设备**　服务才会启用 ETW，等待新的物理折叠事件。若设备已折成平板，可先展开再折回。
+- **只找到一个且可读**　服务只接受单字节的 0（平板）或 1（笔记本）。启动或唤醒后取得新读数即可恢复识别，即使设备一直折叠也无需重新展开。
+- **确认没有匹配设备**　服务才会启用 ETW，等待 Intel HID Event Filter 的新事件 115。仅识别已知格式中通知字段的 `0xCC` 和 `0xCD`。若设备已折成平板，可先展开再折回。
 - **匹配多个设备、无权访问或读取失败**　先排查设备和权限。此时服务不会改用 ETW。
 
 #### 软件姿态写入失败
@@ -253,7 +253,12 @@ Linux 默认使用会话语言，开发时可在启动命令前加 `LANGUAGE=ja`
 
 ### 按机型调整姿态识别
 
-两个平台都先按实际硬件能力工作。找不到机型文件时使用通用配置，仍会探测物理开关、传感器和显示能力。Linux 还会探测内置输入设备。只有一个合格加速度计时，无需指定驱动名称。存在多个候选时须由机型配置明确区分，名称相同或能力无法核实时拒绝猜测。
+两个平台都按实际硬件能力工作。找不到机型文件时使用通用配置，仍会探测物理开关、传感器和显示能力。`support_tier` 只标记验证情况。旧机型文件的 `unsupported` 按 `compatible` 处理，保留设备提示、安装方向和调参。旧服务的状态快照仍按原协议解码。
+
+- 设备名称仅用于区分候选。名称变化后仍可选择唯一合格的设备。存在多个合格候选时，提示必须唯一匹配。不能用名称绕过能力、身份或权限校验。
+- Linux 的 `switch_name`、`keyboard_name`、`touchpad_name` 分别提示专用开关、内置键盘和触控板。输入接管仍排除外接设备和直接触摸屏。`accel_name` 对应 IIO 设备名称。缓冲读取和 sysfs 读取必须指向同一加速度计。
+- Windows 的 `accel_name` 可以填写 WinRT 枚举的标准加速度计设备 ID 或完整名称，区分大小写。优先选用稳定的设备 ID。多个候选时只打开唯一匹配的枚举 ID，重试时继续核对身份。
+- 两个平台的 `mount_matrix` 都使用按行排列的九个数，允许近似正交的轴变换和轴反向。用户校准仍须满足独立的旋转矩阵校验。
 
 共享的 v1 机型文件位于 [data/profiles/](data/profiles/)。Linux 优先查找 `/etc/panasonic-posture-manager/profiles/`。Windows 使用随 MSI 安装的受保护文件，调整后需重新构建安装包。不要在用户设置文件中写入机型参数。
 
