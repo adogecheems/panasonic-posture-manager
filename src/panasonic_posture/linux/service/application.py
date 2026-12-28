@@ -17,17 +17,41 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ...controller import Controller
-from ...model import StateSnapshot, DeviceInfo
+from ...model import DeviceInfo, HardwareStatus, StateSnapshot
 from ...presentation import PosePresentation
 from ...service.engine import Engine
 from .access import AccessControl
 from .actuator import Actuator
+from ..hardware.boot_switch import event_source_available, take_boot_sample
 from ..hardware.profile import load_profile
 from ..hardware.sysfs import SwitchReader
 from .sensor import SensorManager, linux_sample_clock
 from .settings import DEFAULT_SETTINGS_PATH, SettingsStore
 
 LOG = logging.getLogger(__name__)
+
+
+@dataclass
+class _BootSwitch:
+    """Use the startup sample only until intel-hid registers its switch."""
+
+    _reader: SwitchReader
+    _sample: bool | None
+
+    def read(self) -> tuple[bool | None, HardwareStatus]:
+        # Discard first so even a failed read or a lost event source prevents
+        # replaying the startup sample after a device change.
+        sample, self._sample = self._sample, None
+        value, status = self._reader.read()
+        if (sample is not None and value is False and status is HardwareStatus.ABSENT
+                and event_source_available()):
+            self._sample = sample
+            return sample, HardwareStatus.OK
+        return value, status
+
+    def invalidate(self) -> None:
+        self._sample = None
+        self._reader.invalidate()
 
 
 @dataclass
@@ -81,11 +105,14 @@ class ServiceApplication:
         resolved_sensor = sensor if sensor is not None else SensorManager(
             stop, resolved_profile, managed=True, clock=linux_sample_clock
         )
-        resolved_switch = (
-            switch
-            if switch is not None
-            else SwitchReader(getattr(resolved_profile, "switch_name", None))
-        )
+        resolved_switch = switch
+        if resolved_switch is None:
+            name = getattr(resolved_profile, "switch_name", None)
+            resolved_switch = SwitchReader(name)
+            if not development and name in (None, "Intel HID switches"):
+                sample = take_boot_sample()
+                if sample is not None:
+                    resolved_switch = _BootSwitch(resolved_switch, sample)
         resolved_actuator = (
             actuator if actuator is not None else Actuator(resolved_profile)
         )

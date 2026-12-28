@@ -108,6 +108,8 @@ package() {
   # desktop entry and the uinput module requested at boot.
   install -Dm644 packaging/linux/systemd/panasonic-posture-manager.service \
     "${pkgdir}/usr/lib/systemd/system/panasonic-posture-manager.service"
+  install -Dm644 packaging/linux/systemd/panasonic-posture-manager-fold.service \
+    "${pkgdir}/usr/lib/systemd/system/panasonic-posture-manager-fold.service"
   install -Dm644 packaging/linux/systemd/user/panasonic-posture-manager-session.service \
     "${pkgdir}/usr/lib/systemd/user/panasonic-posture-manager-session.service"
   install -Dm644 packaging/linux/modules-load.d/uinput.conf \

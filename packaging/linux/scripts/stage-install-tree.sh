@@ -90,6 +90,8 @@ done
 
 install -Dm644 "$repo_root/packaging/linux/systemd/panasonic-posture-manager.service" \
   "$destdir/usr/lib/systemd/system/panasonic-posture-manager.service"
+install -Dm644 "$repo_root/packaging/linux/systemd/panasonic-posture-manager-fold.service" \
+  "$destdir/usr/lib/systemd/system/panasonic-posture-manager-fold.service"
 install -Dm644 \
   "$repo_root/packaging/linux/systemd/user/panasonic-posture-manager-session.service" \
   "$destdir/usr/lib/systemd/user/panasonic-posture-manager-session.service"

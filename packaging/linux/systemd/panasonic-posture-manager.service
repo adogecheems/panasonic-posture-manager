@@ -7,7 +7,8 @@
 # ExecStartPre=+/usr/bin/modprobe line.
 [Unit]
 Description=Panasonic 2-in-1 Tablet Posture Management Tool - Hardware Service
-After=dbus.service
+Wants=panasonic-posture-manager-fold.service
+After=dbus.service panasonic-posture-manager-fold.service
 Requires=dbus.service
 
 [Service]
@@ -36,6 +37,7 @@ MemoryMax=256M
 # are intentionally not set.
 NoNewPrivileges=yes
 ProtectSystem=strict
+ReadWritePaths=-/run/panasonic-posture-manager-fold
 ProtectHome=yes
 PrivateTmp=yes
 RestrictAddressFamilies=AF_UNIX

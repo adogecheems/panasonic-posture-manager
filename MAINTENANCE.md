@@ -83,13 +83,21 @@ journalctl -b -u panasonic-posture-manager.service
 
 #### 折成平板开机后未识别
 
-在第一次展开之前检查开关。运行 `panasonic-posture-manager-probe` 查看物理候选，再按下一节读取服务快照。以使用 `Intel HID switches` 的机型为例，检查驱动配置。
+在第一次展开之前，运行 `panasonic-posture-manager-probe` 查看物理候选，再按下一节读取服务快照。若开关尚未注册，系统服务也可能已取得启动读数。折叠时应看到 `hardware_status=ok`、`hardware=true` 和 `target.mode=hardware`。显示是否应用仍以回执为准。
+
+Linux 的 `panasonic-posture-manager-fold.service` 在主服务前运行一次。存在平板开关时优先使用开关。否则，辅助服务只在有唯一的嵌入式控制器、Intel HID 等待首次事件、且 ACPI 表中可验证从控制器字段到 `VGBS` 笔记本标志的映射时读取。判断依据是固件和驱动能力，不按厂商或型号放行。当前识别的映射为控制器 `0xB4` 的位 1，置位表示展开，清零表示折叠。未识别的固件编码不会触发读取。
+
+辅助服务不执行固件方法，不修改驱动参数。它检查 `ec_sys` 的只读模式，只读一个字节，随后只卸载自己临时加载的模块。常驻服务没有加载模块的权限。内核对[直接访问控制器的风险](https://github.com/torvalds/linux/blob/master/drivers/acpi/Kconfig#L132-L147)有明确提示，排障时请勿扫描寄存器或开启写入。若模块不可用、系统禁止访问调试接口或读取失败，服务仍按普通开关路径运行。可用 `journalctl -b -u panasonic-posture-manager-fold.service` 检查本次启动的失败信息。
+
+启动读数只在受保护的运行目录内交接一次，超过 5 秒不再接收。主服务接收后持续检查物理开关，首次读到开关后立即以它为准。开关异常、事件来源消失或进入睡眠时丢弃启动读数。若不能取得初值，自动模式显示“姿态待确认”，展开再完全折回即可触发开关。
+
+使用 `Intel HID switches` 时，可进一步查看内核的开关注册方式。
 
 ```sh
 cat /sys/module/intel_hid/parameters/enable_sw_tablet_mode
 ```
 
-- `1` 表示首次收到折叠或展开事件时才注册开关。新节点出现后，服务在下一次轮询重新验证身份、能力和唯一性，读取当前状态。开关缺失时，`hardware_status=absent` 和 `hardware=false` 允许软件模式继续工作，不能证明屏幕已经展开。自动模式下界面不会把默认的笔记本图当成已确认的姿态。
+- `1` 表示首次收到折叠或展开事件时才注册开关。新节点出现后，服务在下一次轮询重新验证身份、能力和唯一性，读取当前状态。开关和启动读数都缺失时，`hardware_status=absent` 和 `hardware=false` 允许软件模式继续工作，不能证明屏幕已经展开。
 - `2` 表示驱动加载时即尝试通过固件 VGBS 读取姿态。首次读取成功后，应看到 `hardware_status=ok`，折叠时 `hardware=true`、`target.mode=hardware`，展开时 `hardware=false`。显示回执另行检查。只看到开关节点不足以验证读数。
 
 [内核驱动](https://github.com/torvalds/linux/blob/master/drivers/platform/x86/intel/hid.c#L527-L579)对部分固件延迟注册，以免错误的平板读数导致内置键盘和触控板不可用。仅在获准真机验证、有备用输入设备时，在引导菜单中临时追加 `intel_hid.enable_sw_tablet_mode=2`，分别以展开和完全折叠姿态冷启动，每次均在转动铰链前核对上述读数。任一读数不符，下次启动去掉该参数。重启应用或服务不会改变驱动加载时的选项。

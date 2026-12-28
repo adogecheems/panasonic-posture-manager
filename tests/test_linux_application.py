@@ -16,27 +16,105 @@ require_linux()
 from panasonic_posture.frontend.state import PostureModel
 from panasonic_posture.linux.contracts.state_codec import parse_state_snapshot
 from panasonic_posture.linux.hardware.sysfs import SwitchReader
+from panasonic_posture.linux.service import application
 from panasonic_posture.model import HardwareStatus, Pose, SensorReading, SensorInfo
-from panasonic_posture.linux.service.application import ServiceApplication
 from tests.test_linux_sysfs import FakeDevices, make_input, switch_capabilities
 
 
 class ApplicationTests(unittest.TestCase):
-    def make(self, switch=None):
+    def make(self, switch, *, name=None, development=False):
         sensor = mock.Mock(info=SensorInfo())
         sensor.reading.return_value = SensorReading()
-        if switch is None:
-            switch = mock.Mock()
-            switch.read.return_value = (False, HardwareStatus.OK)
         config = Path(self.enterContext(tempfile.TemporaryDirectory())) / "settings.json"
-        return ServiceApplication.create(
+        return application.ServiceApplication.create(
             stop=threading.Event(),
             config_path=config,
-            profile=SimpleNamespace(id="cfqv8", support_tier="validated"),
+            profile=SimpleNamespace(id="generic", support_tier="compatible", switch_name=name),
+            development=development,
             sensor=sensor,
             switch=switch,
             actuator=mock.Mock(error_code=None, state=None, running=False),
         )
+
+    def boot(self, sample, *, reader=None, switch=None, **options):
+        if reader is None:
+            reader = mock.Mock()
+            reader.read.return_value = (False, HardwareStatus.ABSENT)
+        self.enterContext(mock.patch.object(application, 'SwitchReader', return_value=reader))
+        take = self.enterContext(mock.patch.object(application, 'take_boot_sample', return_value=sample))
+        source = self.enterContext(mock.patch.object(application, 'event_source_available', return_value=True))
+        app = self.make(switch, **options)
+        self.addCleanup(app.close)
+        return app, reader, take, source
+
+    def test_boot_reading_survives_rescans_until_the_first_physical_event(self):
+        for folded, name in ((True, None), (False, 'Intel HID switches')):
+            with self.subTest(folded=folded), tempfile.TemporaryDirectory() as root:
+                devices = FakeDevices({})
+                now = 0.
+                reader = SwitchReader(name, sysfs_root=root, open_device=devices.open,
+                                      ioctl_device=devices.ioctl, monotonic=lambda: now)
+                app, _, take, _ = self.boot(folded, reader=reader, name=name)
+                app.start()
+                page = PostureModel()
+                for now in (0., 5.):
+                    app.engine.tick(now)
+                    state = parse_state_snapshot(app.engine.state_json())
+                    self.assertIs(state.hardware, folded)
+                    self.assertIs(state.hardware_status, HardwareStatus.OK)
+                    self.assertIsNone(state.applied)
+                    page.update(state.to_dict(), now)
+                    self.assertEqual(page.pose, 'tablet' if folded else 'laptop')
+                    if folded:
+                        self.assertEqual(state.target.mode, 'hardware')
+                        self.assertIs(state.pose, Pose.TABLET)
+                make_input(root, 'event3', 'Intel HID switches', capabilities=switch_capabilities())
+                devices.devices['event3'] = {'name': 'Intel HID switches', 'state': not folded}
+                now += 0.1
+                app.engine.tick(now)
+                self.assertIs(app.engine.state.hardware, not folded)
+                self.assertIs(app.engine.state.hardware_status, HardwareStatus.OK)
+                take.assert_called_once_with()
+
+    def test_switch_result_retires_boot_sample_even_if_the_node_disappears(self):
+        for value, status in ((False, HardwareStatus.OK), (None, HardwareStatus.AMBIGUOUS),
+                              (None, HardwareStatus.PERMISSION), (None, HardwareStatus.READ_ERROR)):
+            with self.subTest(status=status):
+                app, reader, _, source = self.boot(True)
+                reader.read.side_effect = [(value, status), (False, HardwareStatus.ABSENT)]
+                self.assertEqual(app.switch.read(), (value, status))
+                self.assertEqual(app.switch.read(), (False, HardwareStatus.ABSENT))
+                source.assert_not_called()
+
+    def test_boot_reading_cannot_survive_suspend_source_loss_or_exception(self):
+        for failure in ('suspend', 'unbound', 'read error', 'source error'):
+            with self.subTest(failure=failure):
+                app, reader, take, source = self.boot(True)
+                self.assertEqual(app.switch.read(), (True, HardwareStatus.OK))
+                if failure == 'suspend':
+                    app.sleep_event(True)
+                    app.sleep_event(False)
+                    self.assertEqual(reader.invalidate.call_count, 2)
+                elif failure == 'unbound':
+                    source.return_value = False
+                    self.assertEqual(app.switch.read(), (False, HardwareStatus.ABSENT))
+                    source.return_value = True
+                else:
+                    failing = source if failure == 'source error' else reader.read
+                    failing.side_effect = OSError('device lost')
+                    with self.assertRaises(OSError):
+                        app.switch.read()
+                    failing.side_effect = None
+                self.assertEqual(app.switch.read(), (False, HardwareStatus.ABSENT))
+                take.assert_called_once_with()
+
+    def test_only_default_production_reader_can_use_a_compatible_boot_sample(self):
+        for options in ({'switch': mock.Mock()}, {'development': True}, {'name': 'other switch'}, {}):
+            with self.subTest(options=options):
+                app, reader, take, source = self.boot(True if options else None, **options)
+                self.assertIs(app.switch, options.get('switch', reader))
+                self.assertEqual(take.call_count, 0 if options else 1)
+                source.assert_not_called()
 
     def test_folded_boot_takes_the_first_switch_sample_without_accelerometer_data(self):
         for when in ('present at boot', 'registered after startup'):
@@ -71,7 +149,7 @@ class ApplicationTests(unittest.TestCase):
                 self.assertEqual(page.pose, 'tablet')
 
     def test_suspend_releases_input_and_invalidates_the_switch(self):
-        app = self.make()
+        app = self.make(mock.Mock())
         self.addCleanup(app.close)
         app.start()
         app.sensor.start.assert_called_once()
@@ -81,7 +159,7 @@ class ApplicationTests(unittest.TestCase):
         self.assertTrue(app.engine.suspended)
 
     def test_close_stops_sensor_even_if_shutdown_fails(self):
-        app = self.make()
+        app = self.make(mock.Mock())
         with mock.patch.object(app.engine, "shutdown", side_effect=RuntimeError("boom")):
             with self.assertLogs("panasonic_posture.linux.service.application", level="ERROR"):
                 app.close()

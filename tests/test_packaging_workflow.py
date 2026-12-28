@@ -104,6 +104,10 @@ done
             result = subprocess.run([bash, '-c', command], cwd=root, text=True,
                                     capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            units = root / 'stage/usr/lib/systemd/system'
+            for name in ('panasonic-posture-manager.service', 'panasonic-posture-manager-fold.service'):
+                with self.subTest(unit=name):
+                    self.assertEqual((units / name).read_bytes(), (LINUX / 'systemd' / name).read_bytes())
             for name in ('panasonic-posture-manager', 'panasonic-posture-manager-probe'):
                 entry = root / 'stage/usr/bin' / name
                 self.assertEqual(entry.read_bytes().splitlines()[0], b'#!/usr/bin/python3')
@@ -123,6 +127,32 @@ done
                 (root / 'stage/usr/share/icons/hicolor/512x512/apps/work.mmoe.panasonic.PostureManager.png').read_bytes(),
                 (sources / 'icons/work.mmoe.panasonic.PostureManager.png').read_bytes(),
             )
+
+    def test_boot_fold_check_is_optional_and_isolates_module_access(self):
+        name = 'panasonic-posture-manager-fold.service'
+        daemon = (LINUX / 'systemd/panasonic-posture-manager.service').read_text().splitlines()
+        self.assertIn(f'Wants={name}', daemon)
+        self.assertTrue(any(line.startswith('After=') and name in line[6:].split() for line in daemon))
+        self.assertFalse(any(line.startswith('Requires=') and name in line for line in daemon))
+        self.assertIn('ReadWritePaths=-/run/panasonic-posture-manager-fold', daemon)
+        self.assertIn('CapabilityBoundingSet=', daemon)
+        self.assertIn('ProtectKernelModules=yes', daemon)
+        self.assertNotIn('ec_sys', (LINUX / 'modules-load.d/uinput.conf').read_text().split())
+
+        helper = (LINUX / 'systemd' / name).read_text().splitlines()
+        for setting in (
+            'Type=oneshot', 'CapabilityBoundingSet=CAP_SYS_MODULE', 'NoNewPrivileges=yes',
+            'PrivateDevices=yes', 'ProtectSystem=strict', 'UMask=0077',
+            'RuntimeDirectory=panasonic-posture-manager-fold', 'RuntimeDirectoryMode=0700',
+            'RuntimeDirectoryPreserve=yes',
+            'ExecStart=/usr/bin/python3 -B -s -P -m panasonic_posture.linux.service.boot_fold',
+        ):
+            with self.subTest(setting=setting):
+                self.assertIn(setting, helper)
+        self.assertNotIn('RemainAfterExit=yes', helper)
+        for recipe in ('aur/PKGBUILD', 'rpm/panasonic-posture-manager.spec.in'):
+            with self.subTest(recipe=recipe):
+                self.assertIn(f'/usr/lib/systemd/system/{name}', (LINUX / recipe).read_text())
 
     def test_arch_payload_requires_only_the_linux_xml_resources(self):
         from tests.package.linux.check_package import PackageAcceptance, PYTHON_PAYLOAD

@@ -78,6 +78,7 @@ fi
 /usr/lib/panasonic-posture-manager/relay
 /usr/lib/modules-load.d/panasonic-posture-manager.conf
 /usr/lib/systemd/system/panasonic-posture-manager.service
+/usr/lib/systemd/system/panasonic-posture-manager-fold.service
 /usr/lib/systemd/user/panasonic-posture-manager-session.service
 /usr/share/applications/work.mmoe.panasonic.PostureManager.desktop
 /usr/share/dbus-1/system-services/work.mmoe.panasonic.Posture.service

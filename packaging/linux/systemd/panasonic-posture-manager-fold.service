@@ -1,0 +1,39 @@
+# The helper verifies firmware capabilities before any module or EC access.
+# A missing or failed sample must never block the regular hardware service.
+[Unit]
+Description=Read the initial physical fold state on compatible firmware
+After=dbus.service systemd-modules-load.service
+ConditionPathExists=/sys/firmware/acpi/tables/DSDT
+ConditionPathExistsGlob=/sys/bus/acpi/devices/PNP0C09:*
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B -s -P -m panasonic_posture.linux.service.boot_fold
+Environment=PYTHONPATH=/usr/lib/panasonic-posture-manager/python
+TimeoutStartSec=8s
+TimeoutStopSec=8s
+KillMode=mixed
+# The daemon consumes the sample after this process exits.
+RuntimeDirectory=panasonic-posture-manager-fold
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+
+# Only this short-lived helper can load and release the EC module.
+CapabilityBoundingSet=CAP_SYS_MODULE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadOnlyPaths=/sys
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native

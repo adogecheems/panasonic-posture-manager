@@ -494,6 +494,8 @@ class PackageAcceptance:
                 / "packaging/linux/modules-load.d/uinput.conf",
                 "usr/lib/systemd/system/panasonic-posture-manager.service": self.source_root
                 / "packaging/linux/systemd/panasonic-posture-manager.service",
+                "usr/lib/systemd/system/panasonic-posture-manager-fold.service": self.source_root
+                / "packaging/linux/systemd/panasonic-posture-manager-fold.service",
                 "usr/lib/systemd/user/panasonic-posture-manager-session.service": self.source_root
                 / "packaging/linux/systemd/user/panasonic-posture-manager-session.service",
                 "usr/share/dbus-1/system-services/work.mmoe.panasonic.Posture.service": self.source_root
@@ -574,6 +576,9 @@ class PackageAcceptance:
             system_unit = self.files.get(
                 "usr/lib/systemd/system/panasonic-posture-manager.service"
             )
+            fold_unit = self.files.get(
+                "usr/lib/systemd/system/panasonic-posture-manager-fold.service"
+            )
             user_unit = self.files.get(
                 "usr/lib/systemd/user/panasonic-posture-manager-session.service"
             )
@@ -597,7 +602,7 @@ class PackageAcceptance:
                 )
 
             if shutil.which("systemd-analyze"):
-                for unit in (system_unit, user_unit):
+                for unit in (system_unit, fold_unit, user_unit):
                     if unit is None:
                         continue
                     result = self.run_checked(["systemd-analyze", "verify", str(unit)])

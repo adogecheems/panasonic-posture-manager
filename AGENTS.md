@@ -44,6 +44,7 @@
 
 - 系统服务以 root 身份持有系统 D-Bus 名，负责鉴权、姿态策略、租约、设备和状态发布。
 - 系统服务的 `SwitchReader` 只读打开候选物理开关节点，核对身份后查询 `SW_TABLET_MODE`。只有 C relay 抓取输入或打开 `/dev/uinput`。软件接管时可抓取内置键盘和触控板，并可只读观察唯一直接触摸屏的接触开始；禁止记录坐标或键盘内容。
+- 缺少物理开关节点时，独立的启动检测单元按驱动和固件能力核对折叠位。只有确认映射后才允许只读采样一次，临时加载的 `ec_sys` 用后卸载。常驻服务不加载模块。开关出现、来源失效或挂起后不得复用旧样本。
 - 笔记本和物理平板在当前会话就绪、姿态已应用且传感器和物理开关正常时，可由独立的 `relay --touch-only` 只读观察唯一直接触摸屏。此模式不得抓取输入或折叠开关、发布平板状态或执行开关恢复。四种姿态均须由当前会话确认新触摸才能请求亮屏，挂起时释放。
 - 每个用户只运行一个会话适配器。它先取得 per-uid 总线名，再通过 `SessionUpdate` 上报准备状态并续租，通过显示事务处理旋转、方向锁和恢复。
 - 桌面锁定查询和通知在独立线程执行。通知更新合并到最新请求，桌面响应慢时续租和显示回执仍继续处理。
@@ -120,8 +121,8 @@ Python 路径以 `src/panasonic_posture/` 为起点，测试对应 `tests/test_*
 | 共享服务 | `service/{engine,callbacks,ports,hardware_monitor,settings_schema,settings_store}.py` | 只依赖共享端口和核心；不得导入 Linux D-Bus、设备、显示或界面适配 |
 | 共享存储 | `_storage.py` | 设置和恢复日志共用原子写入、目录同步和损坏文件隔离；各调用方负责路径、格式和错误处理 |
 | 共享会话 | `session/{runtime,ports,failures,transaction,journal_schema,journal_store}.py` | 由两个平台复用；不得导入 Linux 桌面适配或 Windows 实现 |
-| Linux 特权服务 | `linux/service/{access,actuator,application,daemon,sensor,sensor_sources,settings}.py` | 可依赖共享层和 Linux 契约，不得导入 Windows 包 |
-| Linux 硬件 | `linux/hardware/{iio,sysfs,probe,profile}.py` | Linux IIO、sysfs、DMI、profile 默认路径和设备探测；不得导入 Windows 包 |
+| Linux 特权服务 | `linux/service/{access,actuator,application,boot_fold,daemon,sensor,sensor_sources,settings}.py` | 可依赖共享层和 Linux 契约，不得导入 Windows 包 |
+| Linux 硬件 | `linux/hardware/{boot_switch,firmware,iio,sysfs,probe,profile}.py` | Linux IIO、sysfs、ACPI、DMI、profile 默认路径和设备探测；不得导入 Windows 包 |
 | Linux 会话 | `linux/session/{agent,client,dbus_errors,desktop,display,errors,journal,lockstate,notify,plasma,screen_context}.py` | Linux D-Bus、Wayland/GNOME/KDE、默认状态目录和通知适配 |
 | Linux 应用层 | `linux/app/` | 命令行入口；不得依赖 Windows |
 | Linux 界面 | `linux/ui/` | PyGObject/GTK/libadwaita 界面 |
@@ -173,7 +174,7 @@ Windows 托盘和通知大图标使用共用的原版圆角 PNG；通知左上�
 | 目标、状态和服务事务 | `linux/contracts/protocol.py`、`model.py`、`controller.py`、`service/engine.py` | `test_linux_protocol`、`test_model`、`test_engine`、`test_linux_application` |
 | Linux 鉴权、会话和租约 | `linux/service/access.py`、`linux/service/daemon.py`、`linux/session/agent.py` | `test_linux_access`、`test_linux_agent`、`make check-dbus` |
 | 设置、校准、持久化 | `linux/service/settings*.py`、`service/settings*.py`、`calibration.py`、`linux/ui/settings.py` | `test_linux_settings`、`test_calibration`、`test_linux_ui_contract` |
-| 传感器、机型配置和设备发现 | `linux/service/sensor*.py`、`linux/hardware/`、`machine_profile.py`、`data/profiles/` | `test_linux_sensor`、`test_linux_iio`、`test_linux_sysfs`、`test_linux_profile` |
+| 传感器、机型配置和设备发现 | `linux/service/sensor*.py`、`linux/service/boot_fold.py`、`linux/hardware/`、`machine_profile.py`、`data/profiles/` | `test_linux_boot_fold`、`test_linux_application`、`test_linux_sensor`、`test_linux_iio`、`test_linux_sysfs`、`test_linux_profile` |
 | Linux C relay 与内置输入 | `backend/linux/`、`linux/service/actuator.py` | `make check-c`、`test_linux_actuator` |
 | Windows 原生输入 | `backend/windows/`、`windows/hardware/actuator.py` | `test_windows_actuator` |
 | Linux 显示与恢复 | `linux/session/{desktop,display,plasma}.py`、`session/{transaction,journal_store,runtime}.py`、`linux/session/journal.py` | `test_display_transaction`、`test_linux_desktop`、`test_linux_display*`、`test_journal`、`test_linux_agent` |
