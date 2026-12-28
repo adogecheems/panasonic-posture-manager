@@ -887,6 +887,23 @@ window.unavailable()
 assert window.settings.startup_switch.isEnabled()
 ''')
 
+    def test_startup_without_an_indicator_waits_for_a_physical_event(self):
+        self.run_ui('''
+client = window.client
+client.state.update(hardware=None, hardware_status='absent', applied=None,
+                    target={'mode': 'unavailable'}, session_connected=False)
+client.refresh()
+assert window.home.heading.text() == 'Posture unconfirmed'
+assert window.home.illustration.isHidden()
+assert 'fold it all the way back' in window.home.detail.text()
+client.state.update(hardware_status='ok', session_connected=True)
+client.scenario('hardware')
+assert window.home.heading.text() == 'Tablet'
+assert window.home.illustration.isVisible()
+assert window.home.illustration.accessibleName() == 'Tablet'
+assert window.home.detail.isHidden()
+''')
+
     def test_hardware_mode_descriptions_and_capabilities_are_truthful(self):
         self.run_ui('''
 from PyQt6.QtCore import QTimer

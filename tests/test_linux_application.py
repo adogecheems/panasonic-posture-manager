@@ -14,11 +14,15 @@ from tests._test_support import require_linux
 require_linux()
 
 from panasonic_posture.controller import Controller
-from panasonic_posture.model import HardwareStatus, SensorReading, SensorInfo
+from panasonic_posture.frontend.state import PostureModel
+from panasonic_posture.linux.contracts.state_codec import parse_state_snapshot
+from panasonic_posture.linux.hardware.sysfs import SwitchReader
+from panasonic_posture.model import HardwareStatus, Pose, SensorReading, SensorInfo
 from panasonic_posture.service.ports import SessionOwner
 from panasonic_posture.linux.service.application import ServiceApplication
 from panasonic_posture.service.hardware_monitor import HardwareMonitor
 from panasonic_posture.linux.service.settings import SettingsStore
+from tests.test_linux_sysfs import FakeDevices, make_input, switch_capabilities
 
 
 class FakePresentation:
@@ -61,6 +65,8 @@ class FakeSwitch:
 
 
 class FakeActuator:
+    error_code = None
+
     def __init__(self) -> None:
         self.released = 0
 
@@ -121,6 +127,40 @@ class ApplicationTests(unittest.TestCase):
     def test_start_delegates_to_sensor(self) -> None:
         self.make().start()
         self.assertEqual(self.sensor.started, 1)
+
+    def test_folded_boot_takes_the_first_switch_sample_without_accelerometer_data(self):
+        for when in ('present at boot', 'registered after startup'):
+            with self.subTest(when=when), tempfile.TemporaryDirectory() as root:
+                devices = FakeDevices({})
+                now = 0.
+                reader = SwitchReader(self.profile.switch_name, sysfs_root=root,
+                                      open_device=devices.open, ioctl_device=devices.ioctl,
+                                      monotonic=lambda: now)
+                app = ServiceApplication.create(
+                    stop=threading.Event(), profile=self.profile, sensor=FakeSensor(),
+                    settings=FakeSettings(), switch=reader, actuator=FakeActuator(),
+                )
+                self.addCleanup(app.close)
+                page = PostureModel()
+                app.start()
+                if when == 'registered after startup':
+                    app.engine.tick(now)
+                    page.update(parse_state_snapshot(app.engine.state_json()).to_dict(), now)
+                    self.assertEqual(page.pose, 'unknown')
+                    now += 0.1
+                make_input(root, 'event2', self.profile.switch_name,
+                           capabilities=switch_capabilities())
+                devices.devices['event2'] = {'name': self.profile.switch_name, 'state': True}
+                app.engine.tick(now)
+                state = parse_state_snapshot(app.engine.state_json())
+                self.assertIs(state.hardware, True)
+                self.assertIs(state.hardware_status, HardwareStatus.OK)
+                self.assertEqual(state.target.mode, 'hardware')
+                self.assertIsNone(state.target.rotation)
+                self.assertIsNone(state.applied)
+                self.assertIs(state.pose, Pose.TABLET)
+                page.update(state.to_dict(), now)
+                self.assertEqual(page.pose, 'tablet')
 
     def test_sleep_invalidates_switch_and_resets_engine(self) -> None:
         application = self.make()

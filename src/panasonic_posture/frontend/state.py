@@ -21,6 +21,17 @@ def notice_confirmable(state: dict | None, notice: tuple | None) -> bool:
 
 
 def displayed_pose(state: dict) -> str:
+    pose = _selected_pose(state)
+    # An absent switch can still allow a software laptop target. Neither
+    # its display receipt nor a prompt's fallback proves an open hinge.
+    if (pose == 'laptop' and state.get('manual') == 'auto'
+            and (state.get('hardware') is None or state.get('hardware_status') == 'absent')
+            and (state.get('target') or {}).get('mode') in ('laptop', 'unavailable')):
+        return 'unknown'
+    return pose
+
+
+def _selected_pose(state: dict) -> str:
     if state.get('hardware') is True:
         # Hardware slate mode is authoritative even if the accelerometer pose
         # is flat or stale while the device is folded.
@@ -60,6 +71,7 @@ class Detail(StrEnum):
     ERROR = 'error'
     SESSION = 'session'
     UNSUPPORTED = 'unsupported'
+    FOLD = 'fold'
     SWITCH = 'switch'
     SENSOR = 'sensor'
     SLOW = 'slow'
@@ -71,7 +83,7 @@ class PostureModel:
 
     def __init__(self) -> None:
         self.state: dict | None = None
-        self.pose = 'laptop'
+        self.pose = 'unknown'
         self.transition: tuple | None = None
         self.deadline: float | None = None
         self.slow = False
@@ -88,7 +100,9 @@ class PostureModel:
             self.deadline = now + 2 if pending else None
             self.slow = False
         pose = displayed_pose(state)
-        if pose != 'unknown':
+        # Keep the drawing through transient unclassified sensor frames
+        # only while the physical switch is still available.
+        if pose != 'unknown' or state['hardware_status'] != 'ok':
             self.pose = pose
         self.advance(now)
 
@@ -114,6 +128,8 @@ class PostureModel:
             return Detail.DISCONNECTED
         if state['error_code']:
             return Detail.ERROR
+        if self.pose == 'unknown' and state['supported'] and state['hardware_status'] == 'absent':
+            return Detail.FOLD
         if not state['session_connected']:
             return Detail.SESSION
         if not state['supported']:

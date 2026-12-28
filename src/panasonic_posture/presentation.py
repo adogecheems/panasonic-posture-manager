@@ -1,10 +1,9 @@
 """Stable posture drawing for the user interface.
 
-Presentation never gates hardware decisions; it only decides which
-illustration to show.  The UI has no separate "waiting for posture" state:
-The initial drawing is the laptop pose, and the last known pose stays visible
-while the device moves or the sensor is temporarily unavailable.  Fresh,
-non-unknown candidates still need ``settle_seconds`` before replacing it.
+Presentation never gates hardware decisions. The snapshot starts with a
+laptop placeholder and retains the last known pose during movement or
+sensor loss. The frontend checks switch availability before drawing it.
+Fresh, non-unknown candidates need ``settle_seconds`` before replacing it.
 """
 
 from __future__ import annotations
@@ -55,8 +54,7 @@ class PosePresentation:
 
         if stamp is None or not 0.0 <= now - stamp <= self.stale_seconds:
             # Keep the last known drawing.  The internal policy still releases
-            # the software takeover on stale data; the UI simply has no
-            # separate "waiting for posture" state.
+            # the software takeover on stale data.
             self._reset()
             return self.value
 

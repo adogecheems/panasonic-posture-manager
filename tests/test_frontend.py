@@ -12,7 +12,7 @@ from panasonic_posture.model import StateSnapshot
 def state(**values):
     result = StateSnapshot().to_dict()
     result.update(instance='one', generation=1, target={'mode': 'tent'},
-                  manual='tent', pose='laptop', hardware=False,
+                  manual='tent', pose='laptop', hardware=False, hardware_status='ok',
                   session_connected=True, supported=True, support_tier='validated',
                   sensor_source='test-sensor')
     result.update(values)
@@ -39,6 +39,56 @@ class Client:
 
 
 class FrontendTests(unittest.TestCase):
+    def test_automatic_laptop_default_waits_for_the_first_switch_reading(self):
+        for source, hardware, mode in (
+            ('absent switch', False, 'laptop'),
+            ('waiting for event', None, 'unavailable'),
+        ):
+            with self.subTest(source=source):
+                model = PostureModel()
+                initial = state(manual='auto', hardware=hardware, hardware_status='absent',
+                                target={'mode': mode}, applied={'mode': 'laptop'} if hardware is False else None)
+                model.update(initial, 0)
+                model.update(initial, 30)
+                self.assertEqual(model.pose, 'unknown')
+                self.assertEqual(model.detail, Detail.FOLD)
+                model.update(dict(initial, hardware=True, hardware_status='ok'), 31)
+                self.assertEqual(model.pose, 'tablet')
+                self.assertEqual(model.detail, Detail.NONE)
+
+    def test_startup_prompt_cannot_confirm_a_laptop_without_a_switch(self):
+        for prompt, applied in (('tent', None), ('stand', {'mode': 'laptop'})):
+            with self.subTest(prompt=prompt):
+                model = PostureModel()
+                initial = state(manual='auto', pose=prompt, hardware_status='absent',
+                                target={'mode': 'laptop'}, applied=applied,
+                                pending_notification=1, pending_prompt=prompt)
+                model.update(initial, 0)
+                self.assertEqual(model.pose, 'unknown')
+                model.update(dict(initial, hardware=True, hardware_status='ok'), 1)
+                self.assertEqual(model.pose, 'tablet')
+
+    def test_no_switch_does_not_hide_software_postures_or_a_real_laptop_reading(self):
+        for manual, mode, status in (
+            ('auto', 'laptop', 'ok'), ('laptop', 'laptop', 'absent'),
+            ('auto', 'tent', 'absent'), ('auto', 'stand', 'absent'),
+        ):
+            with self.subTest(manual=manual, mode=mode, status=status):
+                model = PostureModel()
+                model.update(state(manual=manual, pose=mode, hardware_status=status,
+                                   target={'mode': mode}, applied={'mode': mode}), 0)
+                self.assertEqual(model.pose, mode)
+                self.assertEqual(model.detail, Detail.NONE)
+
+    def test_failed_initial_read_does_not_show_a_laptop_or_a_fold_instruction(self):
+        for status in ('permission', 'read_error', 'ambiguous'):
+            with self.subTest(status=status):
+                model = PostureModel()
+                model.update(state(manual='auto', hardware=None, hardware_status=status,
+                                   target={'mode': 'unavailable'}), 0)
+                self.assertEqual(model.pose, 'unknown')
+                self.assertEqual(model.detail, Detail.SWITCH)
+
     def test_platform_mode_capabilities_restrict_selection_without_changing_defaults(self):
         model = SettingsModel(Client(), lambda: None, lambda error: None)
         model.update(state())

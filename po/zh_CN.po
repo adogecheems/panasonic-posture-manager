@@ -43,6 +43,12 @@ msgstr "进入支架模式"
 msgid "Retry"
 msgstr "重试"
 
+msgid "Posture unconfirmed"
+msgstr "姿态待确认"
+
+msgid "If the screen is folded back, open the laptop, then fold it all the way back again."
+msgstr "如果屏幕已折到机身背面，请先展开，再完全折回。"
+
 msgid "Cannot tell if the screen is folded back. Open the device like a laptop and try again."
 msgstr "无法判断屏幕是否已折回。请将电脑展开成笔记本形态后重试。"
 

@@ -66,7 +66,7 @@ On both platforms, the laptop and operating system handle input when the screen 
 | The app detects the wrong posture | Open the laptop and place the base flat on a level desk. Leave it still for about two seconds, then select **Settings → Sensor → Calibrate** and confirm. |
 | The screen doesn't rotate | Check **Current posture** for a confirmation prompt. Select **Retry** if available. If you're using an external display, turn off mirroring or disconnect it temporarily and try again. |
 | The built-in keyboard or touchpad stays disabled | Return the device to laptop position and select **Settings → Mode selection → Automatic**. |
-| Folding the screen back doesn't activate tablet mode | Open the laptop, then fold the screen all the way back against the base again. |
+| The app shows “Posture unconfirmed” after startup or doesn't detect tablet mode | Some devices only report their posture when the hinge moves. Open the laptop, then fold the screen all the way back against the base. You don't need to restart the app. |
 | The keyboard can't wake Windows in tablet mode | Press the power button briefly. If you unfolded the laptop while the screen was off and the keyboard still can't wake it, see [Windows wake troubleshooting (in Chinese)](MAINTENANCE.md#windows). |
 
 [Installation, removal and maintenance guide (in Chinese)](MAINTENANCE.md) · [License (AGPL-3.0-or-later)](LICENSE)

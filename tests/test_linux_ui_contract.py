@@ -30,7 +30,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def state(**values):
     result = StateSnapshot().to_dict()
     result.update(generation=1, target=Target(mode='laptop', tablet=False, rotation=0).to_dict(), session_connected=True,
-                  supported=True, support_tier='validated', sensor_source='sysfs', hardware=False)
+                  supported=True, support_tier='validated', sensor_source='sysfs',
+                  hardware=False, hardware_status='ok')
     result.update(values)
     return result
 
@@ -383,6 +384,20 @@ page.update(state(session_connected=False))
 assert page.detail.get_label() == 'Waiting for the desktop…'
 page.set_unavailable()
 assert page.detail.get_label() == 'Background service unavailable'
+page.close()
+''')
+
+    def test_startup_waits_for_the_first_physical_reading(self):
+        self.run_ui('''
+for folded, label in ((True, 'Tablet'), (False, 'Laptop')):
+    page.update(state(hardware_status='absent', applied={'mode': 'laptop'}))
+    assert page.heading.get_label() == 'Posture unconfirmed'
+    assert not page.drawing.get_visible()
+    assert 'fold it all the way back' in page.detail.get_label()
+    page.update(state(hardware=folded, hardware_status='ok'))
+    assert page.heading.get_label() == label
+    assert page.drawing.get_visible() and page._pixbuf is not None
+    assert not page.detail.get_visible()
 page.close()
 ''')
 

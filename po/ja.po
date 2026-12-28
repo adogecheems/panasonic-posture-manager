@@ -43,6 +43,12 @@ msgstr "スタンドモードに切り替える"
 msgid "Retry"
 msgstr "再試行"
 
+msgid "Posture unconfirmed"
+msgstr "姿勢を確認中"
+
+msgid "If the screen is folded back, open the laptop, then fold it all the way back again."
+msgstr "画面を折り返している場合は、いったん開いてから、もう一度本体の裏側まで完全に折り返してください。"
+
 msgid "Cannot tell if the screen is folded back. Open the device like a laptop and try again."
 msgstr "画面が背面まで折り返されているか確認できません。ノートパソコンの形に開いて、もう一度お試しください。"
 

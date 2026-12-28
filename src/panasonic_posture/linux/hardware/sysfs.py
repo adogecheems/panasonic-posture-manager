@@ -352,15 +352,9 @@ def _read_state(
 
 
 def _scan_candidates(
-    root: Path, switch_name: str | None
+    entries: tuple[Path, ...], switch_name: str | None
 ) -> tuple[list[dict[str, Any]], int, HardwareStatus | None]:
     """Enumerate safe switch candidates without opening device nodes."""
-    try:
-        entries = sorted(root.glob("event*"))
-    except OSError as exc:
-        _LOG.warning("cannot enumerate %s: %s", root, exc)
-        return [], 0, HardwareStatus.READ_ERROR
-
     candidates: list[dict[str, Any]] = []
     errors = 0
     for event_dir in entries:
@@ -414,7 +408,7 @@ def _read_candidates(
 
 
 def _discover_and_read(
-    root: Path,
+    entries: tuple[Path, ...],
     dev: Path,
     switch_name: str | None,
     opener: Callable[[str], int],
@@ -426,7 +420,7 @@ def _discover_and_read(
     HardwareStatus | None,
 ]:
     """Run full discovery and read all candidates through one code path."""
-    candidates, errors, failure = _scan_candidates(root, switch_name)
+    candidates, errors, failure = _scan_candidates(entries, switch_name)
     if failure is not None:
         return [], [], errors, failure
     matches, read_errors, failure = _read_candidates(
@@ -465,24 +459,18 @@ def query_switch(
     (never ``False``, so callers do not enable software tablet modes by
     mistake).  The relay's own virtual switch is always excluded.
     """
-    root = Path(sysfs_root) if sysfs_root is not None else INPUT_ROOT
-    dev = Path(dev_root) if dev_root is not None else DEV_INPUT_ROOT
-    opener = open_device if open_device is not None else _default_open
-    ioctl_call = ioctl_device if ioctl_device is not None else fcntl.ioctl
-
-    _candidates, matches, errors, failure = _discover_and_read(
-        root, dev, switch_name, opener, ioctl_call
-    )
-    if failure is not None:
-        return None, failure
-    return _combine_switch_result(matches, errors)
+    return SwitchReader(
+        switch_name, sysfs_root=sysfs_root, dev_root=dev_root,
+        open_device=open_device, ioctl_device=ioctl_device,
+    ).read()
 
 
 class SwitchReader:
     """Poll the tablet switch without rescanning every input device per tick.
 
-    The first call and every ``rescan_seconds`` perform the strict full
-    discovery used by :func:`query_switch`.  Intermediate calls reuse the one
+    The first call and every ``rescan_seconds`` perform full discovery.
+    While absent, a change in event nodes triggers immediate discovery.
+    Intermediate calls reuse the one
     verified candidate and only re-open that event node, verify its identity,
     and read ``EVIOCGSW``.  A failed cached read invalidates the cache so the
     next call discovers a disappeared or replaced device instead of returning
@@ -508,6 +496,7 @@ class SwitchReader:
         self._rescan_seconds = max(0.0, float(rescan_seconds))
         self._monotonic = monotonic
         self._candidate: dict[str, Any] | None = None
+        self._event_names: tuple[str, ...] = ()
         self._cached_result: tuple[bool | None, HardwareStatus] = (
             False,
             HardwareStatus.ABSENT,
@@ -546,11 +535,25 @@ class SwitchReader:
                 self.invalidate()
                 return None, HardwareStatus.READ_ERROR
             return value, HardwareStatus.OK
-        if current < self._next_scan:
+        # intel-hid may register its switch only on the first physical event.
+        # Check names cheaply while absent, but verify identity and capabilities
+        # through the normal discovery path before trusting any new node.
+        if current < self._next_scan and self._cached_result[1] != HardwareStatus.ABSENT:
             return self._cached_result
+        try:
+            names = tuple(sorted(n for n in os.listdir(self._root) if n.startswith("event")))
+        except OSError as exc:
+            _LOG.warning("cannot enumerate %s: %s", self._root, exc)
+            self._candidate = None
+            self._next_scan = current + self._rescan_seconds
+            self._cached_result = (None, HardwareStatus.READ_ERROR)
+            return self._cached_result
+        if current < self._next_scan and names == self._event_names:
+            return self._cached_result
+        self._event_names = names
 
         candidates, matches, errors, failure = _discover_and_read(
-            self._root,
+            tuple(self._root / name for name in names),
             self._dev,
             self._switch_name,
             self._opener,

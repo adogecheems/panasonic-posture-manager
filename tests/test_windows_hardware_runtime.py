@@ -1,11 +1,15 @@
 """Hardware-service composition: ordering, physical gating and cleanup."""
-import time
+import struct
 import threading
+import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from panasonic_posture.model import HardwareStatus
+from panasonic_posture.model import HardwareStatus, Pose
+from panasonic_posture.windows.hardware.convertible_slate import NativeSlateDevice, SlateDeviceAbsent
+from panasonic_posture.windows.hardware.machine_profile import resolve_windows_profile
+from panasonic_posture.windows.service.application import create_hardware_runtime
 from panasonic_posture.windows.service.runtime import HardwareRuntime, RESUME_GAP_SECONDS
 from panasonic_posture.windows.service.launch import NativeSessionLauncher
 from panasonic_posture.windows.hardware.etw_switch import AcpiPhysicalSwitch
@@ -147,6 +151,72 @@ class Supervisor:
 
 
 class HardwareRuntimeTests(unittest.TestCase):
+    def start_production_runtime(self, open_device, clock):
+        events = []
+        backend = Mock(failure=None)
+        self.enterContext(patch(
+            'panasonic_posture.windows.hardware.etw_switch.WindowsHidEventFilterBackend',
+            return_value=backend,
+        ))
+        runtime = create_hardware_runtime(
+            runtime=Runtime(events), settings=object(), wake=Mock(), clock=clock,
+            profile=resolve_windows_profile(('Panasonic Corporation', 'CFQV8')),
+            server_factory=lambda admission: Server(events, runtime.engine, admission),
+            launcher_factory=lambda: Launcher(events),
+            supervisor_factory=lambda *args, **kwargs: Supervisor(events),
+        )
+        runtime._power_factory = Power
+        runtime.switch.open_device = open_device
+        self.addCleanup(runtime.close)
+        # The physical switch must establish tablet mode before WinRT is ready.
+        with patch.object(runtime.sensor, 'start'):
+            runtime.start()
+        return runtime, backend
+
+    def assert_tablet_target(self, runtime):
+        runtime.poll()
+        state = runtime.engine.state
+        self.assertIs(state.hardware, True)
+        self.assertEqual(state.target.mode, 'hardware')
+        self.assertEqual(state.pose, Pose.TABLET)
+        self.assertIsNone(state.applied)
+
+    def test_first_folded_indicator_sample_publishes_tablet_without_an_event(self):
+        device = object.__new__(NativeSlateDevice)
+        next_read, release = threading.Event(), threading.Event()
+
+        def read():
+            if device._raw_read.call_count > 1:
+                next_read.set()
+                if not release.wait(2):
+                    raise OSError('test read timeout')
+            return 0
+
+        device._raw_read = Mock(side_effect=read)
+        runtime, backend = self.start_production_runtime(lambda: device, lambda: 1.)
+        self.addCleanup(release.set)
+        self.assertTrue(next_read.wait(2))
+        self.assert_tablet_target(runtime)
+        backend.start.assert_not_called()
+
+    def test_event_only_startup_waits_past_timeout_then_publishes_tablet(self):
+        now = [0.]
+        runtime, backend = self.start_production_runtime(
+            Mock(side_effect=SlateDeviceAbsent()), lambda: now[0])
+        runtime.switch.worker.join(2)
+        self.assertFalse(runtime.switch.worker.is_alive())
+        backend.start.assert_called_once()
+        for second in range(7):
+            now[0] = float(second)
+            runtime.poll()
+            state = runtime.engine.state
+            self.assertIsNone(state.hardware)
+            self.assertEqual(state.target.mode, 'unavailable')
+            self.assertIsNone(state.applied)
+        emit = backend.start.call_args.args[0]
+        emit(struct.pack('<II', 0xC0, 0xCC))
+        self.assert_tablet_target(runtime)
+
     def test_clean_tablet_startup_is_admitted_and_survives_the_startup_deadline(self):
         from panasonic_posture.model import SensorReading
         from panasonic_posture.windows.hardware.slate_bootstrap import StartupPhysicalBaseline
@@ -189,7 +259,7 @@ class HardwareRuntimeTests(unittest.TestCase):
             self.assertEqual(engine.ticks, 2)
             self.assertEqual(events.count('server-poll'), 2)
             self.assertEqual(switch.query(), (False, HardwareStatus.OK))
-            switch._ingest(__import__('struct').pack('<II', 0xc0, 0xcc))
+            switch._ingest(struct.pack('<II', 0xc0, 0xcc))
         finally:
             release.set()
             reader._task.result(timeout=2)
@@ -388,7 +458,6 @@ class HardwareRuntimeTests(unittest.TestCase):
         self.assertEqual(engine.shutdowns, 1)
 
     def test_resume_admission_uses_only_a_post_suspend_etw_observation(self):
-        import struct
         for event_before_poll in (False, True):
             with self.subTest(event_before_poll=event_before_poll):
                 now = [10.]

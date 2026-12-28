@@ -633,6 +633,30 @@ class SwitchReaderCachingTests(unittest.TestCase):
         self.assertEqual(reader.read(), (True, HardwareStatus.OK))
         self.assertEqual(reader.candidate, "event0")
 
+    def test_first_fold_interrupts_cached_absence_without_trusting_new_nodes(self):
+        reader, fake = self.reader()
+        self.assertEqual(reader.read(), (False, HardwareStatus.ABSENT))
+        make_input(self.root, "event5", RELAY_VIRTUAL_NAME, phys=RELAY_VIRTUAL_PHYS,
+                   capabilities=switch_capabilities())
+        self.clock += 0.1
+        self.assertEqual(reader.read(), (False, HardwareStatus.ABSENT))
+        self.assertFalse(fake.opened)
+        self.add_switch(state=True)
+        self.clock += 0.1
+        self.assertEqual(reader.read(), (True, HardwareStatus.OK))
+        self.assertEqual(reader.candidate, "event0")
+
+    def test_late_ambiguous_switches_do_not_confirm_a_fold(self):
+        reader, _ = self.reader()
+        self.assertEqual(reader.read(), (False, HardwareStatus.ABSENT))
+        self.add_switch(state=True)
+        make_input(self.root, "event1", "Intel HID switches",
+                   capabilities=switch_capabilities())
+        self.devices["event1"] = dict(self.devices["event0"])
+        self.clock += 0.1
+        self.assertEqual(reader.read(), (None, HardwareStatus.AMBIGUOUS))
+        self.assertIsNone(reader.candidate)
+
     def test_failed_cached_read_invalidates_candidate(self) -> None:
         self.add_switch(state=False)
         reader, fake = self.reader()

@@ -12,14 +12,15 @@ from .errors import describe_error
 from ..session.errors import error_text
 from .illustration import posture_pixbuf, draw_pixbuf
 
-POSE_NAMES = {'laptop': _('Laptop'), 'tent': _('Tent'), 'stand': _('Stand'), 'tablet': _('Tablet')}
+POSE_NAMES = {'laptop': _('Laptop'), 'tent': _('Tent'), 'stand': _('Stand'), 'tablet': _('Tablet'),
+              'unknown': _('Posture unconfirmed')}
 
 
 class PosturePage:
     def __init__(self, service: UIClient, toast: Callable[[str], None] = lambda message: None) -> None:
         self._service = service
         self._latest_state = None
-        self._pose = 'laptop'
+        self._pose = 'unknown'
         self._pixbuf = None
         self._epoch = None
         self._prompt = None
@@ -29,12 +30,12 @@ class PosturePage:
         self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14,
                               valign=Gtk.Align.CENTER, margin_top=24, margin_bottom=24,
                               margin_start=24, margin_end=24)
-        self.drawing = Gtk.DrawingArea(width_request=280, height_request=190,
+        self.drawing = Gtk.DrawingArea(width_request=280, height_request=190, visible=False,
                                       halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
                                       accessible_role=Gtk.AccessibleRole.IMG)
         self.drawing.set_draw_func(lambda area, cr, w, h: draw_pixbuf(cr, self._pixbuf, w, h))
         self.drawing.update_property([Gtk.AccessibleProperty.LABEL], [_('Current posture')])
-        self.heading = Gtk.Label(label=POSE_NAMES['laptop'], wrap=True, justify=Gtk.Justification.CENTER)
+        self.heading = Gtk.Label(label=POSE_NAMES[self._pose], wrap=True, justify=Gtk.Justification.CENTER)
         self.heading.add_css_class('title-1')
         self.detail = Gtk.Label(label='', wrap=True, justify=Gtk.Justification.CENTER)
         self.detail.add_css_class('dim-label')
@@ -63,8 +64,9 @@ class PosturePage:
                 delay = max(1, math.ceil((self._model.deadline - time.monotonic()) * 1000))
                 self._timer = GLib.timeout_add(delay, self._show_slow)
         pose = self._model.pose
-        if pose != 'unknown' and pose != self._pose:
+        if pose != self._pose:
             self._pose = pose
+            self.drawing.set_visible(pose != 'unknown')
             self.refresh_theme()
         self.heading.set_label(POSE_NAMES[self._pose])
         self.drawing.update_property([Gtk.AccessibleProperty.LABEL], [POSE_NAMES[self._pose]])
@@ -87,6 +89,8 @@ class PosturePage:
             text = _('Waiting for the desktop…')
         elif self._model.detail == Detail.UNSUPPORTED:
             text = _('This device does not support automatic mode switching.')
+        elif self._model.detail == Detail.FOLD:
+            text = _('If the screen is folded back, open the laptop, then fold it all the way back again.')
         elif self._model.detail == Detail.SWITCH:
             text = _('Cannot tell if the screen is folded back. Open the device like a laptop and try again.')
         elif self._model.detail == Detail.SENSOR:

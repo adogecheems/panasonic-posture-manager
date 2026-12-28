@@ -103,6 +103,7 @@ class Home(Page):
         self._, self.client, self.notify = _, client, notify
         self.model = PostureModel()
         self.labels = mode_labels(_)
+        self.labels['unknown'] = _('Posture unconfirmed')
         self.action_detail = None
         self.readiness_deadline: float | None = None
         self.readiness_timer = QTimer(self)
@@ -118,9 +119,9 @@ class Home(Page):
         box.setSpacing(4)
         box.addStretch()
         self.illustration = Illustration()
-        self.illustration.setAccessibleName(self.labels['laptop'])
+        self.illustration.hide()
         box.addWidget(self.illustration)
-        self.heading = TitleLabel(self.labels['laptop'])
+        self.heading = TitleLabel(self.labels[self.model.pose])
         self.heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
         box.addWidget(self.heading)
         self.detail = BodyLabel('')
@@ -156,9 +157,11 @@ class Home(Page):
             if self.model.deadline is not None:
                 self.timer.start(max(1, math.ceil((self.model.deadline - time.monotonic()) * 1000)))
         if self.model.pose != old_pose:
-            self.illustration.pose = self.model.pose
-            self.illustration.setAccessibleName(self.labels[self.model.pose])
-            self.illustration.update()
+            if self.model.pose != 'unknown':
+                self.illustration.pose = self.model.pose
+                self.illustration.setAccessibleName(self.labels[self.model.pose])
+                self.illustration.update()
+            set_visible(self.illustration, self.model.pose != 'unknown')
             self.heading.setText(self.labels[self.model.pose])
         # Initial display qualification can lag the RPC endpoint. Repeated
         # snapshots must not extend this presentation-only grace indefinitely.
@@ -196,6 +199,7 @@ class Home(Page):
             Detail.NONE: '', Detail.DISCONNECTED: _('The app is not connected to the background service.'),
             Detail.SESSION: _('Waiting for the desktop…'),
             Detail.UNSUPPORTED: _('This device does not support automatic mode switching.'),
+            Detail.FOLD: _('If the screen is folded back, open the laptop, then fold it all the way back again.'),
             Detail.SWITCH: _('Cannot tell if the screen is folded back. Open the device like a laptop and try again.'),
             Detail.SENSOR: _('Waiting for sensor readings. Keep the device still. Switching will resume automatically.'),
             Detail.SLOW: _('Switching is taking longer than usual. Wait a moment or choose another mode in Settings.'),

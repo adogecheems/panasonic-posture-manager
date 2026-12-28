@@ -81,6 +81,21 @@ systemctl status panasonic-posture-manager.service
 journalctl -b -u panasonic-posture-manager.service
 ```
 
+#### 折成平板开机后未识别
+
+在第一次展开之前检查开关。运行 `panasonic-posture-manager-probe` 查看物理候选，再按下一节读取服务快照。以使用 `Intel HID switches` 的机型为例，检查驱动配置。
+
+```sh
+cat /sys/module/intel_hid/parameters/enable_sw_tablet_mode
+```
+
+- `1` 表示首次收到折叠或展开事件时才注册开关。新节点出现后，服务在下一次轮询重新验证身份、能力和唯一性，读取当前状态。开关缺失时，`hardware_status=absent` 和 `hardware=false` 允许软件模式继续工作，不能证明屏幕已经展开。自动模式下界面不会把默认的笔记本图当成已确认的姿态。
+- `2` 表示驱动加载时即尝试通过固件 VGBS 读取姿态。首次读取成功后，应看到 `hardware_status=ok`，折叠时 `hardware=true`、`target.mode=hardware`，展开时 `hardware=false`。显示回执另行检查。只看到开关节点不足以验证读数。
+
+[内核驱动](https://github.com/torvalds/linux/blob/master/drivers/platform/x86/intel/hid.c#L527-L579)对部分固件延迟注册，以免错误的平板读数导致内置键盘和触控板不可用。仅在获准真机验证、有备用输入设备时，在引导菜单中临时追加 `intel_hid.enable_sw_tablet_mode=2`，分别以展开和完全折叠姿态冷启动，每次均在转动铰链前核对上述读数。任一读数不符，下次启动去掉该参数。重启应用或服务不会改变驱动加载时的选项。
+
+两种姿态均验证通过且驱动作为模块加载时，可按需使用[可选模块配置](packaging/linux/modprobe.d/panasonic-posture-manager-intel-hid.conf)。先排除冲突选项，再将文件放入 `/etc/modprobe.d/`。若模块在 initramfs 中加载，按发行版要求重新生成 initramfs。撤销时只移除这份配置并按需重新生成 initramfs。配置在下次加载模块时生效，发行包不自动安装它。
+
 #### 姿态已切换，界面仍提示切换耗时较长
 
 读取系统服务的当前状态快照。
