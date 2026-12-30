@@ -2,6 +2,8 @@
 #include "../common.h"
 #include <assert.h>
 #include <glob.h>
+#include <sys/poll.h>
+#include <time.h>
 
 struct fake_panel {
     int direct, contact, keyboard, own, readable, identity;
@@ -41,9 +43,53 @@ static int fake_fstat(int fd, struct stat *node) {
 #define fstat fake_fstat
 #include "../input.c"
 #include "../switch.c"
+
+/* Exercise the whole switch-only loop using a command pipe, a virtual clock
+ * and the same discovery fixtures as the normal relay. */
+enum switch_event { NO_EVENT, FOLDED, UNFOLDED, HINGE_ERROR, DISCONNECT, NO_UINPUT, WRITE_FAIL };
+static enum switch_event next_event;
+static int elapsed_ms, event_ms, created_ms, switch_fd;
+static int fake_create_switch(void) {
+    assert(created_ms < 0);
+    created_ms = elapsed_ms;
+    return dup(switch_fd);
+}
+
+static int fake_clock(clockid_t id, struct timespec *now) {
+    assert(id == CLOCK_MONOTONIC);
+    now->tv_sec = elapsed_ms / 1000;
+    now->tv_nsec = (elapsed_ms % 1000) * 1000000L;
+    return 0;
+}
+
+static int fake_poll(struct pollfd *fds, nfds_t count, int timeout) {
+    int result = poll(fds, count, 0);
+    if (!result)
+        elapsed_ms += timeout;
+    assert(elapsed_ms < 5000);
+    if (elapsed_ms >= event_ms) {
+        if (next_event == DISCONNECT) {
+            fds[0].revents |= POLLHUP;
+            return 1;
+        }
+        panel_count = next_event == FOLDED || next_event == UNFOLDED || next_event == HINGE_ERROR;
+    }
+    return result;
+}
+
+#define uinput_create_switch fake_create_switch
+#define uinput_create_wake() (abort(), -1)
+#define uinput_destroy(fd) ((void)close(fd))
+#define clock_gettime fake_clock
+#define poll fake_poll
 #define main relay_program_main
 #include "../relay.c"
 #undef main
+#undef poll
+#undef clock_gettime
+#undef uinput_destroy
+#undef uinput_create_wake
+#undef uinput_create_switch
 #undef fstat
 #undef relay_open_event_device
 #undef relay_identity_matches_sysfs
@@ -467,6 +513,92 @@ static void test_switch_replacement(void) {
     switches[0] = switches[1] = 0;
 }
 
+static void test_switch_only(void) {
+    struct options options = {.switch_only = 1};
+    const struct {
+        const char *commands;
+        enum switch_event event;
+        int at_ms, expected, events;
+    } cases[] = {
+        {"", NO_EVENT, 0, RELAY_EXIT_OK, 0},
+        {"0", NO_EVENT, 0, RELAY_EXIT_PROTOCOL, 0},
+        {"1w", NO_EVENT, 0, RELAY_EXIT_PROTOCOL, 0},
+        {"1", DISCONNECT, 0, RELAY_EXIT_OK, 0},
+        {"1", DISCONNECT, 100, RELAY_EXIT_OK, 0},
+        {"1", DISCONNECT, 500, RELAY_EXIT_OK, 2},
+        {"1", FOLDED, 0, RELAY_EXIT_OK, 0},
+        {"1", UNFOLDED, 100, RELAY_EXIT_OK, 0},
+        {"1", HINGE_ERROR, 100, RELAY_EXIT_HARDWARE, 0},
+        {"1", FOLDED, 500, RELAY_EXIT_OK, 1},
+        {"1", UNFOLDED, 500, RELAY_EXIT_OK, 2},
+        {"1", HINGE_ERROR, 500, RELAY_EXIT_HARDWARE, 2},
+        {"1\n1\n", NO_EVENT, 0, RELAY_EXIT_OK, 2}, /* Expired lease. */
+        {"1", NO_UINPUT, 0, RELAY_EXIT_UINPUT, 0},
+        {"1", WRITE_FAIL, 0, RELAY_EXIT_EMIT, 0},
+    };
+    int saved_in = dup(STDIN_FILENO), saved_out = dup(STDOUT_FILENO);
+
+    assert(saved_in >= 0 && saved_out >= 0);
+    switches[0] = 1UL << SW_TABLET_MODE;
+    devices[0] = (struct device_info){.name = "Intel HID switches"};
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        int commands[2], reports[2], output[2];
+        struct input_event events[6];
+        char report[2048] = {0};
+        size_t length = strlen(cases[i].commands);
+
+        assert(pipe(commands) == 0 && pipe(reports) == 0 && pipe(output) == 0);
+        assert(dup2(commands[0], STDIN_FILENO) >= 0);
+        assert(dup2(reports[1], STDOUT_FILENO) >= 0);
+        close(commands[0]);
+        close(reports[1]);
+        assert(write(commands[1], cases[i].commands, length) == (ssize_t)length);
+        next_event = cases[i].event;
+        event_ms = cases[i].at_ms;
+        switch_fd = next_event == WRITE_FAIL ? output[0] : output[1];
+        if (next_event == NO_UINPUT)
+            switch_fd = -1;
+        elapsed_ms = 0;
+        created_ms = -1;
+        panel_count = 0;
+        panels[0] = (struct fake_panel){.readable = next_event != HINGE_ERROR, .identity = 1};
+        off_panel = next_event == UNFOLDED ? 0 : -1;
+        assert(run_switch_only(&options) == cases[i].expected);
+        assert(grabs == 0);
+        if (!length || (next_event == NO_EVENT && cases[i].events))
+            assert(elapsed_ms == RELAY_LEASE_SECONDS * 1000);
+        if (!length || (event_ms == 0 && (next_event == FOLDED || next_event == DISCONNECT)))
+            assert(created_ms == -1);
+        fflush(stdout);
+        assert(dup2(saved_in, STDIN_FILENO) >= 0 && dup2(saved_out, STDOUT_FILENO) >= 0);
+        close(commands[1]);
+        close(output[1]);
+        assert(read(reports[0], report, sizeof report - 1) > 0);
+        assert(read(output[0], events, sizeof events) ==
+               (ssize_t)(cases[i].events * 2 * sizeof events[0]));
+        if (cases[i].events) {
+            assert(created_ms >= 0 && elapsed_ms - created_ms >= RELAY_EVENT_DELAY_MILLISECONDS);
+            assert(strstr(report, "\"kind\":\"applied\",\"hardware\":false,\"tablet\":true,"
+                           "\"input_disabled\":false,\"physical\":false,\"error\":null,"
+                           "\"request\":1,\"touch_serial\":0"));
+            for (int j = 0; j < cases[i].events; j++) {
+                struct input_event *pair = events + 2 * j;
+                assert(pair[0].type == EV_SW && pair[0].code == SW_TABLET_MODE);
+                assert(pair[0].value == (j == 0));
+                assert(pair[1].type == EV_SYN && pair[1].code == SYN_REPORT);
+            }
+        } else {
+            assert(!strstr(report, "\"kind\":\"applied\""));
+        }
+        close(output[0]);
+        close(reports[0]);
+    }
+    close(saved_in);
+    close(saved_out);
+    off_panel = -1;
+    switches[0] = 0;
+}
+
 int main(void) {
     test_discovery();
     test_keyboard_capabilities();
@@ -476,6 +608,7 @@ int main(void) {
     test_switch_replacement();
     test_input_preferences();
     test_switch_preferences();
+    test_switch_only();
     puts("touch input C tests passed");
     return 0;
 }

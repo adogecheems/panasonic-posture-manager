@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import tempfile
 import threading
-import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -14,16 +13,20 @@ from tests._test_support import require_linux
 require_linux()
 
 from panasonic_posture.frontend.state import PostureModel
+from panasonic_posture.contracts import ErrorCode
 from panasonic_posture.linux.contracts.state_codec import parse_state_snapshot
 from panasonic_posture.linux.hardware.profile import load_profile
 from panasonic_posture.linux.hardware.sysfs import SwitchReader
 from panasonic_posture.linux.service import application
 from panasonic_posture.model import HardwareStatus, Pose, SensorReading, SensorInfo
+from panasonic_posture.service.ports import SessionOwner
+from panasonic_posture.tasks import InlineExecutor
+from tests.test_linux_actuator import RelayPipeTestCase
 from tests.test_linux_sysfs import FakeDevices, make_input, switch_capabilities
 
 
-class ApplicationTests(unittest.TestCase):
-    def make(self, switch, *, name=None, development=False, profile=None):
+class ApplicationTests(RelayPipeTestCase):
+    def make(self, switch, *, name=None, development=False, profile=None, actuator=None):
         sensor = mock.Mock(info=SensorInfo())
         sensor.reading.return_value = SensorReading()
         config = Path(self.enterContext(tempfile.TemporaryDirectory())) / "settings.json"
@@ -34,7 +37,7 @@ class ApplicationTests(unittest.TestCase):
             development=development,
             sensor=sensor,
             switch=switch,
-            actuator=mock.Mock(error_code=None, state=None, running=False),
+            actuator=actuator or mock.Mock(error_code=None, state=None, running=False),
         )
 
     def test_profile_tunes_detection_without_restricting_other_devices(self):
@@ -75,6 +78,88 @@ class ApplicationTests(unittest.TestCase):
             source.reset_mock()
         self.addCleanup(app.close)
         return app, reader, take, source
+
+    def folded_session(self, *, exit_code=0):
+        actuator = self.connect(exit_code=exit_code)
+        with mock.patch("panasonic_posture.service.engine.thread_executor", return_value=InlineExecutor()), \
+                mock.patch.object(application, "linux_sample_clock", return_value=10.):
+            app, reader, _, source = self.boot(True, actuator=actuator)
+        app.sensor.info = SensorInfo(ready=True, backend="sysfs")
+        app.sensor.reading.return_value = SensorReading((0., 0., -9.81), 10., "sysfs")
+        app.start()
+        engine = app.engine
+        engine.tick()
+        self.assertTrue(engine.state.hardware)
+        self.assertEqual(engine.state.target.mode, "hardware")
+        self.assertFalse(engine.state.target.disable_internal_input)
+        self.assertIsNone(engine.state.applied)
+        self.assertFalse(actuator.running)
+        owner = SessionOwner("linux-uid", "1000")
+        self.assertFalse(engine.session_update(engine.state.generation - 1, True, None, None, owner))
+        engine.tick()
+        self.assertFalse(actuator.running)
+        engine.session_update(engine.state.generation, True, None, None, owner)
+        engine.tick()
+        self.assertIsNone(engine.state.applied)
+        self.assertEqual(actuator.command()[1:], ["--switch-only"])
+        self.assertEqual(self.commands.getvalue(), b"1\n")
+        self.report(input_disabled=False)
+        engine.tick()
+        self.assertEqual(engine.state.applied, engine.state.target)
+        return app, reader, source
+
+    def test_folded_boot_publishes_until_native_switch_even_if_still_folded(self):
+        for folded in (True, False):
+            with self.subTest(folded=folded):
+                app, reader, _ = self.folded_session()
+                reader.read.return_value = (folded, HardwareStatus.OK)
+                for _ in range(2):
+                    app.engine.tick()
+                self.assertTrue(self.commands.closed)
+                self.assertFalse(app.actuator.running)
+                self.assertIs(app.engine.state.hardware, folded)
+                if folded:
+                    self.assertEqual(app.engine.state.applied, app.engine.state.target)
+                else:
+                    self.assertIsNone(app.engine.state.applied)
+                self.runner.assert_not_called()
+
+    def test_native_switch_seen_only_by_the_relay_also_retires_the_boot_sample(self):
+        for code, error in ((0, None), (3, ErrorCode.RELAY_EXITED)):
+            with self.subTest(exit_code=code):
+                app, reader, _ = self.folded_session(exit_code=code)
+                self.reports.close()
+                app.engine.tick()
+                self.assertIsNone(app.engine.state.applied)
+                self.assertEqual(app.engine.state.error_code, error)
+                app.engine.tick()
+                self.assertIs(app.engine.state.hardware_status, HardwareStatus.ABSENT)
+                self.assertFalse(app.actuator.running)
+                reader.invalidate.assert_called_once_with()
+
+    def test_folded_boot_output_is_revoked_on_failure_or_suspend(self):
+        for case in ("source", "switch error", "sensor", "session", "display", "suspend"):
+            with self.subTest(case=case):
+                app, reader, source = self.folded_session()
+                engine = app.engine
+                if case == "source":
+                    source.return_value = None
+                elif case == "switch error":
+                    reader.read.return_value = (None, HardwareStatus.READ_ERROR)
+                elif case == "sensor":
+                    app.sensor.info = SensorInfo(error="read failed")
+                elif case == "session":
+                    engine.revoke_session(engine.session_owner)
+                elif case == "display":
+                    engine.session_update(engine.state.generation, False, ErrorCode.DISPLAY_LOCK,
+                                          None, engine.session_owner)
+                else:
+                    app.sleep_event(True)
+                for _ in range(2):
+                    engine.tick()
+                    self.assertIsNone(engine.state.applied)
+                self.assertTrue(self.commands.closed)
+                self.assertFalse(app.actuator.running)
 
     def test_boot_reading_survives_rescans_until_the_first_physical_event(self):
         for folded, name, actual in (

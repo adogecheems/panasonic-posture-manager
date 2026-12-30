@@ -83,7 +83,7 @@ journalctl -b -u panasonic-posture-manager.service
 
 #### 折成平板开机后未识别
 
-在第一次展开之前，运行 `panasonic-posture-manager-probe` 查看物理候选，再按下一节读取服务快照。若开关尚未注册，系统服务也可能已取得启动读数。折叠时应看到 `hardware_status=ok`、`hardware=true` 和 `target.mode=hardware`。显示是否应用仍以回执为准。
+在第一次展开之前，运行 `panasonic-posture-manager-probe` 查看物理候选，再按下文[读取服务快照](#姿态已切换界面仍提示切换耗时较长)。若开关尚未注册，系统服务也可能已取得启动读数。折叠时应看到 `hardware_status=ok`、`hardware=true` 和 `target.mode=hardware`。姿态识别成功后还需检查 `applied`。
 
 Linux 的 `panasonic-posture-manager-fold.service` 在主服务前运行一次。存在平板开关时优先使用开关。否则，辅助服务只在有唯一的嵌入式控制器、Intel HID 等待首次事件、且 ACPI 表中可验证从控制器字段到 `VGBS` 笔记本标志的映射时读取。判断依据是固件和驱动能力，不按厂商或型号放行。当前识别的映射为控制器 `0xB4` 的位 1，置位表示展开，清零表示折叠。未识别的固件编码不会触发读取。
 
@@ -103,6 +103,23 @@ cat /sys/module/intel_hid/parameters/enable_sw_tablet_mode
 [内核驱动](https://github.com/torvalds/linux/blob/master/drivers/platform/x86/intel/hid.c#L527-L579)对部分固件延迟注册，以免错误的平板读数导致内置键盘和触控板不可用。仅在获准真机验证、有备用输入设备时，在引导菜单中临时追加 `intel_hid.enable_sw_tablet_mode=2`，分别以展开和完全折叠姿态冷启动，每次均在转动铰链前核对上述读数。任一读数不符，下次启动去掉该参数。重启应用或服务不会改变驱动加载时的选项。
 
 两种姿态均验证通过且驱动作为模块加载时，可按需使用[可选模块配置](packaging/linux/modprobe.d/panasonic-posture-manager-intel-hid.conf)。先排除冲突选项，再将文件放入 `/etc/modprobe.d/`。若模块在 initramfs 中加载，按发行版要求重新生成 initramfs。撤销时只移除这份配置并按需重新生成 initramfs。配置在下次加载模块时生效，发行包不自动安装它。
+
+#### 折成平板开机后已识别，但内屏没有自动旋转
+
+在第一次展开前查看[服务快照](#姿态已切换界面仍提示切换耗时较长)。若只有启动读数，系统服务会等待传感器提供有效读数和当前会话确认显示，再由 `relay --switch-only` 通过虚拟开关上报 `SW_TABLET_MODE=1`。这个进程不抓取输入设备，触摸亮屏仍由单独的观察进程处理。服务收到当前请求的开关写入回执后才会确认 `applied.mode=hardware`。可在系统服务日志中检查该进程的启动和退出。
+
+物理开关出现时，临时开关按最新物理状态交接，真实开关仍为平板时不会额外发送展开事件。传感器失效、会话失效或挂起时会释放临时开关。服务不会把自己的虚拟开关当作物理读数。
+
+若已应用但仍不旋转，在 GNOME 图形会话中只读检查旋转锁和桌面是否接管内屏方向。
+
+```sh
+gsettings get org.gnome.settings-daemon.peripherals.touchscreen orientation-lock
+gdbus call --session --dest org.gnome.Mutter.DisplayConfig \
+  --object-path /org/gnome/Mutter/DisplayConfig --method org.freedesktop.DBus.Properties.Get \
+  org.gnome.Mutter.DisplayConfig PanelOrientationManaged
+```
+
+旋转锁应为 `false`。若第二项为 `false`，检查 GNOME 是否进入触摸模式、是否识别到加速度计和内屏。可对照 Mutter 的[触摸模式判断](https://github.com/GNOME/mutter/blob/main/src/backends/native/meta-seat-impl.c#L1818-L1835)和[内屏方向管理条件](https://github.com/GNOME/mutter/blob/main/src/backends/meta-monitor-manager.c#L1057-L1084)。开关写入回执无法证明桌面已经接管方向。
 
 #### 姿态已切换，界面仍提示切换耗时较长
 

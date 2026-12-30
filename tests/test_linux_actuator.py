@@ -120,6 +120,58 @@ class RelayPipeTestCase(unittest.TestCase):
 
 
 class RelayCommandTests(RelayPipeTestCase):
+    def test_switch_only_requires_a_current_unambiguous_output_receipt(self):
+        actuator = self.connect()
+        self.assertFalse(actuator.keep_switch(0))
+        for fields in (dict(request=0), dict(tablet=1), dict(tablet=False),
+                       dict(input_disabled=True), dict(physical=True), dict(hardware=True),
+                       dict(physical=None), dict(error="input-grab-failed")):
+            with self.subTest(fields=fields):
+                self.report(**({"input_disabled": False} | fields))
+                self.assertFalse(actuator.keep_switch(0.1))
+                self.assertEqual(actuator.last_report, 0)
+        self.report(input_disabled=False)
+        self.assertTrue(actuator.keep_switch(0.2))
+        self.assertIsNone(actuator.touch_activity)
+        self.assertEqual(self.commands.getvalue(), b"1\n")
+        with self.assertRaises(ActuatorError):
+            actuator.follow_hardware(0.3)
+        actuator.release()
+        self.assertNotIn("--switch-only", actuator.command())
+
+    def test_switch_only_cannot_reuse_input_or_touch_processes(self):
+        for touch in (True, False):
+            with self.subTest(touch=touch):
+                actuator = self.connect(touch_only=touch)
+                actuator.keep(0)
+                with self.assertRaises(ActuatorError):
+                    actuator.keep_switch(0.1)
+                self.assertNotIn("--switch-only", actuator.command())
+
+    def test_switch_output_is_not_confirmed_after_a_failed_heartbeat(self):
+        actuator = self.connect()
+        actuator.keep_switch(0)
+        self.report(input_disabled=False)
+        self.assertTrue(actuator.keep_switch(0.1))
+        self.commands.close()
+        with self.assertRaises(ActuatorError) as caught:
+            actuator.keep_switch(RELAY_HEARTBEAT_SECONDS)
+        self.assertEqual(caught.exception.code, ErrorCode.RELAY_EXITED)
+
+    def test_switch_only_recovers_only_an_unsafe_exit(self):
+        for code, recover in ((3, False), (4, False), (8, True), (-9, True)):
+            with self.subTest(code=code):
+                actuator = self.connect(exit_code=code)
+                self.runner.return_value = SimpleNamespace(returncode=0)
+                actuator.keep_switch(0)
+                self.reports.close()
+                with self.assertRaises(ActuatorError):
+                    actuator.keep_switch(0.1)
+                actuator.release()
+                self.assertEqual(self.runner.called, recover)
+                if recover:
+                    self.assertEqual(self.runner.call_args.args[0][1:], ["--recover"])
+
     def test_mode_switch_rejects_old_receipts_and_does_not_renew_on_them(self):
         actuator = self.connect()
         now = 10

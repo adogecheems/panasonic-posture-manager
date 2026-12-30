@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -83,6 +84,19 @@ class InputActuator(Protocol):
     def request_wake(self, serial: int) -> None:
         """Queue one bounded, contact-backed wake event; never renew a lease."""
         ...
+
+
+@dataclass(frozen=True)
+class HardwareOutput:
+    """Mirror a verified fold that the desktop cannot observe directly.
+
+    Once required returns False, the desktop takes over permanently.
+    The input actuator owns release and retry. Only a matching output
+    receipt may make keep return True.
+    """
+
+    required: Callable[[], bool]
+    keep: Callable[[float], bool]
 
 
 @dataclass(frozen=True)

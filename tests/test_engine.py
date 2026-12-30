@@ -27,6 +27,7 @@ from panasonic_posture.service.engine import Engine, ServiceError
 from panasonic_posture.tasks import InlineExecutor
 from panasonic_posture.service.ports import (
     ActuatorError,
+    HardwareOutput,
     SessionOwner,
     Settings,
 )
@@ -409,6 +410,33 @@ class HardwareDebounceTests(EngineTestCase):
 
 
 class HardwareRelayHandoffTests(EngineTestCase):
+    def test_temporary_output_rechecks_lease_and_retires_on_native_handoff(self):
+        self.hardware = True
+        self.controller.target = HARDWARE
+        self.controller.policy.fresh = True
+        required = mock.Mock(return_value=True)
+
+        def slow_output(now):
+            self.actuator.keep(now)
+            self.mono.value += LEASE_SECONDS
+            return True
+
+        engine = self.make(hardware_output=HardwareOutput(required, slow_output))
+        self.lease(engine)
+        self.tick(engine)
+        self.assertFalse(engine.state.session_connected)
+        self.assertIsNone(engine.state.applied)
+        self.tick(engine)
+        self.assertFalse(self.actuator.running)
+        required.return_value = False
+        self.lease(engine)
+        self.tick(engine)
+        required.reset_mock()
+        self.tick(engine)
+        required.assert_not_called()
+        self.assertEqual(engine.state.applied, HARDWARE)
+        self.assertEqual(self.actuator.calls, ["keep", "release"])
+
     def start_hardware(self):
         self.hardware = True
         self.controller.target = HARDWARE

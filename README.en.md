@@ -54,7 +54,7 @@ Linux withdraws prompts that no longer apply. Windows may keep them in the notif
 
 On **Windows**, the app starts at sign-in by default. You can turn off **Start at login** in Settings. Closing the window leaves the app running in the system tray. Click its icon to reopen the window or right-click and choose **Quit** to stop posture management. In Tent and Stand, the built-in keyboard and touchpad stay active. The app doesn't open the on-screen keyboard automatically.
 
-On **Linux**, devices that report their fold state at startup can start in Tablet mode without unfolding the screen after sign-in. In Tent and Stand, Linux disables the built-in keyboard and touchpad. Depending on your desktop settings, tapping a text field may open the on-screen keyboard. In any posture, try tapping the touchscreen to turn the display back on. If the laptop is asleep, use the power button.
+On **Linux**, devices that report their fold state at startup can start in Tablet mode. After sign-in, the system can rotate the built-in display automatically without you having to unfold the screen first. In Tent and Stand, Linux disables the built-in keyboard and touchpad. Depending on your desktop settings, tapping a text field may open the on-screen keyboard. In any posture, try tapping the touchscreen to turn the display back on. If the laptop is asleep, use the power button.
 
 On both platforms, the laptop and operating system handle input when the screen is fully folded back.
 
@@ -65,6 +65,7 @@ On both platforms, the laptop and operating system handle input when the screen 
 | The app can't connect | On Linux, sign out and back in after installation, then reopen the app. On Windows, wait a moment. If the app still can't connect, run the installer, choose Repair and restart your PC. |
 | The app detects the wrong posture | Open the laptop and place the base flat on a level desk. Leave it still for about two seconds, then select **Settings → Sensor → Calibrate** and confirm. |
 | The screen doesn't rotate | Check **Current posture** for a confirmation prompt. Select **Retry** if available. If you're using an external display, turn off mirroring or disconnect it temporarily and try again. |
+| On Linux, the app shows Tablet after startup but the built-in display doesn't rotate | Check that rotation lock is off. If the display still doesn't rotate, open the laptop and fold the screen all the way back again. |
 | The built-in keyboard or touchpad stays disabled | Return the device to laptop position and select **Settings → Mode selection → Automatic**. |
 | The app shows “Posture unconfirmed” after startup or doesn't detect tablet mode | Some devices only report their posture when the hinge moves. Open the laptop, then fold the screen all the way back against the base. You don't need to restart the app. |
 | The keyboard can't wake Windows in tablet mode | Press the power button briefly. If you unfolded the laptop while the screen was off and the keyboard still can't wake it, see [Windows wake troubleshooting (in Chinese)](MAINTENANCE.md#windows). |

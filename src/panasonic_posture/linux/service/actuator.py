@@ -42,6 +42,14 @@ ENV_RELAY = "PANASONIC_POSTURE_RELAY"
 # shutdown or a test with an inline executor).
 RELEASE_TIMEOUT_SECONDS = 1.5
 RECOVER_TIMEOUT_SECONDS = 1.5
+# Mirrored from backend/linux/common.h. A failed scan invalidates the boot
+# sample. Only a failed event write can leave normal switch cleanup incomplete.
+RELAY_EXIT_HARDWARE = 3
+RELAY_EXIT_EMIT = 8
+
+
+class SwitchScanError(ActuatorError):
+    """The relay could no longer verify absence of a native switch."""
 
 
 @dataclass(frozen=True)
@@ -121,6 +129,7 @@ class Actuator:
         self.last_report: float | None = None
         self._buffer = b""
         self._touch_only = touch_only
+        self._switch_only = False
         self._command = b"0" if touch_only else b"1"
         self._request = 0
         self.touch_activity: TouchActivity | None = None
@@ -153,6 +162,8 @@ class Actuator:
         """Return the argv used to start (or recover) the relay."""
         if self._touch_only:
             return [str(self.executable), "--touch-only"]
+        if self._switch_only and not recover:
+            return [str(self.executable), "--switch-only"]
         arguments = [str(self.executable)]
         arguments.extend(_profile_executable_args(self.profile))
         if recover:
@@ -173,13 +184,25 @@ class Actuator:
     def follow_hardware(self, now: float) -> None:
         self._keep_mode(now, b"0")
 
-    def _keep_mode(self, now: float, command: bytes) -> None:
+    def keep_switch(self, now: float) -> bool | None:
+        """Return True for confirmed output, False while pending, None on handoff."""
+        self._keep_mode(now, b"1", switch_only=True)
+        if self.process is None:
+            return None
+        return self.state is not None
+
+    def _keep_mode(self, now: float, command: bytes, *, switch_only: bool = False) -> None:
         if self.error_code is not None:
             raise ActuatorError(self.error_code, self.error_detail)
+        if (switch_only and self._touch_only
+                or self.process is not None and switch_only != self._switch_only):
+            raise ActuatorError(ErrorCode.RELAY_START, "incompatible-relay-mode")
         if self.process is not None:
             self._read_reports(now)
             if self.error_code is not None:
                 raise ActuatorError(self.error_code, self.error_detail)
+            if self.process is None:
+                return
             self._check_report_timeout(now)
             if command != self._command:
                 self.touch_activity = None
@@ -189,7 +212,10 @@ class Actuator:
                 self.state = None
                 self.last_sent = None
             self._heartbeat(now)
+            if self.error_code is not None:
+                raise ActuatorError(self.error_code, self.error_detail)
             return
+        self._switch_only = switch_only
         self._command = command
         self._spawn(now)
         if self.error_code is not None:
@@ -208,6 +234,7 @@ class Actuator:
         exit (the final switch state may not have been written).
         """
         process, self.process = self.process, None
+        switch_only, self._switch_only = self._switch_only, False
         self.touch_activity = None
         self._wake_pending = None
         self.state = None
@@ -240,7 +267,11 @@ class Actuator:
             self._close_streams(process)
         if self._touch_only:
             return
-        if returncode not in (None, 0):
+        # Recovery itself sends an ON pulse. Never do that after a refused
+        # startup or a scan failure followed by successful switch cleanup.
+        if returncode not in (None, 0) and (
+            not switch_only or returncode < 0 or returncode == RELAY_EXIT_EMIT
+        ):
             self._log.warning(
                 "relay cleanup exited with status %s; recovering", returncode
             )
@@ -314,7 +345,7 @@ class Actuator:
         self.last_report = now
         self._request = 1
         self._heartbeat(now)
-        self._log.info("started relay %s", self.executable)
+        self._log.info("started relay %s%s", self.executable, " --switch-only" if self._switch_only else "")
 
     def _read_reports(self, now: float) -> None:
         process = self.process
@@ -366,6 +397,12 @@ class Actuator:
             request = payload.get("request")
             if type(request) is not int or request != self._request:
                 return  # A previous command's receipt cannot confirm this mode.
+            if self._switch_only and not (
+                payload.get("tablet") is True and payload.get("error") is None
+                and all(payload.get(field) is False for field in ("hardware", "physical", "input_disabled"))
+            ):
+                self.state = None
+                return
             self.state = RelayState.from_message(payload)
             self.physical = self.state.physical
             serial = payload.get("touch_serial", 0)
@@ -453,13 +490,18 @@ class Actuator:
         except (OSError, ValueError):  # pragma: no cover - defensive
             code = None
         self.state = None
-        # A negative exit status means the relay was killed by a signal: its
-        # cleanup (which repairs the native switch state) did not run.  A
-        # normal non-zero exit comes from relay's own cleanup path and needs no
-        # extra --recover.
+        if self._switch_only and code == 0:
+            # A native switch can appear between the service poll and the
+            # relay's own scan. Let the next poll verify it without a fault.
+            self.release()
+            return
+        # A signal bypasses cleanup. Release also checks the final return
+        # code for failures while writing the last switch state.
         self._needs_recovery = not self._touch_only and (code is None or code < 0)
         self._fail(ErrorCode.RELAY_EXITED, f"relay exited with status {code}")
         self._log.error("relay exited unexpectedly with status %s", code)
+        if self._switch_only and code == RELAY_EXIT_HARDWARE:
+            raise SwitchScanError(ErrorCode.RELAY_EXITED, self.error_detail)
 
     # -- small helpers ---------------------------------------------------
 

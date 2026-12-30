@@ -62,7 +62,7 @@ from ..tasks import thread_executor
 from .callbacks import guard
 from .hardware_monitor import HardwareMonitor, HardwareObservation
 from .ports import (
-    ActuatorError, InputActuator, SensorBackend, Settings, SettingsBackend, SessionOwner,
+    ActuatorError, HardwareOutput, InputActuator, SensorBackend, Settings, SettingsBackend, SessionOwner,
 )
 
 LOG = logging.getLogger(__name__)
@@ -104,6 +104,7 @@ class Engine:
         controller: Any,
         sensor: SensorBackend,
         actuator: InputActuator,
+        hardware_output: HardwareOutput | None = None,
         touch_observer: InputActuator | None = None,
         presentation: Any,
         settings: SettingsBackend | None,
@@ -122,6 +123,7 @@ class Engine:
         self._controller = controller
         self._sensor = sensor
         self._actuator = actuator
+        self._hardware_output = hardware_output
         self._touch_observer = touch_observer
         self._observer_key: tuple[int, SessionOwner | None, Target] | None = None
         self._observer_cleanup: Future[Any] | None = None
@@ -835,6 +837,23 @@ class Engine:
             and bool(self._controller.sensor_fresh)
             and observation.status == HardwareStatus.OK and observation.raw is not None
         )
+        output = self._hardware_output
+        if output is not None:
+            # This physical source has no desktop switch. A display receipt
+            # alone cannot confirm the target, even after a previous release.
+            self._controller.applied = None
+            if not output.required():
+                # Even ON -> ON needs a handoff. Keep the old sample blocked
+                # until the native reading is known or debounce has expired.
+                if observation.raw is not None or target.mode != "hardware":
+                    self._hardware_output = None
+            elif healthy and prepared and observation.raw is True and target.mode == "hardware":
+                self._last_release_key = None
+                if output.keep(now) and self._prepared(self._lease_active(self._monotonic()), generation):
+                    self._controller.acknowledge(generation, True)
+                return True
+            self._ensure_release(generation, target)
+            return True
         if not healthy:
             if self._following_hardware:
                 self._ensure_release(generation, target)

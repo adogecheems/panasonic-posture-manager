@@ -20,8 +20,9 @@ from ...controller import Controller
 from ...model import DeviceInfo, HardwareStatus, StateSnapshot
 from ...presentation import PosePresentation
 from ...service.engine import Engine
+from ...service.ports import HardwareOutput
 from .access import AccessControl
-from .actuator import Actuator
+from .actuator import Actuator, SwitchScanError
 from ..hardware.boot_switch import EventSource, event_device, take_boot_sample
 from ..hardware.profile import load_profile
 from ..hardware.sysfs import SwitchReader
@@ -38,6 +39,25 @@ class _BootSwitch:
     _reader: SwitchReader
     _sample: bool | None
     _source: EventSource
+
+    def output(self, actuator: Actuator) -> HardwareOutput | None:
+        if self._sample is not True:
+            return None
+
+        def keep(now: float) -> bool:
+            try:
+                confirmed = actuator.keep_switch(now)
+            except SwitchScanError:
+                self.invalidate()
+                raise
+            if confirmed is None:
+                # The relay saw a switch between polls. Never replay this
+                # sample even if the new node is already gone at the next poll.
+                self.invalidate()
+                return False
+            return confirmed
+
+        return HardwareOutput(lambda: self._sample is True, keep)
 
     def read(self) -> tuple[bool | None, HardwareStatus]:
         # Discard first so even a failed read or a lost event source prevents
@@ -120,10 +140,14 @@ class ServiceApplication:
         resolved_actuator = (
             actuator if actuator is not None else Actuator(resolved_profile)
         )
+        hardware_output = None
+        if isinstance(resolved_switch, _BootSwitch):
+            hardware_output = resolved_switch.output(resolved_actuator)
         engine = Engine(
             controller=resolved_controller,
             sensor=resolved_sensor,
             actuator=resolved_actuator,
+            hardware_output=hardware_output,
             touch_observer=Actuator(touch_only=True) if actuator is None else None,
             presentation=resolved_presentation,
             settings=resolved_settings,

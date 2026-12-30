@@ -13,6 +13,8 @@
  *              wake without refreshing the lease or changing the command.
  * --touch-only accepts only '0' heartbeats and 'w' requests. It never
  * opens a switch for control or grabs internal input.
+ * --switch-only accepts only '1' heartbeats. It publishes a verified
+ * folded boot until the native switch appears, without grabbing input.
  * stdout (v4): one JSON object per line, see common.h.
  */
 #include "common.h"
@@ -67,6 +69,7 @@ struct options {
     const char *touchpad_name;
     int recover;
     int touch_only;
+    int switch_only;
 };
 
 static int parse_options(int argc, char **argv, struct options *options) {
@@ -78,6 +81,8 @@ static int parse_options(int argc, char **argv, struct options *options) {
             options->recover = 1;
         } else if (strcmp(argv[index], "--touch-only") == 0) {
             options->touch_only = 1;
+        } else if (strcmp(argv[index], "--switch-only") == 0 && argc == 2) {
+            options->switch_only = 1;
         } else if (strcmp(argv[index], "--switch-name") == 0 && index + 1 < argc) {
             options->switch_name = argv[++index];
         } else if (strcmp(argv[index], "--keyboard-name") == 0 && index + 1 < argc) {
@@ -568,6 +573,11 @@ static int handle_stdin(struct relay_state *relay, short revents) {
     ssize_t length;
     ssize_t index;
 
+    /* Do not start a new publication from a dead owner's queued heartbeat. */
+    if (relay->options.switch_only && (revents & (POLLHUP | POLLERR | POLLNVAL))) {
+        relay->release_requested = 1;
+        return RELAY_EXIT_OK;
+    }
     if ((revents & POLLIN) != 0) {
         length = read(STDIN_FILENO, buffer, sizeof buffer);
         if (length < 0) {
@@ -584,6 +594,8 @@ static int handle_stdin(struct relay_state *relay, short revents) {
         for (index = 0; index < length; index++) {
             unsigned char byte = (unsigned char)buffer[index];
 
+            if (relay->options.switch_only && byte != '1' && byte != '\n')
+                return RELAY_EXIT_PROTOCOL;
             if (relay->options.touch_only && byte == '1')
                 return RELAY_EXIT_PROTOCOL;
             if (byte == '1' || byte == '0') {
@@ -770,6 +782,70 @@ static int run_touch_only(const struct options *options) {
     return result;
 }
 
+/* A boot sample is not an evdev device. Never attach a monitor, grab input
+ * or claim a physical reading in the receipt. The first real switch takes
+ * over even when it reports the same posture. */
+static int run_switch_only(const struct options *options) {
+    struct relay_state relay;
+    int result = RELAY_EXIT_OK;
+
+    relay_init(&relay, options);
+    if (install_signal_handlers() < 0)
+        return RELAY_EXIT_USAGE;
+    relay.lease = monotonic_now() + RELAY_LEASE_SECONDS;
+    emit_ready(0);
+    while (!stopping && !relay.release_requested) {
+        double now = monotonic_now();
+        if (now >= relay.lease)
+            break;
+        if (relay.command == '1' && now >= relay.next_scan) {
+            struct switch_hardware scan;
+
+            if (switch_read_hardware(NULL, &scan) != 0 || scan.error || scan.present > 1) {
+                result = RELAY_EXIT_HARDWARE;
+                break;
+            }
+            if (scan.present || stopping || monotonic_now() >= relay.lease)
+                break;
+            if (relay.virtual_fd < 0) {
+                relay.virtual_fd = uinput_create_switch();
+                if (relay.virtual_fd < 0) {
+                    result = RELAY_EXIT_UINPUT;
+                    break;
+                }
+                /* Allow desktop enumeration while still polling for EOF,
+                 * then recheck absence immediately before the first ON. */
+                relay.next_scan = monotonic_now() + RELAY_EVENT_DELAY_MILLISECONDS / 1000.0;
+            } else {
+                if (relay.output != 1) {
+                    if (uinput_emit_switch(relay.virtual_fd, 1) < 0) {
+                        result = RELAY_EXIT_EMIT;
+                        break;
+                    }
+                    relay.output = 1;
+                }
+                relay.next_scan = now + RELAY_SCAN_SECONDS;
+                emit_if_changed(&relay, now);
+            }
+        }
+        result = poll_events(&relay);
+        if (result != RELAY_EXIT_OK)
+            break;
+    }
+    if (relay.virtual_fd >= 0) {
+        /* A short write could have sent ON without SYN_REPORT. Re-read the
+         * native switch even then, so cleanup never overrides a real ON. */
+        if ((relay.output == 1 || result == RELAY_EXIT_EMIT) && !read_cleanup_state(&relay)) {
+            if (uinput_emit_switch(relay.virtual_fd, 0) < 0)
+                result = RELAY_EXIT_EMIT;
+            sleep_milliseconds(RELAY_EVENT_DELAY_MILLISECONDS);
+        }
+        uinput_destroy(relay.virtual_fd);
+    }
+    emit_released(result);
+    return result;
+}
+
 static int run_relay(const struct options *options) {
     struct relay_state relay;
     struct switch_hardware hardware;
@@ -906,6 +982,8 @@ int main(int argc, char **argv) {
 
     if (options.touch_only)
         return run_touch_only(&options);
+    if (options.switch_only)
+        return run_switch_only(&options);
     if (options.recover)
         return run_recover(&options);
     return run_relay(&options);

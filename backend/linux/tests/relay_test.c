@@ -68,6 +68,9 @@ static void test_option_parsing(void) {
     };
     char *unknown[] = {"relay", "--no-such-option"};
     char *touch[] = {"relay", "--touch-only", "--recover"};
+    char *publish[] = {"relay", "--switch-only", "--touch-only"};
+    char *recover[] = {"relay", "--recover", "--switch-only"};
+    char *named[] = {"relay", "--switch-only", "--switch-name", "Intel HID switches"};
     char *missing[] = {"relay", "--switch-name"};
 
     CHECK(parse_options(8, valid, &options) == 0);
@@ -77,6 +80,10 @@ static void test_option_parsing(void) {
     CHECK(options.recover == 1);
     CHECK(parse_options(2, touch, &options) == 0 && options.touch_only);
     CHECK(parse_options(3, touch, &options) < 0);
+    CHECK(parse_options(2, publish, &options) == 0);
+    CHECK(parse_options(3, publish, &options) < 0);
+    CHECK(parse_options(3, recover, &options) < 0);
+    CHECK(parse_options(4, named, &options) < 0);
     CHECK(parse_options(2, unknown, &options) < 0);
     CHECK(parse_options(2, missing, &options) < 0);
 }
