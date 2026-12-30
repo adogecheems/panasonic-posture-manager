@@ -533,6 +533,20 @@ assert window.home.illustration.accessibleName() == 'Tablet'
 assert window.home.detail.isHidden()
 ''')
 
+    def test_window_delegates_idle_refresh_to_the_hardware_client(self):
+        self.run_qt('''
+from unittest.mock import Mock
+from panasonic_posture.windows.ipc.client import HardwareUIClient
+client = HardwareUIClient()
+client.poll = Mock()
+client.refresh = Mock()
+window = Window(client=client, language='en', start_client=False)
+for _ in range(20):
+    window.backend_timer.timeout.emit()
+assert client.poll.call_count == 20
+client.refresh.assert_not_called()
+''')
+
     def test_native_hardware_client_updates_widgets_via_the_wire_contract(self):
         self.run_qt('''
 import threading

@@ -82,15 +82,21 @@ class RelayState:
                 and target.tablet is True and self.tablet and self.input_disabled)
 
     @classmethod
-    def from_message(cls, payload: Mapping[str, Any]) -> RelayState:
+    def from_message(cls, payload: Mapping[str, Any]) -> RelayState | None:
+        # Truthy strings or numbers cannot establish that an output succeeded.
+        flags = {name: payload.get(name) for name in ("tablet", "input_disabled", "hardware", "physical")}
         error = payload.get("error")
-        return cls(
-            tablet=bool(payload.get("tablet")),
-            input_disabled=bool(payload.get("input_disabled")),
-            hardware=bool(payload.get("hardware")),
-            physical=bool(payload.get("physical")),
-            error=error if isinstance(error, str) and error else None,
-        )
+        if not all(type(value) is bool for value in flags.values()):
+            return None
+        if error is not None and (not isinstance(error, str) or not error):
+            return None
+        return cls(**flags, error=error)
+
+
+_RESTRICTED_STATES = {
+    _Mode.TOUCH_ONLY: RelayState(tablet=False, input_disabled=False, hardware=False, physical=False),
+    _Mode.SWITCH_ONLY: RelayState(tablet=True, input_disabled=False, hardware=False, physical=False),
+}
 
 
 def _profile_executable_args(profile: Any) -> list[str]:
@@ -380,32 +386,33 @@ class Actuator:
             request = payload.get("request")
             if type(request) is not int or request != self._request:
                 return  # A previous command's receipt cannot confirm this mode.
-            if self._mode is _Mode.SWITCH_ONLY and not (
-                payload.get("tablet") is True and payload.get("error") is None
-                and all(payload.get(field) is False for field in ("hardware", "physical", "input_disabled"))
-            ):
+            state = RelayState.from_message(payload)
+            expected = _RESTRICTED_STATES.get(self._mode)
+            if state is None or (expected is not None and state != expected):
                 self.state = None
+                self.touch_activity = None
+                self._wake_pending = None
                 return
-            self.state = RelayState.from_message(payload)
-            self.physical = self.state.physical
+            self.state = state
+            self.physical = state.physical
             serial = payload.get("touch_serial", 0)
             touch_only = self._mode is _Mode.TOUCH_ONLY
             if (type(serial) is int and 0 < serial <= 0xffffffff
                     and (serial > self._touch_serial
                          or self._touch_serial == 0xffffffff and serial == 1)
-                    and self._accepts_touch()
-                    and (not touch_only or all(payload.get(field) is False for field in
-                         ("tablet", "input_disabled", "hardware", "physical")))):
+                    and self._accepts_touch()):
                 self._touch_serial = serial
                 # Keep tokens distinct when switching between relay processes.
                 self._touch_token = self._touch_token % (2**63 - 1) + 1
                 token = self._touch_token | (1 << 63) if touch_only else self._touch_token
                 self.touch_activity = TouchActivity(token, now)
-        elif kind == "physical":
-            self.physical = bool(payload.get("present"))
-        elif kind == "ready":
-            self.physical = bool(payload.get("physical"))
-            self._log.info("relay ready (physical=%s)", self.physical)
+        elif kind in ("physical", "ready"):
+            physical = payload.get("present" if kind == "physical" else "physical")
+            if type(physical) is not bool:
+                return
+            self.physical = physical
+            if kind == "ready":
+                self._log.info("relay ready (physical=%s)", self.physical)
         elif kind == "released":
             self.state = None
             self._log.info("relay reported release (exit=%s)", payload.get("exit"))

@@ -127,6 +127,40 @@ class RelayPipeTestCase(unittest.TestCase):
 
 
 class RelayCommandTests(RelayPipeTestCase):
+    def test_mistyped_receipts_revoke_confirmation_and_cannot_back_a_wake(self):
+        for fields in (dict(tablet="false"), dict(input_disabled=1), dict(hardware=0),
+                       dict(physical=None), dict(error=True)):
+            with self.subTest(fields=fields):
+                actuator = self.connect()
+                actuator.keep(0)
+                self.report(touch_serial=1)
+                actuator.keep(0.1)
+                actuator.request_wake(actuator.touch_activity.serial)
+                self.report(**fields)
+                actuator.keep(0.2)
+                self.assertIsNone(actuator.state)
+                self.assertIsNone(actuator.touch_activity)
+                self.assertEqual(actuator.last_report, 0.1)
+                self.assertEqual(self.commands.getvalue(), b"1\n")
+                self.report(error="input-grab-failed", input_disabled=False)
+                actuator.keep(0.3)
+                self.assertEqual(actuator.state.error, "input-grab-failed")
+
+    def test_hardware_presence_requires_a_boolean(self):
+        actuator = self.connect()
+        actuator.follow_hardware(0)
+        self.report(kind="ready", physical="false")
+        self.report(kind="physical", present=1)
+        self.report(hardware=True, physical="false")
+        actuator.follow_hardware(0.1)
+        self.assertIsNone(actuator.state)
+        self.assertIsNone(actuator.physical)
+        self.assertEqual(actuator.last_report, 0)
+        self.report(kind="physical", present=False)
+        actuator.follow_hardware(0.2)
+        self.assertIs(actuator.physical, False)
+        self.assertEqual(actuator.last_report, 0.2)
+
     def test_switch_only_requires_a_current_unambiguous_output_receipt(self):
         actuator = self.connect()
         self.assertFalse(actuator.keep_switch(0))

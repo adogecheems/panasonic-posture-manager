@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from copy import copy
 
 from gi.repository import Gio, GLib
 
@@ -52,6 +53,7 @@ class SystemClient:
                  *, screen_context: Callable[[], bool] | None = None):
         self._screen_context = screen_context
         self._connection = connection
+        self._decoded: tuple[str, StateSnapshot] | None = None
         self.timeout_ms = int(timeout_ms)
 
     @property
@@ -87,10 +89,20 @@ class SystemClient:
             payload = reply.unpack()[0]
         except (TypeError, IndexError) as error:
             raise ServiceError(ErrorCode.INTERNAL, "malformed GetState reply") from error
+        # Always fetch live state. Only identical replies can reuse decoding,
+        # since receipts and touch events can change within a generation.
+        cached = self._decoded
+        if cached is not None and payload == cached[0]:
+            return copy(cached[1])
         try:
-            return state_codec.parse_state_snapshot(payload)
+            state = state_codec.parse_state_snapshot(payload)
         except (TypeError, ValueError) as error:
             raise ServiceError(ErrorCode.INTERNAL, f"invalid state document: {error}") from error
+        # Nested targets and sensor info are immutable. Keep the mutable
+        # snapshot private, including on the first read.
+        if isinstance(payload, str):
+            self._decoded = (payload, state)
+        return copy(state)
 
     def session_update(
         self,

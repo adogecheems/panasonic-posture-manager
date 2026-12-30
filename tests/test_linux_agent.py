@@ -16,8 +16,8 @@ require_linux()
 
 from gi.repository import Gio, GLib
 
-from panasonic_posture.linux.contracts import protocol
-from panasonic_posture.model import StateSnapshot, Target
+from panasonic_posture.linux.contracts import protocol, state_codec
+from panasonic_posture.model import StateSnapshot, Target, dumps_state
 from panasonic_posture.linux.contracts.protocol import ErrorCode
 from panasonic_posture.linux.session.agent import Agent
 from panasonic_posture.linux.session.client import SystemClient
@@ -585,6 +585,25 @@ class NotificationActionTests(unittest.TestCase):
 
 
 class SystemClientTests(unittest.TestCase):
+    def test_identical_replies_share_decoding_but_not_mutable_state(self):
+        bus = mock.Mock()
+        client = SystemClient(bus)
+        state = make_state()
+        bus.call_sync.return_value = GLib.Variant("(s)", (dumps_state(state),))
+        with mock.patch.object(state_codec, "parse_state_snapshot",
+                               wraps=state_codec.parse_state_snapshot) as decode:
+            client.get_state().session_connected = False
+            self.assertTrue(client.get_state().session_connected)
+            self.assertEqual(bus.call_sync.call_count, 2)
+            self.assertEqual(decode.call_count, 1)
+            state.touch_wake = 3
+            bus.call_sync.return_value = GLib.Variant("(s)", (dumps_state(state),))
+            self.assertEqual(client.get_state().touch_wake, 3)
+            bus.call_sync.return_value = GLib.Variant("(s)", ("{}",))
+            with self.assertRaises(ServiceError):
+                client.get_state()
+            self.assertEqual(decode.call_count, 3)
+
     def test_old_state_version_is_rejected(self):
         bus = mock.Mock()
         bus.call_sync.return_value = GLib.Variant("(s)", ('{"version":1}',))

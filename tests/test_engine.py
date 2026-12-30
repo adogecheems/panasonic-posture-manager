@@ -437,13 +437,13 @@ class HardwareRelayHandoffTests(EngineTestCase):
         self.assertEqual(engine.state.applied, HARDWARE)
         self.assertEqual(self.actuator.calls, ["keep", "release"])
 
-    def start_hardware(self):
+    def start_hardware(self, **options):
         self.hardware = True
         self.controller.target = HARDWARE
         self.controller.policy.fresh = True
         self.actuator.running = True
         self.actuator.follow_state = RelayState((HARDWARE,))
-        engine = self.make()
+        engine = self.make(**options)
         self.lease(engine)
         self.tick(engine)
         self.assertEqual(self.actuator.calls, ["follow_hardware"])
@@ -471,6 +471,35 @@ class HardwareRelayHandoffTests(EngineTestCase):
         self.tick(engine)
         self.assertEqual(self.actuator.calls, ["follow_hardware"])
         self.assertIsNone(engine.state.applied)
+
+    def test_hardware_bridge_needs_a_matching_receipt_on_every_tick(self):
+        engine = self.start_hardware()
+        for receipt in (None, RelayState(), INPUT_READY):
+            with self.subTest(receipt=receipt):
+                self.actuator.follow_state = receipt
+                self.tick(engine)
+                self.assertIsNone(engine.state.applied)
+                self.assertEqual(engine.state.target, HARDWARE)
+                self.assertTrue(self.actuator.running)
+                self.actuator.follow_state = RelayState((HARDWARE,))
+                self.tick(engine)
+                self.assertEqual(engine.state.applied, HARDWARE)
+
+    def test_hardware_bridge_receipt_expires_before_async_release(self):
+        executor = DeferredExecutor()
+        engine = self.start_hardware(executor=executor)
+        self.sensor.sensor_error = "lost sensor"
+        self.tick(engine)
+        self.assertTrue(self.actuator.running)
+        self.assertEqual(engine.state.target, HARDWARE)
+        self.assertIsNone(engine.state.applied)
+        self.sensor.sensor_error = None
+        self.tick(engine)
+        self.assertIsNone(engine.state.applied)
+        executor.run_next()
+        self.tick(engine)
+        self.assertFalse(self.actuator.running)
+        self.assertEqual(engine.state.applied, HARDWARE)
 
     def test_hardware_wait_tent_has_no_release_or_premature_input_grab(self):
         engine = self.start_hardware()

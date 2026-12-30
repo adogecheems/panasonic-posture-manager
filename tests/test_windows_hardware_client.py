@@ -47,6 +47,33 @@ class HardwareUIClientTests(unittest.TestCase):
         self.assertEqual(self.connection.calls[-1], ('get_state', {}))
         self.assertFalse(self.unavailable)
 
+    def test_publications_during_a_queued_read_trigger_one_fresh_snapshot(self):
+        self.client.clock = lambda: 1.
+        self.start()
+        self.client.refresh()
+        self.wait_for_queued_result()
+        self.connection.state = replace(self.connection.state, stand_prompt=True)
+        for _ in range(50):
+            self.client.refresh()
+        self.assertEqual(len(self.client.pending), 1)
+        self.until(lambda: not self.client.pending)
+        self.assertTrue(self.states[-1]['stand_prompt'])
+        self.assertEqual(self.connection.calls, [('get_state', {})] * 3)
+
+    def test_deferred_refresh_does_not_cross_connections(self):
+        now = 1.
+        self.client.clock = lambda: now
+        self.start()
+        self.connection.error = OSError('service disconnected')
+        self.client.refresh()
+        self.client.refresh()
+        self.until(lambda: bool(self.unavailable))
+        self.connection.error = None
+        now += 1.
+        self.until(lambda: self.client.instance is not None)
+        self.assertFalse(self.client.pending)
+        self.assertEqual(self.connection.calls, [('get_state', {})] * 3)
+
     def test_unsent_launch_action_survives_an_initial_connection_failure(self):
         attempts = []
         def connect():
@@ -150,15 +177,18 @@ class HardwareUIClientTests(unittest.TestCase):
         self.connection.gate.set()
         self.assertTrue(self.connection.closed.wait(3))
 
+    def wait_for_queued_result(self):
+        deadline = time.monotonic() + 3
+        while self.client._inbox.empty() and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertFalse(self.client._inbox.empty())
+
     def test_stale_queued_state_never_revives_a_connection_or_completes_an_operation(self):
         now = [100.]
         self.client.clock = lambda: now[0]
         self.start()
         future = self.client.set_preference('stand_prompt', True)
-        deadline = time.monotonic() + 3
-        while self.client._inbox.empty() and time.monotonic() < deadline:
-            time.sleep(.01)
-        self.assertFalse(self.client._inbox.empty())
+        self.wait_for_queued_result()
         now[0] += 4
         self.client.poll()
         self.assertIsNotNone(future.exception())

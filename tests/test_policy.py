@@ -5,7 +5,9 @@ Exercise transitions using timestamped gravity samples and the physical switch.
 
 import math
 import unittest
+from unittest import mock
 
+from panasonic_posture import policy
 from panasonic_posture.model import SensorReading
 from panasonic_posture.policy import (
     MODE_DISABLED,
@@ -265,6 +267,23 @@ class PostureClassificationTests(PolicyTestCase):
                     self.assertIsNone(self.policy.pending_notification)
                 self.assertEqual(self.hold(80.), MODE_TENT_PROMPT)
 
+    def test_repeated_prompt_checks_reuse_only_the_current_sample_window(self):
+        self.assertEqual(self.hold(67.), MODE_TENT_PROMPT)
+        self.step(70.)
+        smoothed = self.policy.current_geometry
+        self.assertLess(smoothed[0], 70.)
+        with mock.patch.object(policy, "geometry", wraps=policy.geometry) as compute:
+            for stamp in (self.now, self.now - 0.1):
+                self.policy.update(self.now, sample(0., stamp), False)
+                self.assertTrue(self.policy.confirmation_ready)
+                self.assertEqual(self.policy.current_geometry, smoothed)
+            compute.assert_not_called()
+        # Time alone can remove earlier samples from the smoothing window.
+        self.policy.update(self.now + self.config.history_seconds, SensorReading(), False)
+        self.assertAlmostEqual(self.policy.current_geometry[0], 70.)
+        self.policy.reset_after_suspend()
+        self.assertIsNone(self.policy.current_geometry[0])
+
 
 class ConfirmationTests(PolicyTestCase):
     def test_latest_sample_must_agree_with_smoothed_angle(self):
@@ -315,6 +334,24 @@ class TentReentryTests(PolicyTestCase):
         self.assertEqual(self.hold(0.), MODE_LAPTOP)
         self.hold(80.0)
         self.assertEqual(self.policy.mode, MODE_TENT_PROMPT)
+
+    def test_expired_or_disabled_reentry_requires_a_new_confirmation(self):
+        for grace, away in ((5., 8.), (0., 2.2)):
+            with self.subTest(grace=grace):
+                self.reset_policy(tent_reentry_seconds=grace)
+                self.hold(0.)
+                self.confirm_tent()
+                self.assertEqual(self.hold(-80., seconds=away), MODE_LAPTOP)
+                self.assertEqual(self.hold(80.), MODE_TENT_PROMPT)
+                self.assertTrue(self.policy.confirmation_ready)
+
+    def test_stand_transfer_does_not_depend_on_tent_reentry_grace(self):
+        self.reset_policy(tent_reentry_seconds=0.)
+        self.hold(0.)
+        self.confirm_tent()
+        self.assertEqual(self.hold(-80., seconds=2.2), MODE_LAPTOP)
+        self.assertEqual(self.hold(175., stand_prompt=True), MODE_STAND)
+        self.assertEqual(self.hold(80.), MODE_TENT)
 
 
 class InvalidSampleTests(PolicyTestCase):

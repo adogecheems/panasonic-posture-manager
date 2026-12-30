@@ -346,6 +346,27 @@ static void test_monitor_commands_and_input_release(void) {
     CHECK(relay_tablet_state(&relay) == 1);
 }
 
+static void test_disconnect_discards_queued_commands(void) {
+    const enum relay_mode modes[] = {RELAY_NORMAL, RELAY_SWITCH_ONLY, RELAY_TOUCH_ONLY};
+    int saved = dup(STDIN_FILENO);
+    CHECK(saved >= 0);
+    for (size_t i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+        struct options options = {.mode = modes[i]};
+        struct relay_state relay;
+        int commands[2];
+        relay_init(&relay, &options);
+        CHECK(pipe(commands) == 0);
+        CHECK(dup2(commands[0], STDIN_FILENO) >= 0);
+        close(commands[0]);
+        CHECK(write(commands[1], modes[i] == RELAY_TOUCH_ONLY ? "0" : "1", 1) == 1);
+        close(commands[1]);
+        CHECK(poll_events(&relay) == RELAY_EXIT_OK);
+        CHECK(relay.release_requested && !relay.command && !relay.request);
+    }
+    CHECK(dup2(saved, STDIN_FILENO) >= 0);
+    close(saved);
+}
+
 static void test_cleanup_state(void) {
     struct switch_hardware hardware;
 
@@ -439,6 +460,7 @@ int main(void) {
     test_cleanup_state();
     test_hardware_handoff();
     test_monitor_commands_and_input_release();
+    test_disconnect_discards_queued_commands();
     test_contact_backed_wake();
     if (failures != 0) {
         fprintf(stderr, "%d relay test(s) failed\n", failures);

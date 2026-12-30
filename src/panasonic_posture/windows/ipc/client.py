@@ -63,6 +63,7 @@ class HardwareUIClient(UIClientOperations):
         self._retry_at = 0.
         self._backoff = .5
         self._refresh_future: Future | None = None
+        self._refresh_requested = False
         self._state = lambda value: None
         self._unavailable = lambda: None
         self._connected = lambda: None
@@ -149,6 +150,7 @@ class HardwareUIClient(UIClientOperations):
     def _lost(self) -> None:
         self.instance = None
         self._active = False
+        self._refresh_requested = False
         self._stop_worker.set()
         pending, self.pending = self.pending, {}
         # The model's connection epoch must change before old Futures fail.
@@ -216,7 +218,8 @@ class HardwareUIClient(UIClientOperations):
                         future.set_exception(result.error) if result.error else future.set_result(result.accepted)
             if not self._thread.is_alive():
                 raise BackendUnavailable('hardware worker stopped')
-            if self.instance is not None and not self.pending and now - self._last_received >= IDLE_REFRESH_SECONDS:
+            if (self.instance is not None and not self.pending and
+                    (self._refresh_requested or now - self._last_received >= IDLE_REFRESH_SECONDS)):
                 self.refresh()
         except (OSError, ValueError, BackendUnavailable):
             self._lost()
@@ -250,8 +253,16 @@ class HardwareUIClient(UIClientOperations):
 
     def refresh(self) -> None:
         self._check_owner()
-        if self._refresh_future is None or self._refresh_future.done():
-            self._refresh_future = self._request('get_state', {})
+        if not self._active:
+            return
+        if (self.instance is None or
+                self._refresh_future is not None and not self._refresh_future.done()):
+            # The old reply may already be queued when a newer publication
+            # wakes the UI. Coalesce the burst into one follow-up read.
+            self._refresh_requested = True
+            return
+        self._refresh_requested = False
+        self._refresh_future = self._request('get_state', {})
 
     def stop(self) -> None:
         self._check_owner()

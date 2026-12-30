@@ -1,16 +1,26 @@
 """Complete StateSnapshot v2 decoding shared by Windows transports."""
 import json
 
-from panasonic_posture.model import StateSnapshot
-from panasonic_posture.snapshot_codec import parse_snapshot
+from panasonic_posture.model import StateSnapshot, Target
+from panasonic_posture.snapshot_codec import parse_snapshot_data
+
+_STATE_FIELDS = frozenset(StateSnapshot().to_dict())
+_TARGET_FIELDS = frozenset(Target().to_dict())
 
 
 def parse_complete_snapshot(value: object, *, incomplete: str = 'incomplete state') -> StateSnapshot:
-    if (not isinstance(value, dict) or not set(StateSnapshot().to_dict()) <= value.keys() or
+    if (not isinstance(value, dict) or not _STATE_FIELDS <= value.keys() or
             type(value.get('version')) is not int):
         raise ValueError(incomplete)
     try:
-        return parse_snapshot(json.dumps(value, allow_nan=False))
+        state = parse_snapshot_data(value)
+        # The shared parser validates all known fields. Unknown extensions
+        # are ignored there, but must still be valid, finite JSON.
+        if (len(value) != len(_STATE_FIELDS) or
+                not value['target'].keys() <= _TARGET_FIELDS or
+                state.applied is not None and not value['applied'].keys() <= _TARGET_FIELDS):
+            json.dumps(value, allow_nan=False)
+        return state
     except (ValueError, TypeError, RecursionError) as error:
         raise ValueError('invalid state fields') from error
 

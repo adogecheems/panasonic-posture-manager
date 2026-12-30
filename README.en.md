@@ -42,6 +42,8 @@ In **Settings → Mode selection**, choose **Laptop**, **Tent** or **Stand** to 
 
 By default, the app asks before switching from Laptop to Tent and enters Stand automatically. In **Settings → Automatic mode**, you can toggle each prompt separately or turn off automatic tent detection.
 
+If you briefly tilt the screen out of Tent while adjusting the hinge, you can usually return without confirming again. Once the device settles in Laptop or stays out of Tent for longer, the app follows your confirmation setting again.
+
 Click the notification text to confirm. If you dismissed the notification or can't confirm directly, open **Current posture** and select **Enter tent mode** or **Enter stand mode**.
 
 | Linux (GNOME) | Windows |

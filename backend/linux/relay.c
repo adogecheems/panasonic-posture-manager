@@ -582,12 +582,8 @@ static int handle_stdin(struct relay_state *relay, short revents) {
     ssize_t length;
     ssize_t index;
 
-    /* Do not start a new publication from a dead owner's queued heartbeat. */
-    if (mode == RELAY_SWITCH_ONLY && (revents & (POLLHUP | POLLERR | POLLNVAL))) {
-        relay->release_requested = 1;
-        return RELAY_EXIT_OK;
-    }
-    if ((revents & POLLIN) != 0) {
+    /* A dead owner's queued commands must not start a grab or wake the screen. */
+    if ((revents & POLLIN) && !(revents & (POLLHUP | POLLERR | POLLNVAL))) {
         length = read(STDIN_FILENO, buffer, sizeof buffer);
         if (length < 0) {
             if (errno == EAGAIN || errno == EINTR)
@@ -665,6 +661,32 @@ static void handle_input_event(struct relay_state *relay) {
     relay->next_input = monotonic_now() + RELAY_INPUT_RETRY_SECONDS;
 }
 
+static int poll_timeout(const struct relay_state *relay) {
+    double deadline, milliseconds;
+    int whole;
+
+    /* Only the normal relay needs periodic live switch reads. Restricted
+     * modes still wake immediately for commands, contacts and disconnects. */
+    if (relay->options.mode == RELAY_NORMAL || !relay->command)
+        return RELAY_POLL_MILLISECONDS;
+    if (relay->options.mode == RELAY_TOUCH_ONLY) {
+        deadline = relay->next_touch_scan;
+        if (relay->last_report + RELAY_REPORT_SECONDS < deadline)
+            deadline = relay->last_report + RELAY_REPORT_SECONDS;
+    } else {
+        deadline = relay->next_scan;
+    }
+    if (relay->lease < deadline)
+        deadline = relay->lease;
+    /* Account for time spent enumerating devices. Round up to avoid spinning
+     * in the last fraction of a millisecond before a deadline. */
+    milliseconds = deadline * 1000.0 - monotonic_now() * 1000.0;
+    if (milliseconds <= 0.0)
+        return 0;
+    whole = (int)milliseconds;
+    return whole + (whole < milliseconds);
+}
+
 static int poll_events(struct relay_state *relay) {
     /* poll ignores negative descriptors, so absent devices keep their slots. */
     enum { COMMAND, MONITOR, TOUCH, INPUTS, COUNT = INPUTS + PPM_INPUT_DEVICES };
@@ -673,13 +695,16 @@ static int poll_events(struct relay_state *relay) {
         [MONITOR] = {.fd = relay->monitor_fd, .events = POLLIN},
         [TOUCH] = {.fd = relay->touch_fd, .events = POLLIN},
     };
-    int slot, ready;
+    int slot, ready, timeout;
 
     /* Only detect lost inputs. Never request keyboard or touchpad data. */
     for (slot = 0; slot < PPM_INPUT_DEVICES; slot++)
         fds[INPUTS + slot].fd = relay->inputs.fds[slot];
 
-    ready = poll(fds, COUNT, RELAY_POLL_MILLISECONDS);
+    timeout = poll_timeout(relay);
+    if (stopping)
+        return RELAY_EXIT_OK;
+    ready = poll(fds, COUNT, timeout);
     if (ready < 0) {
         if (errno == EINTR)
             return RELAY_EXIT_OK;

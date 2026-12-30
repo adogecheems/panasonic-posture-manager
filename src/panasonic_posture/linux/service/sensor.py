@@ -255,42 +255,42 @@ class SensorManager:
 
     def _run_iio_trial(self, trial: _IioTrial) -> None:
         source: SampleSource | None = None
-        latest: tuple[float, float, float] | None = None
+        sustained = False
         first_sample_at: float | None = None
         try:
+            if self._stopped() or trial.cancel.is_set():
+                return
             source = self._make_source(SensorSource.IIO)
             source.open()
             deadline = self._monotonic() + IIO_TRIAL_SECONDS
             while not self._stopped() and not trial.cancel.is_set():
-                if self._monotonic() >= deadline:
-                    break
                 read_started = self._monotonic()
+                if read_started >= deadline:
+                    break
                 vector = _read_sample(source)
-                if vector is None:
-                    timeout = SENSOR_MIN_READ_INTERVAL_SECONDS - (
-                        self._monotonic() - read_started
-                    )
-                    if timeout > 0 and trial.cancel.wait(timeout):
-                        break
-                    continue
                 sample_at = self._monotonic()
-                if first_sample_at is None:
-                    first_sample_at = sample_at
-                elif sample_at - first_sample_at >= IIO_TRIAL_SECONDS / 2:
-                    latest = vector
+                if sample_at > deadline:
+                    break
+                if vector is not None:
+                    if first_sample_at is None:
+                        first_sample_at = sample_at
+                    elif sample_at - first_sample_at >= IIO_TRIAL_SECONDS / 2:
+                        sustained = True
+                # A buffered source can return immediately even on success.
+                timeout = min(deadline, read_started + SENSOR_MIN_READ_INTERVAL_SECONDS) - sample_at
+                if timeout > 0 and trial.cancel.wait(timeout):
+                    return
 
             # Some firmware delivers one frame and goes silent. Keep sysfs
             # active until a later sample proves that the stream is sustained.
-            if latest is None:
+            if not sustained:
                 raise SourceUnavailable("no sustained sample stream within trial window")
 
-            # Publish and hand over under the trial lock.  Cancellation must
-            # either win before this point (so no stale IIO sample is published)
-            # or observe the handed-off source and close it.
+            # Transfer only the reader. The active worker may still be reading
+            # sysfs and must not see a trial frame stamped as a new sample.
             with self._trial_lock:
-                if self._trial is not trial or trial.cancel.is_set():
+                if self._trial is not trial or trial.cancel.is_set() or self._stopped():
                     return
-                self._publish(SensorSource.IIO, latest)
                 trial.source = source
                 source = None  # ownership passed to the manager thread
         except Exception as error:  # noqa: BLE001 - trials never raise out

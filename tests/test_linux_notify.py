@@ -1,6 +1,7 @@
 """Tests for posture-prompt notifications (fake notification bus)."""
 
 import unittest
+from unittest.mock import Mock, patch
 
 from tests._test_support import require_linux
 
@@ -8,7 +9,7 @@ require_linux()
 
 from gi.repository import Gio, GLib
 
-from panasonic_posture.linux.session.notify import RETRY_DELAYS, Notifier
+from panasonic_posture.linux.session.notify import DesktopNotifier, RETRY_DELAYS, Notifier
 
 
 class FakeReply:
@@ -60,6 +61,86 @@ class Ticker:
 
     def advance(self, seconds):
         self.now += seconds
+
+
+class DesktopNotifierTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = Ticker()
+        self.bus = FakeNotificationBus()
+        self.query = Mock(return_value=False)
+        self.queue = []
+        with patch("panasonic_posture.linux.session.notify.thread_executor") as worker:
+            worker.return_value.submit.side_effect = self.queue.append
+            self.desktop = DesktopNotifier(
+                Notifier(self.bus, lambda text: text, clock=self.clock),
+                self.query, clock=self.clock,
+            )
+
+    def sync(self, epoch, prompt="tent"):
+        self.desktop.sync(epoch, prompt)
+        while self.queue:
+            self.queue.pop(0)()
+
+    def test_idle_never_queues_work_and_active_prompts_recheck_the_lock(self):
+        for tick in range(600):
+            self.clock.now = tick / 10
+            self.desktop.sync(None)
+            self.assertFalse(self.queue)
+        self.query.assert_not_called()
+
+        self.sync(7)
+        self.sync(7)
+        self.query.assert_called_once_with()
+        self.assertEqual(self.desktop.epoch, 7)
+        self.query.return_value = True
+        self.clock.advance(1)
+        self.sync(7)
+        self.assertIsNone(self.desktop.epoch)
+        self.clock.advance(1)
+        self.sync(None)
+        self.assertEqual(self.query.call_count, 2)
+        self.desktop.sync(None)
+        self.assertFalse(self.queue)
+
+    def test_quick_interruption_preserves_resume_delay_but_close_resets_it(self):
+        self.sync(7)
+        self.desktop.sync(None)
+        self.sync(7)
+        self.assertIsNone(self.desktop.epoch)
+        self.assertEqual(self.query.call_count, 2)
+        self.clock.advance(1)
+        self.sync(7)
+        self.assertEqual(self.desktop.epoch, 7)
+        self.sync(None)
+        self.desktop.close()
+        self.sync(7)
+        self.assertEqual(self.bus.methods().count("Notify"), 3)
+
+    def test_interruption_keeps_failed_delivery_backoff(self):
+        self.bus.fail["Notify"] = 1
+        self.sync(7)
+        self.sync(None)
+        self.sync(7)
+        self.assertEqual(self.bus.methods().count("Notify"), 1)
+        self.clock.advance(RETRY_DELAYS[0])
+        self.sync(7)
+        self.assertEqual(self.desktop.epoch, 7)
+
+    def test_interruption_during_lock_query_discards_stale_unlocked_reply(self):
+        def query():
+            if self.query.call_count == 1:
+                self.desktop.sync(None)
+                self.desktop.sync(7)
+                return False
+            return True
+
+        self.query.side_effect = query
+        self.sync(7)
+        self.assertFalse(self.bus.calls)
+        self.assertTrue(self.desktop.locked)
+        self.query.side_effect = None
+        self.sync(8, "stand")
+        self.assertEqual(self.desktop.epoch, 8)
 
 
 class NotifierTests(unittest.TestCase):

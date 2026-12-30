@@ -388,9 +388,12 @@ class SessionRuntime:
             if task.kind == "hold":
                 self._restore_display_async(now)
             self._queue_feedback(state, generation, now, daemon_error)
-            if task.kind == 'refresh':
-                # Withdraw the old success before restoring a failed ongoing
-                # rotation. Reapplication still follows the existing retry.
+            if task.kind == "refresh" or (
+                task.kind == "apply" and state.target.mode != "unavailable"
+            ):
+                # A read or layout check can fail before transaction rollback
+                # starts. Release previous ownership after reporting failure.
+                # An unavailable target already performs its own restore.
                 self._restore_display_async(now)
         elif task.kind == "restore":
             self._restore_retry_at = now + contracts.DISPLAY_RETRY_BASE_SECONDS

@@ -180,7 +180,8 @@ class _Origin(Enum):
 
     UNKNOWN = auto()
     LAPTOP = auto()
-    NON_LAPTOP = auto()
+    TENT = auto()
+    OTHER_NON_LAPTOP = auto()
 
 
 @dataclass
@@ -214,6 +215,7 @@ class Policy:
         self.history: deque[
             tuple[float, tuple[float, float, float]]
         ] = deque(maxlen=self.config.history_max_samples)
+        self._smoothed: tuple[float | None, float, float | None] | None = None
         # Only valid samples can advance the freshness deadline.
         self.last_stamp: float | None = None
         self.last_geometry: (
@@ -248,7 +250,9 @@ class Policy:
     def current_geometry(self) -> tuple[float | None, float, float | None]:
         """Return the current smoothed pitch, roll and flat angle."""
 
-        return self._classify()
+        if self._smoothed is None:
+            self._smoothed = self._classify()
+        return self._smoothed
 
     @property
     def pending_notification(self) -> int | None:
@@ -286,10 +290,10 @@ class Policy:
         # Both the latest sample and the smoothed pose must allow entry.
         _, _, pitch, roll, flat = self.last_geometry
         if self.mode == MODE_TENT_PROMPT and in_tent_zone(pitch, roll, self.config):
-            pitch, roll, _ = self._classify()
+            pitch, roll, _ = self.current_geometry
             return in_tent_zone(pitch, roll, self.config)
         if self.mode == MODE_STAND_PROMPT and in_stand_zone(flat, self.config):
-            return in_stand_zone(self._classify()[2], self.config)
+            return in_stand_zone(self.current_geometry[2], self.config)
         return False
 
     def confirm(self, epoch: int) -> bool:
@@ -372,7 +376,7 @@ class Policy:
             # physical tablet source until a settled laptop pose proves
             # otherwise.
             self._clear_run()
-            self._source.origin = _Origin.NON_LAPTOP
+            self._source.origin = _Origin.OTHER_NON_LAPTOP
             self._source.startup_pending = False
             self._source.hardware_release_pending = True
             self._set_mode(MODE_DISABLED)
@@ -398,7 +402,7 @@ class Policy:
             # Retain sample freshness but discard the smoothing history
             # so readings taken while folded cannot establish the next pose.
             self._clear_run()
-            self._source.origin = _Origin.NON_LAPTOP
+            self._source.origin = _Origin.OTHER_NON_LAPTOP
             self._source.startup_pending = False
             self._source.hardware_release_pending = False
             self._source.tent_exit_at = None
@@ -416,7 +420,7 @@ class Policy:
             self._set_mode(MODE_DISABLED)
             return
 
-        pitch, roll, flat = self._classify()
+        pitch, roll, flat = self.current_geometry
         tent = tent_enabled and in_tent_zone(pitch, roll, self.config)
         stand = in_stand_zone(flat, self.config)
         laptop = flat is not None and flat < self.config.tent_hold_min_pitch
@@ -434,7 +438,7 @@ class Policy:
                 self._source.origin = _Origin.LAPTOP
                 self._set_mode(MODE_LAPTOP)
             else:
-                self._source.origin = _Origin.NON_LAPTOP
+                self._source.origin = _Origin.OTHER_NON_LAPTOP
                 if tent:
                     self._set_mode(MODE_TENT)
                 elif stand:
@@ -535,20 +539,18 @@ class Policy:
             if (
                 stand_prompt
                 and self.mode == MODE_LAPTOP
-                and self._source.origin is not _Origin.NON_LAPTOP
+                and self._source.origin in (_Origin.UNKNOWN, _Origin.LAPTOP)
             ):
                 # An explicit posture change from tent/stand already carries
                 # intent; only the initial laptop-to-stand transition asks.
                 return MODE_STAND_PROMPT
             return MODE_STAND
         if tent and self.mode not in (MODE_TENT, MODE_TENT_PROMPT):
-            # Leaving a non-laptop posture for a stable tent posture is an
-            # explicit posture change, so it does not need the laptop-mode
-            # confirmation prompt.  A recent tent exit may only skip the
-            # prompt while no settled laptop pose has superseded that source.
+            # A transfer from another posture is direct. Returning to a
+            # previous tent posture is direct only during its grace period.
             if (
                 not tent_prompt
-                or self._source.origin is _Origin.NON_LAPTOP
+                or self._source.origin is _Origin.OTHER_NON_LAPTOP
                 or self.mode == MODE_STAND_PROMPT
                 or self._recent_tent_exit(now)
             ):
@@ -600,19 +602,18 @@ class Policy:
         window = self.config.history_seconds
         while self.history and now - self.history[0][0] > window:
             self.history.popleft()
+            self._smoothed = None
 
     def _set_mode(self, mode: str, now: float | None = None) -> None:
-        if self.mode == MODE_TENT and mode in (MODE_LAPTOP, MODE_STAND):
-            # A settled laptop origin must not reopen the grace that its
-            # sample just cleared.  Other posture exits keep the window;
-            # hardware/D/reset transitions clear it instead.
+        if self.mode == MODE_TENT and mode == MODE_LAPTOP:
+            # Only an intermediate angle can start the return window.
+            # A settled laptop sample has already cancelled it.
             self._source.tent_exit_at = (
                 now if self._source.origin is not _Origin.LAPTOP else None
             )
-        elif mode == MODE_TENT:
-            self._source.tent_exit_at = None
         if mode in (MODE_TENT, MODE_STAND):
-            self._source.origin = _Origin.NON_LAPTOP
+            self._source.tent_exit_at = None
+            self._source.origin = _Origin.TENT if mode == MODE_TENT else _Origin.OTHER_NON_LAPTOP
             self._source.startup_pending = False
         if mode != self.mode:
             self.epoch += 1
@@ -633,6 +634,7 @@ class Policy:
         """Drop the stable-run evidence but keep the last valid geometry."""
 
         self.history.clear()
+        self._smoothed = None
         self.last_sample = None
         self.stable_since = None
         self.stable = False
@@ -656,20 +658,16 @@ class Policy:
         try:
             if stamp is None or not math.isfinite(stamp):
                 return
+            if self.last_stamp is not None and stamp <= self.last_stamp:
+                return
             sample = geometry(reading.vector)
         except (ValueError, TypeError, OverflowError):
             return
         unit, magnitude, _, _, _ = sample
         if not (MIN_MAGNITUDE <= magnitude <= MAX_MAGNITUDE):
             return
-        if self.last_stamp is not None:
-            if stamp <= self.last_stamp:
-                # Duplicate or out-of-order report: not a new observation.
-                return
-            if stamp - self.last_stamp > self.config.stale_seconds:
-                # Valid data resumed after a long hole: old evidence is
-                # obsolete, start a fresh run.
-                self._clear_run()
+        if self.last_stamp is not None and stamp - self.last_stamp > self.config.stale_seconds:
+            self._clear_run()
         if self.last_sample is None:
             self.history.clear()
             self.stable_since = None
@@ -686,6 +684,7 @@ class Policy:
                 # previous sample, not at this one.
                 self.stable_since = self.last_sample[0]
         self.history.append((stamp, unit))
+        self._smoothed = None
         self.last_sample = (stamp, unit)
         self.last_stamp = stamp
         self.last_geometry = sample

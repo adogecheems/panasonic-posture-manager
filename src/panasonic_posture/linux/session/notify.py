@@ -46,11 +46,14 @@ class DesktopNotifier:
         self._clock = clock
         self._executor = thread_executor("posture-desktop-notifications")
         self._lock = threading.Lock()
-        self._pending: tuple[int | None, str, bool] | None = None
+        self._pending: tuple[int, str, bool] | None = None
+        self._prompt_requested = False
+        self._interrupt_pending = False
         self._close_pending = False
         self._scheduled = False
         self._closed = False
         self._revision = 0
+        self._lock_prompt: tuple[int, str] | None = None
         self._next_lock_check = float("-inf")
         self.locked = False
 
@@ -69,13 +72,24 @@ class DesktopNotifier:
     def sync(self, epoch: int | None, prompt: str = "tent", allow_retry: bool = True,
              now: float | None = None) -> None:
         with self._lock:
-            self._pending = (epoch, prompt, allow_retry)
+            if epoch is None:
+                if not self._prompt_requested:
+                    return
+                # Preserve a gap even if the same prompt returns before the
+                # worker runs. Unlike close(), it must retain the retry budget.
+                self._interrupt_pending = True
+                self._pending = None
+            else:
+                self._pending = (epoch, prompt, allow_retry)
+            self._prompt_requested = epoch is not None
             self._schedule()
 
     def close(self) -> None:
         with self._lock:
             self._revision += 1
             self._pending = None
+            self._prompt_requested = False
+            self._interrupt_pending = False
             self._close_pending = True
             self._schedule()
 
@@ -90,28 +104,34 @@ class DesktopNotifier:
         with self._lock:
             self._scheduled = False
             request, self._pending = self._pending, None
+            interrupt, self._interrupt_pending = self._interrupt_pending, False
             close, self._close_pending = self._close_pending, False
             if self._closed:
                 return
             revision = self._revision
         try:
+            if close or interrupt:
+                self._lock_prompt = None
             if close:
                 self._notifier.close()
+            elif interrupt:
+                self._notifier.sync(None)
             if request is None:
                 return
+            epoch, prompt, allow_retry = request
             now = self._clock()
-            if now >= self._next_lock_check:
+            if self._lock_prompt != (epoch, prompt) or now >= self._next_lock_check:
                 self.locked = self._query_locked()
+                self._lock_prompt = (epoch, prompt)
                 self._next_lock_check = self._clock() + protocol.SESSION_CHECK_SECONDS
             with self._lock:
-                if self._closed or revision != self._revision:
+                if self._closed or revision != self._revision or self._interrupt_pending:
                     return
                 if self._pending is not None and self._pending != request:
                     return
             if self.locked:
                 self._notifier.close()
             else:
-                epoch, prompt, allow_retry = request
                 self._notifier.sync(epoch, prompt, allow_retry, self._clock())
         except (GLib.Error, OSError, ValueError, errors.SessionError) as error:
             log.warning("cannot update the posture notification: %s", describe_error(error))

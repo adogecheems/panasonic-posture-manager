@@ -2,6 +2,7 @@
 #include "../common.h"
 #include <assert.h>
 #include <glob.h>
+#include <signal.h>
 #include <sys/poll.h>
 #include <time.h>
 
@@ -46,9 +47,10 @@ static int fake_fstat(int fd, struct stat *node) {
 
 /* Exercise the restricted loop using a command pipe, a virtual clock
  * and the same discovery fixtures as the normal relay. */
-enum switch_event { NO_EVENT, FOLDED, UNFOLDED, HINGE_ERROR, DISCONNECT, NO_UINPUT, WRITE_FAIL };
+enum switch_event { NO_EVENT, FOLDED, UNFOLDED, HINGE_ERROR, DISCONNECT, INTERRUPT, NO_UINPUT, WRITE_FAIL };
 static enum switch_event next_event;
-static int elapsed_ms, event_ms, created_ms, switch_fd;
+static int elapsed_ms, event_ms, created_ms, switch_fd, idle_waits;
+static void handle_signal(int signal_number);
 static int fake_create_switch(void) {
     assert(created_ms < 0);
     created_ms = elapsed_ms;
@@ -64,11 +66,21 @@ static int fake_clock(clockid_t id, struct timespec *now) {
 
 static int fake_poll(struct pollfd *fds, nfds_t count, int timeout) {
     int result = poll(fds, count, 0);
-    if (!result)
+    if (!result) {
+        assert(timeout > 0);
+        idle_waits++;
         elapsed_ms += timeout;
+    }
     assert(elapsed_ms < 5000);
     if (elapsed_ms >= event_ms) {
+        if (next_event == INTERRUPT) {
+            elapsed_ms = event_ms;
+            handle_signal(SIGTERM);
+            errno = EINTR;
+            return -1;
+        }
         if (next_event == DISCONNECT) {
+            elapsed_ms = event_ms;
             fds[0].revents |= POLLHUP;
             return 1;
         }
@@ -514,6 +526,37 @@ static void test_switch_replacement(void) {
     switches[0] = switches[1] = 0;
 }
 
+static void test_touch_interrupts_idle_wait(void) {
+    struct relay_state relay;
+    struct options options = {.mode = RELAY_TOUCH_ONLY};
+    struct input_event contact = {.type = EV_KEY, .code = BTN_TOUCH, .value = 1};
+    int commands[2], touch[2], saved = dup(STDIN_FILENO);
+
+    assert(saved >= 0 && pipe(commands) == 0 && pipe(touch) == 0);
+    assert(dup2(commands[0], STDIN_FILENO) >= 0);
+    close(commands[0]);
+    relay_init(&relay, &options);
+    next_event = NO_EVENT;
+    elapsed_ms = 300;
+    relay.command = '0';
+    relay.lease = RELAY_LEASE_SECONDS;
+    relay.next_touch_scan = RELAY_SCAN_SECONDS;
+    relay.touch_fd = touch[0];
+    relay.wake_fd = touch[1];
+    assert(write(touch[1], &contact, sizeof contact) == sizeof contact);
+    assert(poll_events(&relay) == RELAY_EXIT_OK);
+    assert(elapsed_ms == 300 && relay.touch_serial == 1);
+    /* A contact report changes the report deadline, not the scan deadline. */
+    relay.last_report = monotonic_now();
+    assert(poll_events(&relay) == RELAY_EXIT_OK && elapsed_ms == 1000);
+    relay.next_touch_scan += RELAY_SCAN_SECONDS;
+    assert(poll_events(&relay) == RELAY_EXIT_OK && elapsed_ms == 1300);
+    close_touch(&relay);
+    close(commands[1]);
+    assert(dup2(saved, STDIN_FILENO) >= 0);
+    close(saved);
+}
+
 static void test_restricted_modes(void) {
     const struct {
         enum relay_mode mode;
@@ -522,6 +565,7 @@ static void test_restricted_modes(void) {
         int at_ms, expected, events;
     } cases[] = {
         {RELAY_TOUCH_ONLY, "0w", FOLDED, 0, RELAY_EXIT_OK, 0},
+        {RELAY_TOUCH_ONLY, "0", INTERRUPT, 350, RELAY_EXIT_OK, 0},
         {RELAY_TOUCH_ONLY, "1", FOLDED, 0, RELAY_EXIT_PROTOCOL, 0},
         {RELAY_SWITCH_ONLY, "", NO_EVENT, 0, RELAY_EXIT_OK, 0},
         {RELAY_SWITCH_ONLY, "0", NO_EVENT, 0, RELAY_EXIT_PROTOCOL, 0},
@@ -529,6 +573,7 @@ static void test_restricted_modes(void) {
         {RELAY_SWITCH_ONLY, "1", DISCONNECT, 0, RELAY_EXIT_OK, 0},
         {RELAY_SWITCH_ONLY, "1", DISCONNECT, 100, RELAY_EXIT_OK, 0},
         {RELAY_SWITCH_ONLY, "1", DISCONNECT, 500, RELAY_EXIT_OK, 2},
+        {RELAY_SWITCH_ONLY, "1", INTERRUPT, 350, RELAY_EXIT_OK, 2},
         {RELAY_SWITCH_ONLY, "1", FOLDED, 0, RELAY_EXIT_OK, 0},
         {RELAY_SWITCH_ONLY, "1", UNFOLDED, 100, RELAY_EXIT_OK, 0},
         {RELAY_SWITCH_ONLY, "1", HINGE_ERROR, 100, RELAY_EXIT_HARDWARE, 0},
@@ -562,7 +607,7 @@ static void test_restricted_modes(void) {
         switch_fd = next_event == WRITE_FAIL ? output[0] : output[1];
         if (next_event == NO_UINPUT)
             switch_fd = -1;
-        elapsed_ms = 0;
+        stopping = idle_waits = elapsed_ms = 0;
         created_ms = -1;
         panel_count = 0;
         panels[0] = (struct fake_panel){.readable = next_event != HINGE_ERROR, .identity = 1};
@@ -570,6 +615,12 @@ static void test_restricted_modes(void) {
         prop_queries = switch_queries = 0;
         assert(run_restricted(&options) == cases[i].expected);
         assert(grabs == 0);
+        if (next_event == DISCONNECT || next_event == INTERRUPT)
+            assert(elapsed_ms == event_ms);
+        if (next_event == NO_EVENT && length && cases[i].expected == RELAY_EXIT_OK)
+            assert(idle_waits == 4); /* Initial publication, two scans, expiry. */
+        if (next_event == FOLDED && event_ms == 500)
+            assert(elapsed_ms == RELAY_EVENT_DELAY_MILLISECONDS + 1000);
         if (next_event == NO_EVENT && cases[i].expected == RELAY_EXIT_OK)
             assert(elapsed_ms == RELAY_LEASE_SECONDS * 1000);
         if (!length || (event_ms == 0 && (next_event == FOLDED || next_event == DISCONNECT)))
@@ -584,8 +635,9 @@ static void test_restricted_modes(void) {
         if (options.mode == RELAY_TOUCH_ONLY) {
             assert(created_ms == -1 && !switch_queries);
             assert(!strstr(report, "\"tablet\":true"));
-            if (cases[i].expected == RELAY_EXIT_OK) {
+            if (next_event == FOLDED && cases[i].expected == RELAY_EXIT_OK) {
                 assert(elapsed_ms == RELAY_LEASE_SECONDS * 1000);
+                assert(idle_waits == 3); /* One wait per report including expiry. */
                 assert(prop_queries && strstr(report, "\"request\":1"));
             }
         } else if (cases[i].events) {
@@ -621,6 +673,7 @@ int main(void) {
     test_switch_replacement();
     test_input_preferences();
     test_switch_preferences();
+    test_touch_interrupts_idle_wait();
     test_restricted_modes();
     puts("touch input C tests passed");
     return 0;

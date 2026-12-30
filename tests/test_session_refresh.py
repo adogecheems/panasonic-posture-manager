@@ -103,6 +103,40 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(self.events[-1], ("refresh", 1))
         self.assertTrue(runtime.ready)
 
+    def test_failed_apply_releases_previous_posture_before_retrying(self):
+        runtime = self.start()
+        self.state = replace(self.state, generation=2, target=Target(mode="laptop"))
+        self.display.apply = Mock(side_effect=[DisplayError(ErrorCode.DISPLAY_LAYOUT), None])
+        self.display.restore = Mock(side_effect=OSError("panel unavailable"))
+        runtime.tick(0.2)
+        self.assertEqual(self.events[-1], ("feedback", 2, False))
+        self.assertEqual(self.state.error_code, ErrorCode.DISPLAY_LAYOUT)
+        self.display.restore.assert_called_once_with()
+        runtime.tick(0.3)
+        self.display.restore.assert_called_once_with()
+
+        self.display.restore.side_effect = None
+        now = runtime.retry_at + 0.1
+        runtime.tick(now)
+        self.assertEqual(self.display.restore.call_count, 2)
+        self.assertEqual(self.display.apply.call_count, 1)
+        self.assertFalse(runtime.ready)
+        runtime.tick(now + 0.1)
+        self.assertEqual(self.events[-1], ("feedback", 2, True))
+        self.assertIsNone(self.state.error_code)
+
+    def test_transient_control_loss_during_apply_preserves_ownership(self):
+        runtime = self.start()
+        self.events.clear()
+        self.state = replace(self.state, generation=2, target=Target(mode="stand"))
+        self.display.apply = Mock(side_effect=[
+            DisplayError(ErrorCode.DISPLAY_UNAVAILABLE, TRANSIENT_CONTROL_DETAIL), None,
+        ])
+        runtime.tick(0.2)
+        self.assertEqual(self.events, [])
+        runtime.tick(0.8)
+        self.assertEqual(self.events, [("feedback", 2, True)])
+
     def test_refresh_discarded_when_the_target_changes_during_the_write(self):
         def change_target(state):
             self.state = replace(state, generation=2, target=Target(mode="stand"))

@@ -888,6 +888,9 @@ class Engine:
         if (target.mode == "hardware" and state is not None and state.satisfies(target)
                 and self._prepared(self._lease_active(self._monotonic()), generation)):
             self._controller.acknowledge(generation, True)
+        else:
+            # The bridge can lose its output before the generation changes.
+            self._controller.applied = None
         return True
 
     def _ensure_release(self, generation: int, target: Target) -> None:
@@ -912,6 +915,9 @@ class Engine:
         self._submit_release(self._controller.generation, retry=True)
 
     def _submit_release(self, generation: int, *, retry: bool = False) -> None:
+        # A native handoff can retire the relay without changing the target.
+        # Its receipt no longer proves anything once cleanup has started.
+        self._controller.applied = None
         self._following_hardware = False
         self._handoff_until = None
         try:

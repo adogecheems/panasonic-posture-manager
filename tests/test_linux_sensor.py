@@ -258,6 +258,37 @@ class ShadowTrialTests(SensorTestCase):
         self.enterContext(mock.patch.object(sensor_module, "SENSOR_RETRY_SECONDS", 0.05))
         self.enterContext(mock.patch.object(sensor_module, "IIO_TRIAL_SECONDS", 0.1))
 
+    def test_trial_paces_fast_samples_and_rejects_late_evidence(self):
+        for delay, handover in ((0.001, True), (0.15, False)):
+            with self.subTest(delay=delay):
+                now = 0.
+                reads = []
+
+                def advance(seconds):
+                    nonlocal now
+                    now += seconds
+
+                def read():
+                    reads.append(now)
+                    advance(0.001 if len(reads) == 1 else delay)
+                    return VECTOR
+
+                manager = SensorManager(
+                    self.stop, PROFILE, monotonic=lambda: now, iio_factory=lambda: mock.Mock(read=read)
+                )
+                with closing(manager):
+                    manager._publish(sensor_module.SensorSource.SYSFS, (1., 2., -9.))
+                    active = manager.reading()
+                    trial = manager._trial = sensor_module._IioTrial()
+                    trial.cancel.wait = advance
+                    manager._run_iio_trial(trial)
+                    self.assertEqual(len(reads), 2)
+                    self.assertAlmostEqual(reads[1], sensor_module.SENSOR_MIN_READ_INTERVAL_SECONDS)
+                    self.assertEqual(trial.source is not None, handover)
+                    # Even a successful trial cannot replace an active sample
+                    # before the worker accepts the reader and gets a new frame.
+                    self.assertEqual(manager.reading(), active)
+
     def test_failed_trial_keeps_sysfs_stream_gap_free(self):
         # A single frame followed by silence must never take over the stream.
         for fault in ("single frame", "nonfinite"):
@@ -323,7 +354,8 @@ class ShadowTrialTests(SensorTestCase):
         manager.start()
         self.assertTrue(wait_for(lambda: manager.source == "sysfs"))
         self.iio.fail_open = False
-        self.assertTrue(wait_for(lambda: manager.source == "iio"))
+        self.assertTrue(wait_for(lambda: manager.reading().source == "iio"))
+        self.assertEqual(manager.reading().vector, (1.0, 2.0, -9.8))
         opens = self.iio.opens
         closes = self.iio.closes
 
