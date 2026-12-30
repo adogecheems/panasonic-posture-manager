@@ -1,12 +1,8 @@
 """Bounded ownership of the privileged relay subprocess.
 
-The relay is started on demand for software control, and can remain as a
-hardware bridge across the following physical-tablet transition. Mode commands
-also refresh its lease; receipts must match the current command sequence.
-The engine runs release on a dedicated
-single-worker executor and serializes keep/retry around it, so a slow recovery
-does not stall the 100 ms tick.  Every blocking operation has an explicit
-timeout and the actuator has no GLib dependency.
+The standard relay can switch between software control and physical monitoring.
+Touch observation and temporary switch output each require their own process.
+The engine serializes release and recovery on a worker to keep the tick responsive.
 """
 
 from __future__ import annotations
@@ -19,6 +15,7 @@ import subprocess
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +47,19 @@ RELAY_EXIT_EMIT = 8
 
 class SwitchScanError(ActuatorError):
     """The relay could no longer verify absence of a native switch."""
+
+
+class _Mode(Enum):
+    """Only modes with the same startup option can share a relay process."""
+
+    SOFTWARE = None, b"1\n"
+    HARDWARE = None, b"0\n"
+    TOUCH_ONLY = "--touch-only", b"0\n"
+    SWITCH_ONLY = "--switch-only", b"1\n"
+
+    def __init__(self, option: str | None, heartbeat: bytes) -> None:
+        self.option = option
+        self.heartbeat = heartbeat
 
 
 @dataclass(frozen=True)
@@ -99,7 +109,7 @@ def _profile_executable_args(profile: Any) -> list[str]:
 
 
 class Actuator:
-    """Manage the relay subprocess for software tablet control."""
+    """Own one relay process and its current execution evidence."""
 
     def __init__(
         self,
@@ -120,29 +130,26 @@ class Actuator:
         self._popen = subprocess.Popen if popen is None else popen
         self._run = subprocess.run if runner is None else runner
         self.executable = self._resolve_executable(executable)
+        self._mode = _Mode.TOUCH_ONLY if touch_only else _Mode.SOFTWARE
+        self.error_code: str | None = None
+        self.error_detail: str | None = None
+        self._needs_recovery = False
+        self._touch_token = 0
+        self._reset_process()
+
+    def _reset_process(self) -> None:
+        """Drop process-local receipts while preserving errors and unique wake tokens."""
         self.process: Any = None
         self.state: RelayState | None = None
         self.physical: bool | None = None
-        self.error_code: str | None = None
-        self.error_detail: str | None = None
         self.last_sent: float | None = None
         self.last_report: float | None = None
         self._buffer = b""
-        self._touch_only = touch_only
-        self._switch_only = False
-        self._command = b"0" if touch_only else b"1"
         self._request = 0
         self.touch_activity: TouchActivity | None = None
         self._touch_serial = 0
-        self._touch_token = 0
         self._wake_pending: int | None = None
         self._wake_consumed: int | None = None
-        # A relay that exits on EOF runs its own cleanup and emits the native
-        # switch state, so no separate --recover is needed.  Recovery is only
-        # required when the relay had to be killed, or when a previous instance
-        # died from a signal (its cleanup could not run).  Flagging it here also
-        # makes the recovery happen exactly once, before the next spawn.
-        self._needs_recovery = False
 
     # -- paths / commands ------------------------------------------------
 
@@ -160,10 +167,8 @@ class Actuator:
 
     def command(self, recover: bool = False) -> list[str]:
         """Return the argv used to start (or recover) the relay."""
-        if self._touch_only:
-            return [str(self.executable), "--touch-only"]
-        if self._switch_only and not recover:
-            return [str(self.executable), "--switch-only"]
+        if self._mode.option and (not recover or self._mode is _Mode.TOUCH_ONLY):
+            return [str(self.executable), self._mode.option]
         arguments = [str(self.executable)]
         arguments.extend(_profile_executable_args(self.profile))
         if recover:
@@ -179,69 +184,57 @@ class Actuator:
 
     def keep(self, now: float) -> None:
         """Ensure a healthy relay process and refresh its software lease."""
-        self._keep_mode(now, b"0" if self._touch_only else b"1")
+        self._keep_mode(now, _Mode.SOFTWARE)
 
     def follow_hardware(self, now: float) -> None:
-        self._keep_mode(now, b"0")
+        self._keep_mode(now, _Mode.HARDWARE)
 
     def keep_switch(self, now: float) -> bool | None:
         """Return True for confirmed output, False while pending, None on handoff."""
-        self._keep_mode(now, b"1", switch_only=True)
+        self._keep_mode(now, _Mode.SWITCH_ONLY)
         if self.process is None:
             return None
         return self.state is not None
 
-    def _keep_mode(self, now: float, command: bytes, *, switch_only: bool = False) -> None:
+    def _raise_if_failed(self) -> None:
         if self.error_code is not None:
             raise ActuatorError(self.error_code, self.error_detail)
-        if (switch_only and self._touch_only
-                or self.process is not None and switch_only != self._switch_only):
-            raise ActuatorError(ErrorCode.RELAY_START, "incompatible-relay-mode")
-        if self.process is not None:
+
+    def _keep_mode(self, now: float, mode: _Mode) -> None:
+        self._raise_if_failed()
+        # A touch observer stays restricted even across release and retry.
+        if self._mode is _Mode.TOUCH_ONLY:
+            if mode is _Mode.SWITCH_ONLY:
+                raise ActuatorError(ErrorCode.RELAY_START, "incompatible-relay-mode")
+            mode = _Mode.TOUCH_ONLY
+
+        if self.process is None:
+            self._mode = mode
+            self._spawn(now)
+        else:
+            if mode.option != self._mode.option:
+                raise ActuatorError(ErrorCode.RELAY_START, "incompatible-relay-mode")
             self._read_reports(now)
-            if self.error_code is not None:
-                raise ActuatorError(self.error_code, self.error_detail)
+            self._raise_if_failed()
             if self.process is None:
                 return
             self._check_report_timeout(now)
-            if command != self._command:
+            if mode is not self._mode:
                 self.touch_activity = None
                 self._wake_pending = None
-                self._command = command
+                self._mode = mode
                 self._request = (self._request + 1) & 0xffffffff
                 self.state = None
                 self.last_sent = None
-            self._heartbeat(now)
-            if self.error_code is not None:
-                raise ActuatorError(self.error_code, self.error_detail)
-            return
-        self._switch_only = switch_only
-        self._command = command
-        self._spawn(now)
-        if self.error_code is not None:
-            raise ActuatorError(self.error_code, self.error_detail)
+        self._heartbeat(now)
+        self._raise_if_failed()
 
     def release(self) -> None:
-        """Release software control and repair native state only if needed.
-
-        A relay exiting after EOF runs its cleanup, including emitting the
-        current physical switch state and destroying the virtual device, so an
-        extra ``--recover`` would re-create the virtual device and emit another
-        ON/final sequence (visible as a touch-mode flicker on every mode
-        change).  Recovery is therefore limited to unsafe terminations: a
-        timeout (we kill the relay, so its cleanup could not run), a previous
-        signal death flagged by :meth:`_handle_exit`, or a non-zero cleanup
-        exit (the final switch state may not have been written).
-        """
-        process, self.process = self.process, None
-        switch_only, self._switch_only = self._switch_only, False
-        self.touch_activity = None
-        self._wake_pending = None
-        self.state = None
-        self.physical = None
-        self._buffer = b""
-        self.last_sent = None
-        self.last_report = None
+        """Let the child clean up on EOF and repair only unsafe exits."""
+        process, mode = self.process, self._mode
+        self._reset_process()
+        if mode is not _Mode.TOUCH_ONLY:
+            self._mode = _Mode.SOFTWARE
         if process is None:
             if self._needs_recovery:
                 self.recover()
@@ -265,12 +258,12 @@ class Actuator:
             killed = True
         finally:
             self._close_streams(process)
-        if self._touch_only:
+        if mode is _Mode.TOUCH_ONLY:
             return
         # Recovery itself sends an ON pulse. Never do that after a refused
         # startup or a scan failure followed by successful switch cleanup.
         if returncode not in (None, 0) and (
-            not switch_only or returncode < 0 or returncode == RELAY_EXIT_EMIT
+            mode is not _Mode.SWITCH_ONLY or returncode < 0 or returncode == RELAY_EXIT_EMIT
         ):
             self._log.warning(
                 "relay cleanup exited with status %s; recovering", returncode
@@ -283,7 +276,7 @@ class Actuator:
 
     def recover(self) -> bool:
         """Run ``relay --recover`` so native switches never stay overridden."""
-        if self._touch_only:
+        if self._mode is _Mode.TOUCH_ONLY:
             return True
         try:
             completed = self._run(
@@ -317,16 +310,12 @@ class Actuator:
             return
         self.error_code = None
         self.error_detail = None
-        self.state = None
 
     # -- process plumbing ------------------------------------------------
 
     def _spawn(self, now: float) -> None:
-        self.touch_activity = None
-        self._touch_serial = 0
-        self._wake_pending = None
         try:
-            process = self._popen(
+            self.process = self._popen(
                 self.command(),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -336,16 +325,10 @@ class Actuator:
         except (OSError, subprocess.SubprocessError) as error:
             self._fail(ErrorCode.RELAY_START, str(error))
             self._log.error("cannot start relay %s: %s", self.executable, error)
-            return
-        self.process = process
-        self.state = None
-        self.physical = None
-        self._buffer = b""
-        self.last_sent = None
+            raise ActuatorError(ErrorCode.RELAY_START, self.error_detail) from error
         self.last_report = now
         self._request = 1
-        self._heartbeat(now)
-        self._log.info("started relay %s%s", self.executable, " --switch-only" if self._switch_only else "")
+        self._log.info("started relay %s (%s)", self.executable, self._mode.option or "control")
 
     def _read_reports(self, now: float) -> None:
         process = self.process
@@ -397,7 +380,7 @@ class Actuator:
             request = payload.get("request")
             if type(request) is not int or request != self._request:
                 return  # A previous command's receipt cannot confirm this mode.
-            if self._switch_only and not (
+            if self._mode is _Mode.SWITCH_ONLY and not (
                 payload.get("tablet") is True and payload.get("error") is None
                 and all(payload.get(field) is False for field in ("hardware", "physical", "input_disabled"))
             ):
@@ -406,16 +389,17 @@ class Actuator:
             self.state = RelayState.from_message(payload)
             self.physical = self.state.physical
             serial = payload.get("touch_serial", 0)
+            touch_only = self._mode is _Mode.TOUCH_ONLY
             if (type(serial) is int and 0 < serial <= 0xffffffff
                     and (serial > self._touch_serial
                          or self._touch_serial == 0xffffffff and serial == 1)
                     and self._accepts_touch()
-                    and (not self._touch_only or all(payload.get(field) is False for field in
+                    and (not touch_only or all(payload.get(field) is False for field in
                          ("tablet", "input_disabled", "hardware", "physical")))):
                 self._touch_serial = serial
                 # Keep tokens distinct when switching between relay processes.
                 self._touch_token = self._touch_token % (2**63 - 1) + 1
-                token = self._touch_token | (1 << 63) if self._touch_only else self._touch_token
+                token = self._touch_token | (1 << 63) if touch_only else self._touch_token
                 self.touch_activity = TouchActivity(token, now)
         elif kind == "physical":
             self.physical = bool(payload.get("present"))
@@ -434,9 +418,9 @@ class Actuator:
         state = self.state
         if state is None or state.hardware or state.error:
             return False
-        if self._touch_only:
+        if self._mode is _Mode.TOUCH_ONLY:
             return not (state.input_disabled or state.tablet or state.physical)
-        return self._command == b"1" and state.input_disabled
+        return self._mode is _Mode.SOFTWARE and state.input_disabled
 
     def _check_report_timeout(self, now: float) -> None:
         if self.last_report is None or now - self.last_report > RELAY_REPORT_TIMEOUT_SECONDS:
@@ -444,9 +428,7 @@ class Actuator:
                 ErrorCode.RELAY_HEARTBEAT,
                 f"no relay report for {now - (self.last_report or now):.1f}s",
             )
-            raise ActuatorError(
-                self.error_code or ErrorCode.RELAY_HEARTBEAT, self.error_detail
-            )
+            self._raise_if_failed()
 
     def _heartbeat(self, now: float) -> None:
         process = self.process
@@ -467,7 +449,7 @@ class Actuator:
         if self.last_sent is not None and now - self.last_sent < RELAY_HEARTBEAT_SECONDS:
             return
         try:
-            process.stdin.write(self._command + b"\n")
+            process.stdin.write(self._mode.heartbeat)
             process.stdin.flush()
         except (OSError, ValueError) as error:
             self._fail(ErrorCode.RELAY_EXITED, f"relay stdin: {error}")
@@ -490,17 +472,17 @@ class Actuator:
         except (OSError, ValueError):  # pragma: no cover - defensive
             code = None
         self.state = None
-        if self._switch_only and code == 0:
+        if self._mode is _Mode.SWITCH_ONLY and code == 0:
             # A native switch can appear between the service poll and the
             # relay's own scan. Let the next poll verify it without a fault.
             self.release()
             return
         # A signal bypasses cleanup. Release also checks the final return
         # code for failures while writing the last switch state.
-        self._needs_recovery = not self._touch_only and (code is None or code < 0)
+        self._needs_recovery = self._mode is not _Mode.TOUCH_ONLY and (code is None or code < 0)
         self._fail(ErrorCode.RELAY_EXITED, f"relay exited with status {code}")
         self._log.error("relay exited unexpectedly with status %s", code)
-        if self._switch_only and code == RELAY_EXIT_HARDWARE:
+        if self._mode is _Mode.SWITCH_ONLY and code == RELAY_EXIT_HARDWARE:
             raise SwitchScanError(ErrorCode.RELAY_EXITED, self.error_detail)
 
     # -- small helpers ---------------------------------------------------

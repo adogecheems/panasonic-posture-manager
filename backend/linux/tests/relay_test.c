@@ -68,6 +68,8 @@ static void test_option_parsing(void) {
     };
     char *unknown[] = {"relay", "--no-such-option"};
     char *touch[] = {"relay", "--touch-only", "--recover"};
+    char *repeat_touch[] = {"relay", "--touch-only", "--touch-only"};
+    char *recover_touch[] = {"relay", "--recover", "--touch-only"};
     char *publish[] = {"relay", "--switch-only", "--touch-only"};
     char *recover[] = {"relay", "--recover", "--switch-only"};
     char *named[] = {"relay", "--switch-only", "--switch-name", "Intel HID switches"};
@@ -77,10 +79,12 @@ static void test_option_parsing(void) {
     CHECK(strcmp(options.switch_name, "Intel HID switches") == 0);
     CHECK(strcmp(options.keyboard_name, "AT Translated Set 2 keyboard") == 0);
     CHECK(strcmp(options.touchpad_name, "Synaptics TM3562-001") == 0);
-    CHECK(options.recover == 1);
-    CHECK(parse_options(2, touch, &options) == 0 && options.touch_only);
+    CHECK(options.mode == RELAY_RECOVER);
+    CHECK(parse_options(2, touch, &options) == 0 && options.mode == RELAY_TOUCH_ONLY);
+    CHECK(parse_options(3, repeat_touch, &options) == 0 && options.mode == RELAY_TOUCH_ONLY);
+    CHECK(parse_options(3, recover_touch, &options) < 0);
     CHECK(parse_options(3, touch, &options) < 0);
-    CHECK(parse_options(2, publish, &options) == 0);
+    CHECK(parse_options(2, publish, &options) == 0 && options.mode == RELAY_SWITCH_ONLY);
     CHECK(parse_options(3, publish, &options) < 0);
     CHECK(parse_options(3, recover, &options) < 0);
     CHECK(parse_options(4, named, &options) < 0);
@@ -304,12 +308,18 @@ static void test_monitor_commands_and_input_release(void) {
         CHECK(relay.monitor_fd == -1 && relay.touch_fd == -1);
         CHECK(relay.inputs.fds[1] == -1 && relay.input_error == RELAY_ERROR_INPUT_GRAB);
     }
-    relay.options.touch_only = 1;
+    options.mode = RELAY_SWITCH_ONLY;
+    relay_init(&relay, &options);
+    CHECK(write(commands[1], "1", 1) == 1);
+    CHECK(handle_stdin(&relay, POLLIN) == RELAY_EXIT_OK);
+    CHECK(!relay.software && !relay.monitor && !relay_tablet_state(&relay));
+    options.mode = RELAY_TOUCH_ONLY;
+    relay_init(&relay, &options);
     CHECK(write(commands[1], "0", 1) == 1);
     CHECK(handle_stdin(&relay, POLLIN) == RELAY_EXIT_OK);
     CHECK(write(commands[1], "1", 1) == 1);
     CHECK(handle_stdin(&relay, POLLIN) == RELAY_EXIT_PROTOCOL);
-    CHECK(!relay.software);
+    CHECK(!relay.software && !relay.monitor);
     close(commands[1]);
     CHECK(handle_stdin(&relay, POLLIN) == RELAY_EXIT_OK);
     CHECK(relay.release_requested == 1);
@@ -321,6 +331,8 @@ static void test_monitor_commands_and_input_release(void) {
     close(saved_stdin);
 
     /* Pipe fds stand in for held inputs: no real devices are opened. */
+    options.mode = RELAY_NORMAL;
+    relay_init(&relay, &options);
     CHECK(pipe(inputs) == 0);
     relay.inputs.fds[0] = inputs[0];
     relay.inputs.fds[1] = inputs[1];
@@ -389,7 +401,7 @@ static void test_contact_backed_wake(void) {
     relay.hardware_state = 0;
     relay.software = 0;
     CHECK(!relay_can_wake(&relay, 11.0));
-    relay.options.touch_only = 1;
+    relay.options.mode = RELAY_TOUCH_ONLY;
     relay.inputs.fds[0] = relay.inputs.fds[1] = -1;
     CHECK(!relay_can_wake(&relay, 11.0));
     relay.command = '0';
@@ -397,7 +409,7 @@ static void test_contact_backed_wake(void) {
     CHECK(!relay_can_wake(&relay, 12.01));
     CHECK(!relay_tablet_state(&relay));
     CHECK(!relay_input_disabled(&relay));
-    relay.options.touch_only = 0;
+    relay.options.mode = RELAY_NORMAL;
     relay.inputs.fds[0] = 0;
     relay.software = 1;
     relay.inputs.fds[1] = -1;

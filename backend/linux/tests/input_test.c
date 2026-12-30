@@ -18,7 +18,7 @@ static int fail_read_after_grab = -1;
 static int off_panel = -1;
 static int hidden_keys = -1;
 static unsigned int failed_request;
-static int prop_queries, key_queries, abs_queries;
+static int prop_queries, key_queries, abs_queries, switch_queries;
 static int fd_panel[1024];
 static char *fake_paths[] = {"panel0", "panel1", "panel2", "panel3"};
 static int fake_open(const char *path);
@@ -44,7 +44,7 @@ static int fake_fstat(int fd, struct stat *node) {
 #include "../input.c"
 #include "../switch.c"
 
-/* Exercise the whole switch-only loop using a command pipe, a virtual clock
+/* Exercise the restricted loop using a command pipe, a virtual clock
  * and the same discovery fixtures as the normal relay. */
 enum switch_event { NO_EVENT, FOLDED, UNFOLDED, HINGE_ERROR, DISCONNECT, NO_UINPUT, WRITE_FAIL };
 static enum switch_event next_event;
@@ -167,6 +167,7 @@ static int fake_ioctl(int fd, unsigned long request, ...) {
     case 0x18: /* EVIOCGKEY: idle */
         break;
     case 0x1b: /* EVIOCGSW */
+        switch_queries++;
         if (fd_panel[fd] == off_panel)
             break;
         /* fall through */
@@ -513,28 +514,30 @@ static void test_switch_replacement(void) {
     switches[0] = switches[1] = 0;
 }
 
-static void test_switch_only(void) {
-    struct options options = {.switch_only = 1};
+static void test_restricted_modes(void) {
     const struct {
+        enum relay_mode mode;
         const char *commands;
         enum switch_event event;
         int at_ms, expected, events;
     } cases[] = {
-        {"", NO_EVENT, 0, RELAY_EXIT_OK, 0},
-        {"0", NO_EVENT, 0, RELAY_EXIT_PROTOCOL, 0},
-        {"1w", NO_EVENT, 0, RELAY_EXIT_PROTOCOL, 0},
-        {"1", DISCONNECT, 0, RELAY_EXIT_OK, 0},
-        {"1", DISCONNECT, 100, RELAY_EXIT_OK, 0},
-        {"1", DISCONNECT, 500, RELAY_EXIT_OK, 2},
-        {"1", FOLDED, 0, RELAY_EXIT_OK, 0},
-        {"1", UNFOLDED, 100, RELAY_EXIT_OK, 0},
-        {"1", HINGE_ERROR, 100, RELAY_EXIT_HARDWARE, 0},
-        {"1", FOLDED, 500, RELAY_EXIT_OK, 1},
-        {"1", UNFOLDED, 500, RELAY_EXIT_OK, 2},
-        {"1", HINGE_ERROR, 500, RELAY_EXIT_HARDWARE, 2},
-        {"1\n1\n", NO_EVENT, 0, RELAY_EXIT_OK, 2}, /* Expired lease. */
-        {"1", NO_UINPUT, 0, RELAY_EXIT_UINPUT, 0},
-        {"1", WRITE_FAIL, 0, RELAY_EXIT_EMIT, 0},
+        {RELAY_TOUCH_ONLY, "0w", FOLDED, 0, RELAY_EXIT_OK, 0},
+        {RELAY_TOUCH_ONLY, "1", FOLDED, 0, RELAY_EXIT_PROTOCOL, 0},
+        {RELAY_SWITCH_ONLY, "", NO_EVENT, 0, RELAY_EXIT_OK, 0},
+        {RELAY_SWITCH_ONLY, "0", NO_EVENT, 0, RELAY_EXIT_PROTOCOL, 0},
+        {RELAY_SWITCH_ONLY, "1w", NO_EVENT, 0, RELAY_EXIT_PROTOCOL, 0},
+        {RELAY_SWITCH_ONLY, "1", DISCONNECT, 0, RELAY_EXIT_OK, 0},
+        {RELAY_SWITCH_ONLY, "1", DISCONNECT, 100, RELAY_EXIT_OK, 0},
+        {RELAY_SWITCH_ONLY, "1", DISCONNECT, 500, RELAY_EXIT_OK, 2},
+        {RELAY_SWITCH_ONLY, "1", FOLDED, 0, RELAY_EXIT_OK, 0},
+        {RELAY_SWITCH_ONLY, "1", UNFOLDED, 100, RELAY_EXIT_OK, 0},
+        {RELAY_SWITCH_ONLY, "1", HINGE_ERROR, 100, RELAY_EXIT_HARDWARE, 0},
+        {RELAY_SWITCH_ONLY, "1", FOLDED, 500, RELAY_EXIT_OK, 1},
+        {RELAY_SWITCH_ONLY, "1", UNFOLDED, 500, RELAY_EXIT_OK, 2},
+        {RELAY_SWITCH_ONLY, "1", HINGE_ERROR, 500, RELAY_EXIT_HARDWARE, 2},
+        {RELAY_SWITCH_ONLY, "1\n1\n", NO_EVENT, 0, RELAY_EXIT_OK, 2},
+        {RELAY_SWITCH_ONLY, "1", NO_UINPUT, 0, RELAY_EXIT_UINPUT, 0},
+        {RELAY_SWITCH_ONLY, "1", WRITE_FAIL, 0, RELAY_EXIT_EMIT, 0},
     };
     int saved_in = dup(STDIN_FILENO), saved_out = dup(STDOUT_FILENO);
 
@@ -542,6 +545,7 @@ static void test_switch_only(void) {
     switches[0] = 1UL << SW_TABLET_MODE;
     devices[0] = (struct device_info){.name = "Intel HID switches"};
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        struct options options = {.mode = cases[i].mode};
         int commands[2], reports[2], output[2];
         struct input_event events[6];
         char report[2048] = {0};
@@ -563,9 +567,10 @@ static void test_switch_only(void) {
         panel_count = 0;
         panels[0] = (struct fake_panel){.readable = next_event != HINGE_ERROR, .identity = 1};
         off_panel = next_event == UNFOLDED ? 0 : -1;
-        assert(run_switch_only(&options) == cases[i].expected);
+        prop_queries = switch_queries = 0;
+        assert(run_restricted(&options) == cases[i].expected);
         assert(grabs == 0);
-        if (!length || (next_event == NO_EVENT && cases[i].events))
+        if (next_event == NO_EVENT && cases[i].expected == RELAY_EXIT_OK)
             assert(elapsed_ms == RELAY_LEASE_SECONDS * 1000);
         if (!length || (event_ms == 0 && (next_event == FOLDED || next_event == DISCONNECT)))
             assert(created_ms == -1);
@@ -576,7 +581,15 @@ static void test_switch_only(void) {
         assert(read(reports[0], report, sizeof report - 1) > 0);
         assert(read(output[0], events, sizeof events) ==
                (ssize_t)(cases[i].events * 2 * sizeof events[0]));
-        if (cases[i].events) {
+        if (options.mode == RELAY_TOUCH_ONLY) {
+            assert(created_ms == -1 && !switch_queries);
+            assert(!strstr(report, "\"tablet\":true"));
+            if (cases[i].expected == RELAY_EXIT_OK) {
+                assert(elapsed_ms == RELAY_LEASE_SECONDS * 1000);
+                assert(prop_queries && strstr(report, "\"request\":1"));
+            }
+        } else if (cases[i].events) {
+            assert(!prop_queries);
             assert(created_ms >= 0 && elapsed_ms - created_ms >= RELAY_EVENT_DELAY_MILLISECONDS);
             assert(strstr(report, "\"kind\":\"applied\",\"hardware\":false,\"tablet\":true,"
                            "\"input_disabled\":false,\"physical\":false,\"error\":null,"
@@ -608,7 +621,7 @@ int main(void) {
     test_switch_replacement();
     test_input_preferences();
     test_switch_preferences();
-    test_switch_only();
+    test_restricted_modes();
     puts("touch input C tests passed");
     return 0;
 }

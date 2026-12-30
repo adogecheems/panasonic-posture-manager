@@ -48,7 +48,8 @@ if os.environ.get("FAKE_RELAY_MODE") == "sigkill":
 for line in sys.stdin:
     print(json.dumps({
         "protocol": 4, "kind": "applied", "request": 1,
-        "tablet": True, "input_disabled": True, "hardware": False,
+        "tablet": True, "input_disabled": "--switch-only" not in sys.argv,
+        "hardware": False, "physical": False,
     }), flush=True)
 sys.exit(int(os.environ.get("FAKE_RELAY_RELEASE_EXIT", "0")))
 '''
@@ -58,6 +59,11 @@ PROFILE = SimpleNamespace(
     keyboard_name="AT Translated Set 2 keyboard",
     touchpad_name="ELAN900C:00 04F3:2D5F Touchpad",
 )
+PROFILE_ARGS = [
+    "--switch-name", PROFILE.switch_name,
+    "--keyboard-name", PROFILE.keyboard_name,
+    "--touchpad-name", PROFILE.touchpad_name,
+]
 
 
 class FakeRelayTestCase(unittest.TestCase):
@@ -79,11 +85,12 @@ class FakeRelayTestCase(unittest.TestCase):
     def record_entries(self):
         return [json.loads(line) for line in self.record.read_text(encoding="utf-8").splitlines()]
 
-    def start_and_wait(self, actuator):
+    def start_and_wait(self, actuator, *, switch_only=False):
         # Keep simulated lease time independent of child startup latency.
+        keep = actuator.keep_switch if switch_only else actuator.keep
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
-            actuator.keep(0)
+            keep(0)
             if actuator.state is not None:
                 return
             time.sleep(0.01)
@@ -147,6 +154,17 @@ class RelayCommandTests(RelayPipeTestCase):
                 with self.assertRaises(ActuatorError):
                     actuator.keep_switch(0.1)
                 self.assertNotIn("--switch-only", actuator.command())
+                self.assertEqual(self.commands.getvalue(), b"0\n" if touch else b"1\n")
+
+    def test_touch_observer_stays_restricted_after_retry(self):
+        actuator = self.connect(touch_only=True, exit_code=-9)
+        actuator.keep(0)
+        actuator.retry()
+        self.runner.assert_not_called()
+        self.assertEqual(actuator.command()[1:], ["--touch-only"])
+        with self.assertRaises(ActuatorError):
+            actuator.keep_switch(0.1)
+        self.assertIsNone(actuator.process)
 
     def test_switch_output_is_not_confirmed_after_a_failed_heartbeat(self):
         actuator = self.connect()
@@ -222,6 +240,24 @@ class RelayCommandTests(RelayPipeTestCase):
 
 
 class ActuatorReleaseTests(FakeRelayTestCase):
+    def test_input_control_after_boot_output_requires_a_new_process_and_receipt(self):
+        actuator = self.make()
+        tent = Target(mode="tent", tablet=True, rotation=180, disable_internal_input=True)
+        self.start_and_wait(actuator, switch_only=True)
+        self.assertFalse(actuator.state.satisfies(tent))
+        with self.assertRaises(ActuatorError):
+            actuator.keep(0)
+        actuator.release()
+
+        # Both processes use command 1 and request 1. The first receipt must
+        # disappear even when the new heartbeat carries the same byte.
+        actuator.keep(0)
+        self.assertIsNone(actuator.state)
+        self.start_and_wait(actuator)
+        self.assertTrue(actuator.state.satisfies(tent))
+        actuator.release()
+        self.assertEqual(self.record_entries(), [["--switch-only"], PROFILE_ARGS])
+
     def test_clean_release_relies_on_relay_cleanup(self) -> None:
         # The relay repairs the native switch itself on EOF; a second
         # ``--recover`` would re-create the virtual device and emit another
@@ -232,11 +268,7 @@ class ActuatorReleaseTests(FakeRelayTestCase):
         self.assertIsNone(actuator.process)
         self.assertIsNone(actuator.state)
         self.assertIsNone(actuator.error_code)
-        self.assertEqual(self.record_entries(), [[
-            "--switch-name", PROFILE.switch_name,
-            "--keyboard-name", PROFILE.keyboard_name,
-            "--touchpad-name", PROFILE.touchpad_name,
-        ]])
+        self.assertEqual(self.record_entries(), [PROFILE_ARGS])
 
     def test_failed_cleanup_blocks_takeover_until_recovery_succeeds(self):
         os.environ["FAKE_RELAY_RELEASE_EXIT"] = "8"
